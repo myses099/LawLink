@@ -2,7 +2,7 @@
 
 > 更新：2026-12-06  
 > 分支：`feature/crm-desktop-dialer-phase1`  
-> 代码基线：`9fd85a7`、Android 复核修复 `99bd696`
+> 代码基线：`9fd85a7`、Android 复核修复 `99bd696`、暂停可信度修复 `12a6ad7`
 > 生产状态：未部署、未迁移、未修改生产数据
 
 ## 1. 交付范围
@@ -12,7 +12,7 @@
 - 桌面端 `/crm/call-console` 外呼控制台。
 - 手机设备一次性配对、撤销、在线状态与最近心跳。
 - 销售会话开始、暂停、继续和结束。
-- 60 秒自动暂停和通话中快捷结果。
+- 通话达到 60 秒后的人工确认提示，以及确认后的快捷结果和暂停。
 - 接通后领取客户、创建默认跟进和企业 24 小时冷却。
 - 已加微信 14 天、明确拒绝 90 天、投诉/收案/案件/成交永久禁呼。
 - 员工级企业锁、号码级和企业级频控。
@@ -42,12 +42,13 @@
 | `7e11a3d` | Kotlin 外呼服务、加密、CallLog 匹配和 APK |
 | `9fd85a7` | PostgreSQL 端到端、迁移预检和一期验收 |
 | `99bd696` | 安卓状态机、后台拨号、暂停恢复和安全复核修复 |
+| `12a6ad7` | 取消非接通自动暂停、可信时长校验、副卡与备份修复 |
 
 ## 3. 自动验证结果
 
 ### 3.1 桌面端与业务单元/组件
 
-- 全量 Vitest：`2501 passed`、`91 skipped`；`232` 个测试文件通过、
+- 全量 Vitest：`2500 passed`、`93 skipped`；`232` 个测试文件通过、
   `11` 个测试文件跳过。
 - 覆盖权限、在线门禁、当前/待处理双通话、60 秒四项操作、负责人后补、
   只读账号、导航、迟到事件、投诉、会话隔离、暂停会话恢复和 Android 契约。
@@ -70,8 +71,8 @@
 | `crm-dialer-global-order.postgres.test.ts` | 1 |
 | `crm-dialer-global-order-command.postgres.test.ts` | 1 |
 | `crm-dialer-session-outcomes.postgres.test.ts` | 10 |
-| `crm-dialer.postgres.test.ts` | 3 |
-| **合计** | **93** |
+| `crm-dialer.postgres.test.ts` | 5 |
+| **合计** | **95** |
 
 运行后结果：
 
@@ -97,19 +98,21 @@ CRM_DIALER_E2E=PASS
 结果：
 
 - Android JUnit：19 passed、0 failed、0 error。
-  - `CallLogMatcherTest`：8 passed。
-  - `CallMonitorPolicyTest`：3 passed。
-  - `CallTimingTest`：3 passed。
+  - `CallLogMatcherTest`：9 passed。
+  - `CallMonitorPolicyTest`：2 passed。
+  - `CallTimingTest`：2 passed。
   - `DialerApiTest`：1 passed。
-  - `DialErrorPolicyTest`：3 passed。
+  - `DialErrorPolicyTest`：4 passed。
   - Android 样板单测：1 passed。
 - Android Lint：0 error、14 个 Capacitor 模板资源 warning。
 - `assembleDebug`：通过。
 - `assembleDebugAndroidTest`：通过。
+- GitHub Actions 已增加独立 `Android Dialer` job，执行 JUnit、Lint、APK
+  构建并上传调试包；本轮在本地完成同等命令，Actions 首跑仍需推送后确认。
 - 调试 APK：
   `D:\LawLinkAndroidBuild\app\outputs\apk\debug\app-debug.apk`
 - APK SHA-256：
-  `032BF3B71E46F5B79A0FE42F43BB2F5B4492B70648EDDF53FCD77ED1574900AD`
+  `7405F7855941481F763565C4B379F0AD73055868B99E5F4EC1DBDB6E4575EE5A`
 
 APK 验证：
 
@@ -118,6 +121,11 @@ APK 验证：
 - `android:allowBackup="false"`，不备份 Keystore 保护的设备凭证。
 - 状态机严格按 `PENDING → RECEIVED → DIALING → CALL_ENDED → COMPLETED`
   推进；基础模式不会把振铃猜测为接通。
+- 手机不再上报按非空闲状态推断的 60 秒接通进度。达到 60 秒只提示销售
+  人工确认；自动暂停只接受最终 CallLog 的 `CONNECTED` 结果。
+- 客户端补传的结束时间和 CallLog 真实时长会与服务端时间窗口交叉校验；
+  断网补传不会把网络等待时间算进通话时长。
+- CallLog 的副卡字段显式处理 SQL `NULL` 与无效 SIM，不会把未知归属当成卡 0。
 - 长通话使用独立心跳线程，电脑端不会因主轮询线程正在通话而误判离线。
 - 应用自声明权限为八项；APK 另含 AndroidX 自动生成的签名级
   `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，不是用户隐私权限。
@@ -142,7 +150,7 @@ MDM / Device Owner 或受控安装器加入白名单后，才应授予该权限�
 未获得 `READ_CALL_LOG` 时：
 
 - 自动拨号、手动暂停、通话结束回调和电脑端快捷处理仍可用。
-- 系统无法区分振铃与真正接通，因此不自动触发 60 秒微信暂停。
+- 系统无法区分振铃与真正接通，因此只用 60 秒提示人工确认，不自动暂停。
 - 技术结果保守回写 `UNKNOWN`，不猜测接通或未接。
 - 页面和部署文档明确提示精度降级。
 - 不申请默认电话应用角色，不接管系统拨号盘。
@@ -173,7 +181,8 @@ MDM / Device Owner 或受控安装器加入白名单后，才应授予该权限�
 | 锁屏自动拨号 | [ ] | [ ] | [ ] | [ ] |
 | 双卡默认 SIM | [ ] | [ ] | [ ] | [ ] |
 | 长通话保持在线 | [ ] | [ ] | [ ] | [ ] |
-| 60 秒暂停 | [ ] | [ ] | [ ] | [ ] |
+| 60 秒人工确认 | [ ] | [ ] | [ ] | [ ] |
+| 精确模式完成后自动暂停 | [ ] | [ ] | [ ] | [ ] |
 | 撤销设备停止 | [ ] | [ ] | [ ] | [ ] |
 | 断网补传 | [ ] | [ ] | [ ] | [ ] |
 
