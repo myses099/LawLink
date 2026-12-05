@@ -150,7 +150,7 @@ async function claimConnectedLeadTx(
     };
   }
 
-  await tx.salesLead.updateMany({
+  const linked = await tx.salesLead.updateMany({
     where: {
       id: input.command.salesLeadId,
       ownerId: input.command.requestedById,
@@ -161,6 +161,21 @@ async function claimConnectedLeadTx(
       lastEffectiveFollowUpAt: input.now,
     },
   });
+  if (linked.count !== 1) {
+    const current = await tx.salesLead.findUnique({
+      where: { id: input.command.salesLeadId },
+      select: { closedAt: true, ownerId: true },
+    });
+    return {
+      claimed,
+      followUpAt: null,
+      conflict:
+        current?.closedAt !== null &&
+        current?.closedAt !== undefined
+          ? ("CLOSED" as const)
+          : ("OTHER_OWNER" as const),
+    };
+  }
   const followUp = await tx.clientFollowUp.create({
     data: {
       salesLeadId: input.command.salesLeadId,

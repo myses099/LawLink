@@ -433,11 +433,45 @@ async function syncPermanentDialBlocksTx(
     : await upsertPermanentBlocks(db, definitions);
 
   if (!input.dryRun) {
+    const containmentNow = new Date();
+    const activeBlocks =
+      companyKeys.length === 0 && phoneKeys.length === 0
+        ? []
+        : await db.crmDialBlock.findMany({
+            where: {
+              type: "PERMANENT",
+              clearedAt: null,
+              effectiveFrom: { lte: containmentNow },
+              OR: [
+                ...(companyKeys.length > 0
+                  ? [
+                      {
+                        scope: "COMPANY" as const,
+                        scopeKey: { in: companyKeys },
+                      },
+                    ]
+                  : []),
+                ...(phoneKeys.length > 0
+                  ? [
+                      {
+                        scope: "PHONE" as const,
+                        scopeKey: { in: phoneKeys },
+                      },
+                    ]
+                  : []),
+              ],
+            },
+            select: { scope: true, scopeKey: true },
+          });
     await containPermanentDialBlocksTx(db, {
-      companyKeys,
-      phoneKeys,
+      companyKeys: activeBlocks
+        .filter((block) => block.scope === "COMPANY")
+        .map((block) => block.scopeKey),
+      phoneKeys: activeBlocks
+        .filter((block) => block.scope === "PHONE")
+        .map((block) => block.scopeKey),
       reason: input.reason,
-      now: new Date(),
+      now: containmentNow,
     });
   }
 

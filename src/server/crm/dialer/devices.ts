@@ -9,6 +9,7 @@ import {
   DialerApiError,
   invalidDeviceError,
 } from "./errors";
+import { lockDialerStateTx } from "./locks";
 import {
   crmScopeFor,
   validGrants,
@@ -408,6 +409,7 @@ export async function revokeDialDevice(
 ) {
   const now = input.now ?? new Date();
   return prisma.$transaction(async (tx) => {
+    await lockDialerStateTx(tx);
     await tx.$queryRaw(Prisma.sql`
       SELECT "id"
       FROM "CrmDialDevice"
@@ -442,7 +444,7 @@ export async function revokeDialDevice(
           ],
         },
       },
-      select: { id: true },
+      select: { id: true, sessionId: true },
     });
     const commandIds = activeCommands.map((command) => command.id);
     if (commandIds.length > 0) {
@@ -466,7 +468,26 @@ export async function revokeDialDevice(
       await tx.crmCompanyLease.deleteMany({
         where: { commandId: { in: commandIds } },
       });
+      await tx.crmDialSession.updateMany({
+        where: { currentCommandId: { in: commandIds } },
+        data: { currentCommandId: null },
+      });
     }
+    await tx.crmDialSession.updateMany({
+      where: {
+        deviceId: device.id,
+        endedAt: null,
+        status: {
+          in: ["ACTIVE", "PAUSED", "PAUSED_WECHAT"],
+        },
+      },
+      data: {
+        status: "PAUSED",
+        pauseReason: "DEVICE_REVOKED",
+        pausedAt: now,
+        lastActivityAt: now,
+      },
+    });
 
     const updated = await tx.crmDialDevice.update({
       where: { id: device.id },

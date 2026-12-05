@@ -349,6 +349,13 @@ async function markExpiredPendingCommandTx(
     where: { id: command.id },
     data: { status: "EXPIRED" },
   });
+  await tx.crmDialSession.updateMany({
+    where: { currentCommandId: command.id },
+    data: {
+      currentCommandId: null,
+      lastActivityAt: now,
+    },
+  });
   await tx.crmCompanyLease.deleteMany({
     where: { commandId: command.id },
   });
