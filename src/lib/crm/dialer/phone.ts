@@ -15,9 +15,17 @@ function dialableMainPhone(
 }
 
 function canonicalPhoneIdentity(main: string): string {
-  if (main.startsWith("+86")) return main.slice(3);
-  if (main.startsWith("0086")) return main.slice(4);
-  return main;
+  let national = main;
+  if (main.startsWith("+86")) {
+    national = main.slice(3);
+  } else if (main.startsWith("0086")) {
+    national = main.slice(4);
+  }
+
+  // 国际格式已去掉区号前导零，国内存储格式仍需统一到同一主号码。
+  return national.startsWith("0") && CHINA_FIXED_LINE.test(national)
+    ? national.slice(1)
+    : national;
 }
 
 export function classifyDialPhone(

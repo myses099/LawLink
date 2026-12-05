@@ -164,7 +164,7 @@ describe("外呼号码分类", () => {
   });
 });
 
-describe("手机号隐私键", () => {
+describe("外呼号码隐私键", () => {
   beforeAll(() => {
     process.env.STORAGE_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString(
       "base64",
@@ -178,6 +178,17 @@ describe("手机号隐私键", () => {
     expect(key).toBe(deriveDialPhoneKey("13800000000 ext 123"));
     expect(key).toMatch(/^[0-9a-f]{64}$/);
     expect(key).not.toContain("13800000000");
+  });
+
+  it.each([
+    ["010-1234-5678", "+86 10 1234 5678"],
+    ["0755-1234-5678", "+86 755 1234 5678"],
+    ["021-12345678", "+86 21 1234 5678"],
+  ])("区号座机在不同存储形式下得到同一隐私键：%s", (local, international) => {
+    const localKey = deriveDialPhoneKey(local);
+
+    expect(localKey).not.toBeNull();
+    expect(localKey).toBe(deriveDialPhoneKey(international));
   });
 
   it("无效号码不生成隐私键", () => {
