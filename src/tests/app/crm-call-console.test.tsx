@@ -60,9 +60,9 @@ const SESSION: DialConsoleSession = {
   deviceId: DEVICE.id,
   status: "ACTIVE",
   processedCount: 8,
+  unansweredCount: 3,
   connectedCount: 2,
   wechatCount: 1,
-  pauseReason: null,
 };
 
 const CALL: DialConsoleCall = {
@@ -77,6 +77,20 @@ const CALL: DialConsoleCall = {
   businessResult: null,
   permanentlyBlocked: false,
   canMarkOutcome: false,
+  canMarkDecisionMaker: false,
+};
+
+const PENDING_CALL: DialConsoleCall = {
+  ...CALL,
+  commandId: "cmcommand000000000000002",
+  clientName: "待处理客户有限公司",
+  phoneMasked: "139****0002",
+  phoneLast4: "0002",
+  commandStatus: "COMPLETED",
+  technicalResult: "CONNECTED",
+  durationSeconds: 42,
+  canMarkOutcome: true,
+  canMarkDecisionMaker: true,
 };
 
 describe("电脑端自动外呼控制台", () => {
@@ -106,6 +120,7 @@ describe("电脑端自动外呼控制台", () => {
     expect(screen.getByText("示例科技有限公司")).toBeVisible();
     expect(screen.getByText("138****0001")).toBeVisible();
     expect(screen.getByText("本次已处理")).toBeVisible();
+    expect(screen.getByText("未接")).toBeVisible();
     expect(screen.getByText("8")).toBeVisible();
     expect(screen.getByRole("button", { name: "暂停" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "结束" })).toBeEnabled();
@@ -253,8 +268,14 @@ describe("电脑端自动外呼控制台", () => {
       <CallConsole
         canWrite={false}
         devices={[DEVICE]}
-        session={null}
-        call={null}
+        session={{ ...SESSION, status: "PAUSED_WECHAT" }}
+        call={{
+          ...CALL,
+          technicalResult: "CONNECTED",
+          durationSeconds: 63,
+          canMarkOutcome: true,
+          canMarkDecisionMaker: true,
+        }}
       />,
     );
 
@@ -262,11 +283,18 @@ describe("电脑端自动外呼控制台", () => {
     expect(
       screen.getByText(/当前账号可查看外呼状态/),
     ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "刷新设备状态" }),
+    ).toBeEnabled();
     for (const name of [
       "开始自动外呼",
       "生成配对码",
-      "刷新设备状态",
       "撤销 销售外呼手机",
+      "已加微信",
+      "暂未加成功",
+      "客户拒绝",
+      "投诉",
+      "这是负责人",
     ]) {
       expect(
         screen.queryByRole("button", { name }),
@@ -307,7 +335,7 @@ describe("电脑端自动外呼控制台", () => {
     );
   });
 
-  it("60 秒微信暂停时一键标记结果和负责人", async () => {
+  it("60 秒通话中显示四项微信处理并禁止提前继续", async () => {
     render(
       <CallConsole
         canWrite
@@ -315,10 +343,11 @@ describe("电脑端自动外呼控制台", () => {
         session={{ ...SESSION, status: "PAUSED_WECHAT" }}
         call={{
           ...CALL,
-          commandStatus: "COMPLETED",
+          commandStatus: "DIALING",
           technicalResult: "CONNECTED",
           durationSeconds: 63,
           canMarkOutcome: true,
+          canMarkDecisionMaker: true,
         }}
       />,
     );
@@ -326,15 +355,20 @@ describe("电脑端自动外呼控制台", () => {
     expect(screen.getByText("接通后快捷处理")).toBeVisible();
     for (const label of [
       "已加微信",
+      "暂未加成功",
       "客户拒绝",
       "投诉",
-      "这是负责人",
-      "继续跟进",
     ]) {
       expect(
         screen.getByRole("button", { name: label }),
       ).toBeVisible();
     }
+    expect(
+      screen.queryByRole("button", { name: "继续跟进" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "继续" }),
+    ).toBeDisabled();
 
     fireEvent.click(
       screen.getByRole("button", { name: "已加微信" }),
@@ -361,6 +395,110 @@ describe("电脑端自动外呼控制台", () => {
         commandId: CALL.commandId,
       }),
     );
+  });
+
+  it("通话结束后显示五项接通处理，先标结果仍可继续标负责人", async () => {
+    const { rerender } = render(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={{ ...SESSION, status: "PAUSED_WECHAT" }}
+        call={{
+          ...PENDING_CALL,
+          businessResult: null,
+        }}
+      />,
+    );
+
+    for (const label of [
+      "已加微信",
+      "客户拒绝",
+      "投诉",
+      "这是负责人",
+      "继续跟进",
+    ]) {
+      expect(
+        screen.getByRole("button", { name: label }),
+      ).toBeVisible();
+    }
+
+    rerender(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={{ ...SESSION, status: "PAUSED_WECHAT" }}
+        call={{
+          ...PENDING_CALL,
+          businessResult: "WECHAT_ADDED",
+          canMarkOutcome: false,
+          canMarkDecisionMaker: true,
+        }}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "这是负责人" }),
+    ).toBeEnabled();
+  });
+
+  it("当前通话和上一通待处理结果可以在页面同时显示", () => {
+    render(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={SESSION}
+        call={CALL}
+        pendingOutcome={PENDING_CALL}
+      />,
+    );
+
+    expect(screen.getByText("示例科技有限公司")).toBeVisible();
+    expect(screen.getByText("待处理客户有限公司")).toBeVisible();
+    expect(
+      screen.getByText("上一通待处理"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "继续跟进" }),
+    ).toBeVisible();
+  });
+
+  it("切换到下一通待处理结果时重置上一通本地保存状态", async () => {
+    mocks.recordDialBusinessResultAction.mockResolvedValue({
+      changed: true,
+    });
+    const { rerender } = render(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={SESSION}
+        call={CALL}
+        pendingOutcome={PENDING_CALL}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "已加微信" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "已加微信" }),
+      ).toBeDisabled(),
+    );
+
+    rerender(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={SESSION}
+        call={CALL}
+        pendingOutcome={{
+          ...PENDING_CALL,
+          commandId: "cmcommand000000000000003",
+          clientName: "下一通客户有限公司",
+        }}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "已加微信" }),
+    ).toBeEnabled();
   });
 
   it("永久禁呼或成交客户不显示外呼入口", () => {

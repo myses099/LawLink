@@ -69,8 +69,17 @@ export function DevicePairing({
 
   async function copyCode() {
     if (!pairing) return;
-    await navigator.clipboard?.writeText(pairing.code);
-    setCopied(true);
+    setError("");
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard unavailable");
+      }
+      await navigator.clipboard.writeText(pairing.code);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+      setError("复制失败，请长按配对码手动复制。");
+    }
   }
 
   async function revoke(deviceId: string, name: string) {
@@ -167,28 +176,30 @@ export function DevicePairing({
         )}
       </div>
 
-      {canWrite ? (
-        <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2">
+        {canWrite ? (
           <Button
             type="button"
             variant="outline"
+            className="min-h-11"
             onClick={createCode}
             disabled={pending}
           >
             <KeyRound aria-hidden="true" />
             生成配对码
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => router.refresh()}
-            disabled={pending}
-          >
-            <RefreshCw aria-hidden="true" />
-            刷新设备状态
-          </Button>
-        </div>
-      ) : null}
+        ) : null}
+        <Button
+          type="button"
+          variant="ghost"
+          className="min-h-11"
+          onClick={() => router.refresh()}
+          disabled={pending}
+        >
+          <RefreshCw aria-hidden="true" />
+          刷新设备状态
+        </Button>
+      </div>
 
       {pairing ? (
         <div
@@ -208,6 +219,7 @@ export function DevicePairing({
               type="button"
               variant="outline"
               size="sm"
+              className="min-h-11"
               onClick={copyCode}
             >
               <Copy aria-hidden="true" />

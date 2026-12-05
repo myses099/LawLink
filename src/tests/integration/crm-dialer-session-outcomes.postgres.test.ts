@@ -792,6 +792,32 @@ describe.skipIf(!configuredUrl)(
           select: { status: true, wechatCount: true },
         }),
       ).toEqual({ status: "PAUSED_WECHAT", wechatCount: 1 });
+      expect(
+        await prisma.crmDialAttempt.findUnique({
+          where: { commandId: command.id },
+          select: {
+            technicalResult: true,
+            endedAt: true,
+          },
+        }),
+      ).toEqual({
+        technicalResult: "CONNECTED",
+        endedAt: null,
+      });
+      const early = await recordDialBusinessResult(prisma, {
+        actorId: actor.id,
+        commandId: command.id,
+        result: "WECHAT_ADDED",
+        now: new Date(NOW.getTime() + 60_500),
+      });
+      expect(early.changed).toBe(true);
+      await expect(
+        resumeDialSession(prisma, {
+          actorId: actor.id,
+          sessionId: command.sessionId,
+          now: new Date(NOW.getTime() + 60_500),
+        }),
+      ).rejects.toThrow("当前通话尚未结束");
 
       await progressDialCommand(prisma, {
         deviceId: device.id,
@@ -834,14 +860,22 @@ describe.skipIf(!configuredUrl)(
         result: "WECHAT_ADDED",
         now: new Date(NOW.getTime() + 62_000),
       });
-      expect(first.changed).toBe(true);
+      expect(first.changed).toBe(false);
       expect(duplicate.changed).toBe(false);
       expect(
         await prisma.crmDialAttempt.findUnique({
           where: { commandId: command.id },
-          select: { reachedDecisionMaker: true },
+          select: {
+            technicalResult: true,
+            businessResult: true,
+            reachedDecisionMaker: true,
+          },
         }),
-      ).toEqual({ reachedDecisionMaker: true });
+      ).toEqual({
+        technicalResult: "CONNECTED",
+        businessResult: "WECHAT_ADDED",
+        reachedDecisionMaker: true,
+      });
       const block = await prisma.crmDialBlock.findUniqueOrThrow({
         where: {
           scope_scopeKey_reason: {
@@ -854,7 +888,9 @@ describe.skipIf(!configuredUrl)(
       });
       expect(block.type).toBe("TEMPORARY");
       expect(block.expiresAt?.getTime()).toBe(
-        new Date(NOW.getTime() + 61_000 + 14 * 86_400_000).getTime(),
+        new Date(
+          NOW.getTime() + 60_500 + 14 * 86_400_000,
+        ).getTime(),
       );
     }, 30_000);
 

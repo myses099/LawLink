@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   CalendarClock,
   MessageCircle,
+  PhoneMissed,
   UserCheck,
   UserX,
 } from "lucide-react";
@@ -22,12 +23,20 @@ type BusinessResult =
   | "COMPLAINT"
   | "FOLLOW_UP";
 
+type OutcomeMode = "wechat" | "connected" | "decision-maker";
+
 export function OutcomeStrip({
   commandId,
   reachedDecisionMaker,
+  canMarkDecisionMaker,
+  mode,
+  savedResult,
 }: {
   commandId: string;
   reachedDecisionMaker: boolean;
+  canMarkDecisionMaker: boolean;
+  mode: OutcomeMode;
+  savedResult: string | null;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -35,9 +44,14 @@ export function OutcomeStrip({
   const [decisionMaker, setDecisionMaker] = useState(
     reachedDecisionMaker,
   );
-  const [saved, setSaved] = useState<BusinessResult | null>(null);
+  const [saved, setSaved] = useState<string | null>(
+    savedResult,
+  );
+  const hasSavedResult = Boolean(saved || savedResult);
+  const decisionMarkerVisible =
+    canMarkDecisionMaker && !decisionMaker;
 
-  function record(result: BusinessResult) {
+  function record(result: BusinessResult, label: string) {
     setError("");
     startTransition(async () => {
       try {
@@ -45,7 +59,7 @@ export function OutcomeStrip({
           commandId,
           result,
         });
-        setSaved(result);
+        setSaved(label);
         router.refresh();
       } catch (caught) {
         setError(
@@ -76,9 +90,39 @@ export function OutcomeStrip({
     });
   }
 
+  if (mode === "decision-maker") {
+    return (
+      <div
+        className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[var(--teal-line)] bg-[var(--teal-soft)] px-3 py-2.5"
+        role="group"
+        aria-label="负责人号码标记"
+      >
+        <p className="text-xs text-[var(--t-secondary)]">
+          该号码已接通，可补充标记为负责人。
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          className="min-h-11"
+          disabled={pending}
+          onClick={markDecisionMaker}
+        >
+          <UserCheck aria-hidden="true" />
+          这是负责人
+        </Button>
+        {error ? (
+          <p role="alert" className="w-full text-xs text-[var(--red)]">
+            {error}
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <div
       className="rounded-[12px] border border-[var(--teal-line)] bg-[var(--teal-soft)] p-3"
+      role="group"
       aria-label="接通后快捷处理"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -91,21 +135,41 @@ export function OutcomeStrip({
           </span>
         ) : null}
       </div>
-      <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <Button
           type="button"
           variant="outline"
-          disabled={pending || Boolean(saved)}
-          onClick={() => record("WECHAT_ADDED")}
+          className="min-h-11"
+          disabled={pending || hasSavedResult}
+          onClick={() =>
+            record("WECHAT_ADDED", "已加微信")
+          }
         >
           <MessageCircle aria-hidden="true" />
           已加微信
         </Button>
+        {mode === "wechat" ? (
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11"
+            disabled={pending || hasSavedResult}
+            onClick={() =>
+              record("FOLLOW_UP", "暂未加成功")
+            }
+          >
+            <PhoneMissed aria-hidden="true" />
+            暂未加成功
+          </Button>
+        ) : null}
         <Button
           type="button"
           variant="danger"
-          disabled={pending || Boolean(saved)}
-          onClick={() => record("EXPLICIT_REFUSAL")}
+          className="min-h-11"
+          disabled={pending || hasSavedResult}
+          onClick={() =>
+            record("EXPLICIT_REFUSAL", "客户拒绝")
+          }
         >
           <UserX aria-hidden="true" />
           客户拒绝
@@ -113,37 +177,53 @@ export function OutcomeStrip({
         <Button
           type="button"
           variant="danger"
-          disabled={pending || Boolean(saved)}
-          onClick={() => record("COMPLAINT")}
+          className="min-h-11"
+          disabled={pending || hasSavedResult}
+          onClick={() => record("COMPLAINT", "投诉")}
         >
           <AlertTriangle aria-hidden="true" />
           投诉
         </Button>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={pending || decisionMaker}
-          onClick={markDecisionMaker}
-        >
-          <UserCheck aria-hidden="true" />
-          这是负责人
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={pending || Boolean(saved)}
-          onClick={() => record("FOLLOW_UP")}
-        >
-          <CalendarClock aria-hidden="true" />
-          继续跟进
-        </Button>
+        {mode === "connected" ? (
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11"
+            disabled={pending || hasSavedResult}
+            onClick={() =>
+              record("FOLLOW_UP", "继续跟进")
+            }
+          >
+            <CalendarClock aria-hidden="true" />
+            继续跟进
+          </Button>
+        ) : null}
       </div>
+
+      {decisionMarkerVisible ? (
+        <div className="mt-2 flex justify-end">
+          <Button
+            type="button"
+            variant="ghost"
+            className="min-h-11"
+            disabled={pending}
+            onClick={markDecisionMaker}
+          >
+            <UserCheck aria-hidden="true" />
+            这是负责人
+          </Button>
+        </div>
+      ) : null}
+
       <p className="mt-2 text-xs text-[var(--t-muted)]">
         不操作：系统已创建 3 天后跟进提醒，不会自动重拨。
       </p>
       {saved ? (
-        <p role="status" className="mt-2 text-xs font-medium text-[var(--teal)]">
-          结果已保存
+        <p
+          role="status"
+          className="mt-2 text-xs font-medium text-[var(--teal)]"
+        >
+          {saved}已保存
         </p>
       ) : null}
       {error ? (

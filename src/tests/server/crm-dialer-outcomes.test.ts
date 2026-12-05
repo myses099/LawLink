@@ -5,6 +5,8 @@ import {
 } from "@/server/crm/dialer/attempts";
 import {
   dialBusinessResultEffect,
+  markDialAttemptDecisionMaker,
+  markDialSessionWechatPausedTx,
 } from "@/server/crm/dialer/outcomes";
 
 describe("外呼结果映射", () => {
@@ -45,6 +47,246 @@ describe("外呼结果映射", () => {
   it("只有接通结果触发客户领取，未接和短通话保持公海", () => {
     expect(isConnectedDialResult("CONNECTED")).toBe(true);
     expect(isConnectedDialResult("SHORT_CALL")).toBe(false);
+  });
+
+  it("60 秒暂停立即建立临时接通记录，供通话中快速标记", async () => {
+    const now = new Date("2026-12-07T03:01:00.000Z");
+    const attemptCreate = vi.fn().mockResolvedValue({
+      id: "attempt-a",
+    });
+    const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      crmDialCommand: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "command-a",
+          sessionId: "session-a",
+          requestedById: "actor-a",
+          phoneNumberId: "phone-a",
+          clientId: "client-a",
+          companyKey: "company-a",
+          phoneKey: "phone-key-a",
+          operationId: "operation-a",
+          dialingAt: new Date(now.getTime() - 60_000),
+          session: { status: "DIALING" },
+        }),
+      },
+      crmDialAttempt: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: attemptCreate,
+      },
+      crmDialSession: { update: vi.fn() },
+      auditLog: { create: vi.fn() },
+    };
+
+    await markDialSessionWechatPausedTx(tx as never, {
+      commandId: "command-a",
+      now,
+    });
+
+    expect(attemptCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        commandId: "command-a",
+        technicalResult: "CONNECTED",
+        endedAt: null,
+        durationSeconds: 60,
+        resultRecordedAt: null,
+      }),
+      select: { id: true },
+    });
+  });
+
+  it("通话完成后保留 60 秒内已标记的业务结果并补齐最终时长", async () => {
+    const now = new Date("2026-12-07T03:02:00.000Z");
+    const attemptUpdate = vi.fn().mockResolvedValue({
+      id: "attempt-a",
+    });
+    const sessionUpdate = vi.fn();
+    const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "client-a" }]),
+      crmDialCommand: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "command-a",
+          sessionId: "session-a",
+          requestedById: "actor-a",
+          clientId: "client-a",
+          salesLeadId: "lead-a",
+          phoneNumberId: "phone-a",
+          companyKey: "company-a",
+          phoneKey: "phone-key-a",
+          phoneLast4: "0001",
+          phoneRoleSnapshot: "CONTACT",
+          operationId: "operation-a",
+          dialingAt: new Date(now.getTime() - 75_000),
+          callEndedAt: now,
+          session: { id: "session-a", status: "PAUSED_WECHAT" },
+          salesLead: {
+            id: "lead-a",
+            revision: 2,
+            poolStatus: "OWNED",
+            ownerId: "actor-a",
+            closedAt: null,
+            stage: "CONTACTED",
+          },
+        }),
+      },
+      crmDialAttempt: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "attempt-a",
+          resultRecordedAt: new Date(now.getTime() - 15_000),
+          technicalResult: "CONNECTED",
+          endedAt: null,
+          reachedDecisionMaker: true,
+        }),
+        update: attemptUpdate,
+      },
+      crmPhoneNumber: { update: vi.fn() },
+      crmDialSettings: {
+        findUnique: vi.fn().mockResolvedValue({
+          defaultFollowUpDays: 3,
+          wechatPauseSeconds: 60,
+        }),
+      },
+      salesLead: {
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+        findUnique: vi.fn().mockResolvedValue({
+          closedAt: null,
+          ownerId: "actor-b",
+        }),
+      },
+      salesLeadOwnershipEvent: { create: vi.fn() },
+      clientFollowUp: { create: vi.fn() },
+      clientActivity: {
+        findFirst: vi.fn().mockResolvedValue(null),
+        create: vi.fn(),
+      },
+      crmDialSession: { update: sessionUpdate },
+      auditLog: { create: vi.fn() },
+    };
+
+    await applyDialCompletionTx(tx as never, {
+      commandId: "command-a",
+      technicalResult: "CONNECTED",
+      now,
+    });
+
+    expect(attemptUpdate).toHaveBeenCalledWith({
+      where: { id: "attempt-a" },
+      data: expect.objectContaining({
+        technicalResult: "CONNECTED",
+        durationSeconds: 75,
+        endedAt: now,
+        reachedDecisionMaker: true,
+      }),
+      select: { id: true },
+    });
+    expect(
+      sessionUpdate.mock.calls[0]?.[0]?.data,
+    ).not.toHaveProperty("status");
+  });
+
+  function decisionMakerPrisma(command: {
+    requestedById: string;
+    sessionStatus: string;
+    technicalResult: string | null;
+    reachedDecisionMaker: boolean;
+  }) {
+    const attemptUpdate = vi.fn();
+    const phoneUpdate = vi.fn();
+    const auditCreate = vi.fn();
+    const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      crmDialCommand: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "command-a",
+          requestedById: command.requestedById,
+          phoneNumberId: "phone-a",
+          session: { status: command.sessionStatus },
+          attempt: {
+            id: "attempt-a",
+            technicalResult: command.technicalResult,
+            reachedDecisionMaker:
+              command.reachedDecisionMaker,
+          },
+        }),
+      },
+      crmDialAttempt: { update: attemptUpdate },
+      crmPhoneNumber: { update: phoneUpdate },
+      auditLog: { create: auditCreate },
+    };
+    return {
+      prisma: {
+        $transaction: (callback: (client: typeof tx) => unknown) =>
+          callback(tx),
+      },
+      attemptUpdate,
+      phoneUpdate,
+      auditCreate,
+    };
+  }
+
+  it("负责人标记校验销售归属和会话状态", async () => {
+    const otherOwner = decisionMakerPrisma({
+      requestedById: "actor-b",
+      sessionStatus: "ACTIVE",
+      technicalResult: "CONNECTED",
+      reachedDecisionMaker: false,
+    });
+    await expect(
+      markDialAttemptDecisionMaker(otherOwner.prisma as never, {
+        actorId: "actor-a",
+        commandId: "command-a",
+      }),
+    ).rejects.toThrow("无权标记其他销售的通话结果");
+
+    const ended = decisionMakerPrisma({
+      requestedById: "actor-a",
+      sessionStatus: "ENDED",
+      technicalResult: "CONNECTED",
+      reachedDecisionMaker: false,
+    });
+    await expect(
+      markDialAttemptDecisionMaker(ended.prisma as never, {
+        actorId: "actor-a",
+        commandId: "command-a",
+      }),
+    ).rejects.toThrow("外呼会话已结束");
+    expect(ended.attemptUpdate).not.toHaveBeenCalled();
+    expect(ended.phoneUpdate).not.toHaveBeenCalled();
+    expect(ended.auditCreate).not.toHaveBeenCalled();
+  });
+
+  it("负责人标记幂等且不改写最终完成时间", async () => {
+    const done = decisionMakerPrisma({
+      requestedById: "actor-a",
+      sessionStatus: "ACTIVE",
+      technicalResult: "CONNECTED",
+      reachedDecisionMaker: true,
+    });
+    await expect(
+      markDialAttemptDecisionMaker(done.prisma as never, {
+        actorId: "actor-a",
+        commandId: "command-a",
+      }),
+    ).resolves.toMatchObject({ changed: false });
+    expect(done.attemptUpdate).not.toHaveBeenCalled();
+
+    const pending = decisionMakerPrisma({
+      requestedById: "actor-a",
+      sessionStatus: "PAUSED_WECHAT",
+      technicalResult: "CONNECTED",
+      reachedDecisionMaker: false,
+    });
+    await expect(
+      markDialAttemptDecisionMaker(pending.prisma as never, {
+        actorId: "actor-a",
+        commandId: "command-a",
+      }),
+    ).resolves.toMatchObject({ changed: true });
+    expect(pending.attemptUpdate).toHaveBeenCalledWith({
+      where: { id: "attempt-a" },
+      data: { reachedDecisionMaker: true },
+    });
   });
 
   it("接通事务内客户被转走时只完成通话，不再写跟进或活动", async () => {

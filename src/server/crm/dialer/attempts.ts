@@ -258,9 +258,11 @@ export async function applyDialCompletionTx(
       id: true,
       resultRecordedAt: true,
       technicalResult: true,
+      endedAt: true,
+      reachedDecisionMaker: true,
     },
   });
-  if (existing?.resultRecordedAt) {
+  if (existing?.endedAt) {
     return {
       attemptId: existing.id,
       technicalResult:
@@ -278,8 +280,9 @@ export async function applyDialCompletionTx(
       ? Math.floor((endedAt.getTime() - startedAt.getTime()) / 1_000)
       : 0;
   const reachedDecisionMaker =
-    isConnectedDialResult(input.technicalResult) &&
-    command.phoneRoleSnapshot === "DECISION_MAKER";
+    Boolean(existing?.reachedDecisionMaker) ||
+    (isConnectedDialResult(input.technicalResult) &&
+      command.phoneRoleSnapshot === "DECISION_MAKER");
   const attempt = existing
     ? await tx.crmDialAttempt.update({
         where: { id: existing.id },
@@ -289,6 +292,7 @@ export async function applyDialCompletionTx(
           endedAt,
           durationSeconds,
           reachedDecisionMaker,
+          eventOperationId: `complete:${command.operationId}`,
           resultRecordedAt: now,
         },
         select: { id: true },
@@ -340,6 +344,7 @@ export async function applyDialCompletionTx(
     : { claimed: false, followUpAt: null, conflict: null };
 
   const pauseForWechat =
+    command.session.status === "ACTIVE" &&
     durationSeconds >= settings.wechatPauseSeconds;
   await tx.crmDialSession.update({
     where: { id: command.sessionId },

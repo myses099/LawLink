@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { resolvePrimaryNav } from "@/components/layout/nav-config";
+import {
+  isCustomerWorkspacePath,
+  resolvePrimaryNav,
+} from "@/components/layout/nav-config";
 
 describe("自动外呼控制台导航", () => {
   it("有客户经营读权限时显示外呼入口", () => {
@@ -19,5 +22,15 @@ describe("自动外呼控制台导航", () => {
     expect(
       nav.some((item) => item.href === "/crm/call-console"),
     ).toBe(false);
+  });
+
+  it("外呼控制台不再同时高亮客户工作区", () => {
+    expect(
+      isCustomerWorkspacePath("/crm/call-console"),
+    ).toBe(false);
+    expect(
+      isCustomerWorkspacePath("/crm/call-console/history"),
+    ).toBe(false);
+    expect(isCustomerWorkspacePath("/crm")).toBe(true);
   });
 });

@@ -262,6 +262,20 @@ export async function changeDialSessionTx(
   await loadAuthorizedActorTx(tx, input.actorId);
   const current = await loadSessionForActorTx(tx, input);
   if (input.action === "RESUME") {
+    const activeCommand = await tx.crmDialCommand.findFirst({
+      where: {
+        sessionId: current.id,
+        status: {
+          in: ["RECEIVED", "DIALING", "CALL_ENDED"],
+        },
+      },
+      select: { id: true },
+    });
+    if (activeCommand) {
+      throw new ActionError(
+        "当前通话尚未结束，不能继续下一条外呼",
+      );
+    }
     const device = await tx.crmDialDevice.findUnique({
       where: { id: current.deviceId },
       select: {

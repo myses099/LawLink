@@ -72,6 +72,12 @@ export function canSeeCustomerWorkspace(
 }
 
 export function isCustomerWorkspacePath(pathname: string) {
+  if (
+    pathname === "/crm/call-console" ||
+    pathname.startsWith("/crm/call-console/")
+  ) {
+    return false;
+  }
   return (
     pathname === "/clients" ||
     pathname.startsWith("/clients/") ||

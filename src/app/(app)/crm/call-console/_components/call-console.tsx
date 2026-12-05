@@ -37,9 +37,9 @@ export type DialConsoleSession = {
   deviceId: string;
   status: CrmDialSessionStatus;
   processedCount: number;
+  unansweredCount: number;
   connectedCount: number;
   wechatCount: number;
-  pauseReason: string | null;
 };
 
 export type DialConsoleCall = {
@@ -54,7 +54,15 @@ export type DialConsoleCall = {
   businessResult: string | null;
   permanentlyBlocked: boolean;
   canMarkOutcome: boolean;
+  canMarkDecisionMaker: boolean;
 };
+
+const IN_PROGRESS_COMMAND_STATUSES = new Set<CrmDialCommandStatus>([
+  "PENDING",
+  "RECEIVED",
+  "DIALING",
+  "CALL_ENDED",
+]);
 
 function errorMessage(caught: unknown, fallback: string) {
   return caught instanceof ActionError
@@ -67,11 +75,15 @@ export function CallConsole({
   devices,
   session,
   call,
+  pendingOutcome = null,
+  decisionMakerCandidate = null,
 }: {
   canWrite: boolean;
   devices: DialConsoleDevice[];
   session: DialConsoleSession | null;
   call: DialConsoleCall | null;
+  pendingOutcome?: DialConsoleCall | null;
+  decisionMakerCandidate?: DialConsoleCall | null;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -106,14 +118,22 @@ export function CallConsole({
   }, [deviceId, devices, session?.deviceId]);
 
   useEffect(() => {
-    if (session || call?.canMarkOutcome) {
-      const timer = window.setInterval(
-        () => router.refresh(),
-        2_000,
-      );
-      return () => window.clearInterval(timer);
-    }
-  }, [call?.canMarkOutcome, router, session]);
+    const refreshInterval =
+      session || call || pendingOutcome || decisionMakerCandidate
+        ? 2_000
+        : 5_000;
+    const timer = window.setInterval(
+      () => router.refresh(),
+      refreshInterval,
+    );
+    return () => window.clearInterval(timer);
+  }, [
+    call,
+    decisionMakerCandidate,
+    pendingOutcome,
+    router,
+    session,
+  ]);
 
   function run(action: () => Promise<unknown>, fallback: string) {
     setError("");
@@ -144,6 +164,21 @@ export function CallConsole({
   const callLabel = call
     ? CRM_DIAL_COMMAND_STATUS_LABELS[call.commandStatus]
     : "等待下发";
+  const resumeBlocked = Boolean(
+    call && IN_PROGRESS_COMMAND_STATUSES.has(call.commandStatus),
+  );
+  const secondaryPending =
+    pendingOutcome &&
+    pendingOutcome.commandId !== call?.commandId
+      ? pendingOutcome
+      : null;
+  const secondaryDecisionMaker =
+    decisionMakerCandidate &&
+    decisionMakerCandidate.commandId !== call?.commandId &&
+    decisionMakerCandidate.commandId !==
+      secondaryPending?.commandId
+      ? decisionMakerCandidate
+      : null;
 
   return (
     <div className="space-y-4">
@@ -219,7 +254,9 @@ export function CallConsole({
               session?.status === "PAUSED_WECHAT") ? (
               <Button
                 type="button"
-                disabled={pending || !deviceOnline}
+                disabled={
+                  pending || !deviceOnline || resumeBlocked
+                }
                 onClick={() =>
                   run(
                     () =>
@@ -258,6 +295,11 @@ export function CallConsole({
           {!deviceOnline ? (
             <p className="rounded-[9px] border border-[var(--amber-line)] bg-[var(--amber-bg)] px-3 py-2 text-xs text-[var(--t-secondary)]">
               手机离线时不能开始或继续外呼，请保持外呼 App 联网并开启前台服务。
+            </p>
+          ) : null}
+          {resumeBlocked ? (
+            <p className="rounded-[9px] border border-[var(--amber-line)] bg-[var(--amber-bg)] px-3 py-2 text-xs text-[var(--t-secondary)]">
+              当前电话尚未结束，不能继续下一条外呼。请先完成本次通话处理。
             </p>
           ) : null}
           {!canWrite ? (
@@ -324,10 +366,22 @@ export function CallConsole({
                   该客户已成交、已有案件/收案或永久禁呼，系统不展示外呼入口，也不会再次自动拨打。
                 </p>
               ) : null}
-              {call.canMarkOutcome ? (
+              {canWrite &&
+              (call.canMarkOutcome ||
+                call.canMarkDecisionMaker) ? (
                 <OutcomeStrip
+                  key={call.commandId}
                   commandId={call.commandId}
                   reachedDecisionMaker={call.reachedDecisionMaker}
+                  canMarkDecisionMaker={
+                    call.canMarkDecisionMaker
+                  }
+                  mode={
+                    call.commandStatus === "COMPLETED"
+                      ? "connected"
+                      : "wechat"
+                  }
+                  savedResult={call.businessResult}
                 />
               ) : null}
             </>
@@ -349,12 +403,30 @@ export function CallConsole({
         </div>
       </section>
 
+      {secondaryPending ? (
+        <OutcomeCard
+          title="上一通待处理"
+          call={secondaryPending}
+          canWrite={canWrite}
+          mode="connected"
+        />
+      ) : null}
+
+      {secondaryDecisionMaker ? (
+        <OutcomeCard
+          title="最近接通"
+          call={secondaryDecisionMaker}
+          canWrite={canWrite}
+          mode="decision-maker"
+        />
+      ) : null}
+
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[
           ["本次已处理", session?.processedCount ?? 0],
+          ["未接", session?.unansweredCount ?? 0],
           ["接通", session?.connectedCount ?? 0],
           ["微信暂停", session?.wechatCount ?? 0],
-          ["待标记结果", call?.canMarkOutcome ? 1 : 0],
         ].map(([label, value]) => (
           <div
             key={String(label)}
@@ -383,5 +455,66 @@ export function CallConsole({
         </div>
       </section>
     </div>
+  );
+}
+
+function OutcomeCard({
+  title,
+  call,
+  canWrite,
+  mode,
+}: {
+  title: string;
+  call: DialConsoleCall;
+  canWrite: boolean;
+  mode: "connected" | "decision-maker";
+}) {
+  const callLabel =
+    CRM_DIAL_COMMAND_STATUS_LABELS[call.commandStatus];
+  return (
+    <section className="card" aria-label={title}>
+      <div className="panel-head">
+        <div className="panel-title">
+          <PhoneCall className="ic" aria-hidden="true" />
+          <span>{title}</span>
+        </div>
+        <span className="text-xs text-[var(--t-muted)]">
+          {callLabel}
+        </span>
+      </div>
+      <div className="panel-body space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="truncate text-sm font-medium text-foreground">
+              {call.clientName}
+            </p>
+            <p className="mt-1 font-mono text-xs text-[var(--t-muted)]">
+              {call.phoneMasked} · 通话 {call.durationSeconds} 秒
+            </p>
+          </div>
+          {call.reachedDecisionMaker ? (
+            <span className="rounded-full bg-[var(--teal-soft)] px-2.5 py-1 text-xs font-medium text-[var(--teal)]">
+              负责人号码
+            </span>
+          ) : null}
+        </div>
+        {call.permanentlyBlocked ? (
+          <p className="rounded-[9px] border border-[var(--red-line)] bg-[var(--red-bg)] px-3 py-2 text-xs text-[var(--red)]">
+            该客户已成交、已有案件/收案或永久禁呼，不再进入外呼队列。
+          </p>
+        ) : null}
+        {canWrite &&
+        (call.canMarkOutcome || call.canMarkDecisionMaker) ? (
+          <OutcomeStrip
+            key={call.commandId}
+            commandId={call.commandId}
+            reachedDecisionMaker={call.reachedDecisionMaker}
+            canMarkDecisionMaker={call.canMarkDecisionMaker}
+            mode={mode}
+            savedResult={call.businessResult}
+          />
+        ) : null}
+      </div>
+    </section>
   );
 }

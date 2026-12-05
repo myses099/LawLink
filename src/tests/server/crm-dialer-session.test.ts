@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  changeDialSessionTx,
   transitionDialSessionStatus,
 } from "@/server/crm/dialer/sessions";
 
@@ -53,5 +54,60 @@ describe("外呼会话状态机", () => {
     expect(() =>
       transitionDialSessionStatus("ENDED", "PAUSE"),
     ).toThrow("外呼会话状态不允许此操作");
+  });
+
+  it("当前电话尚未结束时不能恢复下一条外呼", async () => {
+    const tx = {
+      $executeRaw: async () => 1,
+      user: {
+        findUnique: async () => ({
+          id: "actor-a",
+          active: true,
+          role: "CLIENT_ADVISOR",
+          managerAuthorized: false,
+          roleDefinition: null,
+        }),
+      },
+      crmDialSession: {
+        findUnique: async () => ({
+          id: "session-a",
+          deviceId: "device-a",
+          status: "PAUSED_WECHAT",
+          pauseReason: "CALL_REACHED_60_SECONDS",
+          processedCount: 0,
+          connectedCount: 0,
+          wechatCount: 1,
+          startedAt: new Date("2026-12-07T03:00:00.000Z"),
+          pausedAt: new Date("2026-12-07T03:01:00.000Z"),
+          endedAt: null,
+          lastActivityAt: new Date("2026-12-07T03:01:00.000Z"),
+        }),
+        update: vi.fn(),
+      },
+      crmDialDevice: {
+        findUnique: async () => ({
+          userId: "actor-a",
+          revokedAt: null,
+          lastHeartbeatAt: new Date(),
+        }),
+      },
+      crmDialCommand: {
+        findFirst: async () => ({
+          id: "command-a",
+          status: "DIALING",
+        }),
+      },
+      auditLog: { create: vi.fn() },
+    };
+
+    await expect(
+      changeDialSessionTx(tx as never, {
+        actorId: "actor-a",
+        sessionId: "session-a",
+        action: "RESUME",
+        now: new Date("2026-12-07T03:01:05.000Z"),
+      }),
+    ).rejects.toThrow("当前通话尚未结束");
+    expect(tx.crmDialSession.update).not.toHaveBeenCalled();
   });
 });

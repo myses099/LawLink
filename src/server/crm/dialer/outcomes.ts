@@ -145,6 +145,11 @@ export async function markDialSessionWechatPausedTx(
       id: true,
       requestedById: true,
       sessionId: true,
+      phoneNumberId: true,
+      companyKey: true,
+      phoneKey: true,
+      operationId: true,
+      dialingAt: true,
       session: { select: { status: true } },
     },
   });
@@ -154,6 +159,51 @@ export async function markDialSessionWechatPausedTx(
   }
   if (command.session.status === "ENDED") {
     throw new ActionError("外呼会话已结束");
+  }
+  const startedAt = command.dialingAt ?? now;
+  const durationSeconds = Math.max(
+    0,
+    Math.floor((now.getTime() - startedAt.getTime()) / 1_000),
+  );
+  const attempt = await tx.crmDialAttempt.findUnique({
+    where: { commandId: command.id },
+    select: {
+      id: true,
+      technicalResult: true,
+      durationSeconds: true,
+      endedAt: true,
+    },
+  });
+  if (!attempt) {
+    await tx.crmDialAttempt.create({
+      data: {
+        commandId: command.id,
+        companyKey: command.companyKey,
+        phoneKey: command.phoneKey,
+        technicalResult: "CONNECTED",
+        startedAt,
+        endedAt: null,
+        durationSeconds,
+        operatorId: command.requestedById,
+        eventOperationId: `wechat-pause:${command.operationId}`,
+        resultRecordedAt: null,
+      },
+      select: { id: true },
+    });
+  } else if (!attempt.endedAt) {
+    await tx.crmDialAttempt.update({
+      where: { id: attempt.id },
+      data: {
+        technicalResult:
+          attempt.technicalResult ?? "CONNECTED",
+        startedAt,
+        durationSeconds: Math.max(
+          attempt.durationSeconds,
+          durationSeconds,
+        ),
+      },
+      select: { id: true },
+    });
   }
   await tx.crmDialSession.update({
     where: { id: command.sessionId },
@@ -384,6 +434,7 @@ export async function markDialAttemptDecisionMaker(
           id: true,
           requestedById: true,
           phoneNumberId: true,
+          session: { select: { status: true } },
           attempt: {
             select: {
               id: true,
@@ -396,6 +447,9 @@ export async function markDialAttemptDecisionMaker(
       if (!command) throw new ActionError("外呼指令不存在");
       if (command.requestedById !== input.actorId) {
         throw new ActionError("无权标记其他销售的通话结果");
+      }
+      if (command.session.status === "ENDED") {
+        throw new ActionError("外呼会话已结束，不能再补记通话结果");
       }
       if (command.attempt?.technicalResult !== "CONNECTED") {
         throw new ActionError("仅已接通的通话可标记为负责人号码");
@@ -410,7 +464,6 @@ export async function markDialAttemptDecisionMaker(
         where: { id: command.attempt.id },
         data: {
           reachedDecisionMaker: true,
-          resultRecordedAt: now,
         },
       });
       await tx.crmPhoneNumber.update({
