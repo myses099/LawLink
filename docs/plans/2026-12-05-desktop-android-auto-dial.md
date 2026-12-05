@@ -49,14 +49,17 @@ Capacitor, Android Kotlin, Gradle, encrypted device-token storage.
 - Extensions do not affect the main-number identity.
 - Derive a stable HMAC phone key using a domain-separated
   `STORAGE_ENCRYPTION_KEY`.
-- Derive company key from enterprise credit-code blind index when present;
-  otherwise from client ID. Never use a fuzzy company name as a permanent key.
+- Derive the stable company key from client ID only. Derive a separate
+  credit-code alias used to discover client records that share a legal entity;
+  never replace the stable client key when a credit code is later added or
+  corrected. Never use a fuzzy company name as a permanent key.
 - Define all dial/session/command/block enums and Chinese display labels.
 
 **Step 1: Write failing tests**
 
-Test mobile/landline/unknown classification, extension stripping, company-key
-priority, stable HMAC output and key-domain separation.
+Test mobile/landline/unknown classification, extension stripping, rejected
+bare local landlines, stable client-key output, USCC alias propagation,
+golden vectors and key-domain separation.
 
 **Step 2: Run — confirm RED**
 
