@@ -133,6 +133,47 @@ async function createPhone(input: {
   });
 }
 
+async function createAttempt(input: {
+  actorId: string;
+  deviceId: string;
+  sessionId: string;
+  lead: Awaited<ReturnType<typeof createPoolLead>>;
+  phone: Awaited<ReturnType<typeof createPhone>>;
+  startedAt: Date;
+}) {
+  const command = await prisma.crmDialCommand.create({
+    data: {
+      sessionId: input.sessionId,
+      deviceId: input.deviceId,
+      requestedById: input.actorId,
+      clientId: input.lead.clientId,
+      salesLeadId: input.lead.salesLeadId,
+      phoneNumberId: input.phone.id,
+      clientNameSnapshot: input.lead.clientName,
+      companyKey: input.lead.companyKey,
+      phoneKey: input.phone.phoneKey,
+      phoneType: "MOBILE",
+      phoneRoleSnapshot: "CONTACT",
+      phoneLast4: input.phone.phoneLast4,
+      operationId: `history-${randomUUID()}`,
+      expiresAt: new Date(input.startedAt.getTime() + 30_000),
+    },
+    select: { id: true },
+  });
+  await prisma.crmDialAttempt.create({
+    data: {
+      commandId: command.id,
+      companyKey: input.lead.companyKey,
+      phoneKey: input.phone.phoneKey,
+      technicalResult: "NO_ANSWER",
+      startedAt: input.startedAt,
+      endedAt: input.startedAt,
+      durationSeconds: 0,
+      operatorId: input.actorId,
+    },
+  });
+}
+
 describe.skipIf(!configuredUrl)(
   "外呼候选隔离 PostgreSQL 查询",
   () => {
@@ -460,6 +501,115 @@ describe.skipIf(!configuredUrl)(
         code: "COMPANY_CONNECTED_COOLDOWN",
         scope: "COMPANY",
       });
+    });
+
+    it("查询保留滚出当前窗口的固定 7 天 cap 触发历史", async () => {
+      const actor = await createActor();
+      const device = await prisma.crmDialDevice.create({
+        data: {
+          userId: actor.id,
+          name: "cap 历史测试设备",
+          tokenHash: hash(randomUUID()),
+        },
+        select: { id: true },
+      });
+      const session = await prisma.crmDialSession.create({
+        data: {
+          startedById: actor.id,
+          deviceId: device.id,
+        },
+        select: { id: true },
+      });
+      const triggerAt = new Date(
+        NOW.getTime() - 7 * 86_400_000,
+      );
+      const retryAt = new Date(
+        triggerAt.getTime() + 7 * 86_400_000,
+      );
+
+      const phoneCapped = await createPoolLead({
+        actorId: actor.id,
+        name: `号码cap历史-${randomUUID()}`,
+      });
+      const phoneCappedNumber = await createPhone({
+        clientId: phoneCapped.clientId,
+        phone: `188${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`,
+        phoneType: "MOBILE",
+      });
+      for (const offsetHours of [-70, -40, 0]) {
+        await createAttempt({
+          actorId: actor.id,
+          deviceId: device.id,
+          sessionId: session.id,
+          lead: phoneCapped,
+          phone: phoneCappedNumber,
+          startedAt: new Date(
+            triggerAt.getTime() + offsetHours * 3_600_000,
+          ),
+        });
+      }
+
+      const distinctCapped = await createPoolLead({
+        actorId: actor.id,
+        name: `企业distinct-cap历史-${randomUUID()}`,
+      });
+      const distinctPhoneA = await createPhone({
+        clientId: distinctCapped.clientId,
+        phone: `187${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`,
+        phoneType: "MOBILE",
+      });
+      const distinctPhoneB = await createPhone({
+        clientId: distinctCapped.clientId,
+        phone: `186${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`,
+        phoneType: "MOBILE",
+      });
+      await createAttempt({
+        actorId: actor.id,
+        deviceId: device.id,
+        sessionId: session.id,
+        lead: distinctCapped,
+        phone: distinctPhoneA,
+        startedAt: new Date(triggerAt.getTime() - 3_600_000),
+      });
+      await createAttempt({
+        actorId: actor.id,
+        deviceId: device.id,
+        sessionId: session.id,
+        lead: distinctCapped,
+        phone: distinctPhoneB,
+        startedAt: triggerAt,
+      });
+
+      const beforeRetry = await queryDialCandidates(prisma, {
+        now: new Date(retryAt.getTime() - 1),
+      });
+      expect(
+        beforeRetry.rejected.find(
+          (row) => row.clientId === phoneCapped.clientId,
+        )?.reasons,
+      ).toContainEqual({
+        code: "PHONE_ATTEMPT_LIMIT_72H",
+        scope: "PHONE",
+        retryAt,
+      });
+      expect(
+        beforeRetry.rejected.find(
+          (row) => row.clientId === distinctCapped.clientId,
+        )?.reasons,
+      ).toContainEqual({
+        code: "COMPANY_DISTINCT_NUMBER_LIMIT_24H",
+        scope: "COMPANY",
+        retryAt,
+      });
+
+      const atRetry = await queryDialCandidates(prisma, {
+        now: retryAt,
+      });
+      const eligibleClientIds = new Set(
+        atRetry.candidates.map((row) => row.clientId),
+      );
+      expect(eligibleClientIds.has(phoneCapped.clientId)).toBe(true);
+      expect(eligibleClientIds.has(distinctCapped.clientId)).toBe(true);
     });
   },
   30_000,

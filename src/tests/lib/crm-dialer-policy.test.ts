@@ -101,6 +101,8 @@ describe("外呼工作时段", () => {
     ["周一 17:59", "2026-12-07T17:59:00+08:00", true],
     ["周一 18:00", "2026-12-07T18:00:00+08:00", false],
     ["周六 10:00", "2026-12-12T10:00:00+08:00", false],
+    ["上海周日 16:00", "2026-12-13T08:00:00.000Z", false],
+    ["UTC 周日 16:00 跨入上海周一 00:00", "2026-12-13T16:00:00.000Z", false],
   ])("%s 的候选资格", (_label, time, eligible) => {
     expect(
       reasonCodes(
@@ -399,8 +401,43 @@ describe("号码级频控", () => {
           attempts: [
             attempt(hoursAgo(72)),
             attempt(hoursAgo(48)),
-            attempt(hoursAgo(24)),
           ],
+        }),
+      ),
+    ).toEqual({ eligible: true, codes: [] });
+  });
+
+  it("号码 72 小时 cap 在窗口滚出后仍固定停呼 7 天", () => {
+    const triggerAt = new Date(
+      NOW.getTime() - 7 * 86_400_000,
+    );
+    const retryAt = new Date(
+      triggerAt.getTime() + 7 * 86_400_000,
+    );
+    const attempts = [
+      attempt(new Date(triggerAt.getTime() - 70 * 3_600_000)),
+      attempt(new Date(triggerAt.getTime() - 40 * 3_600_000)),
+      attempt(triggerAt),
+    ];
+
+    const beforeRetry = evaluateDialPolicy(
+      policyInput({
+        now: new Date(retryAt.getTime() - 1),
+        attempts,
+      }),
+    );
+    expect(beforeRetry.eligible).toBe(false);
+    expect(beforeRetry.reasons).toContainEqual({
+      code: "PHONE_ATTEMPT_LIMIT_72H",
+      scope: "PHONE",
+      retryAt,
+    });
+
+    expect(
+      reasonCodes(
+        policyInput({
+          now: retryAt,
+          attempts,
         }),
       ),
     ).toEqual({ eligible: true, codes: [] });
@@ -462,18 +499,24 @@ describe("企业级频控", () => {
     });
   });
 
-  it("已属于两个历史号码时仍可继续拨打其中一个", () => {
-    expect(
-      reasonCodes(
-        policyInput({
-          candidate: candidate({ phoneKey: "phone-b" }),
-          attempts: [
-            attempt(hoursAgo(5), { phoneKey: "phone-b" }),
-            attempt(hoursAgo(2), { phoneKey: "phone-c" }),
-          ],
-        }),
-      ),
-    ).toEqual({ eligible: true, codes: [] });
+  it("企业达到两个不同号码上限后固定停呼 7 天", () => {
+    const triggerAt = hoursAgo(2);
+    const decision = evaluateDialPolicy(
+      policyInput({
+        candidate: candidate({ phoneKey: "phone-b" }),
+        attempts: [
+          attempt(hoursAgo(5), { phoneKey: "phone-b" }),
+          attempt(triggerAt, { phoneKey: "phone-c" }),
+        ],
+      }),
+    );
+
+    expect(decision.eligible).toBe(false);
+    expect(decision.reasons).toContainEqual({
+      code: "COMPANY_DISTINCT_NUMBER_LIMIT_24H",
+      scope: "COMPANY",
+      retryAt: new Date(triggerAt.getTime() + 7 * 86_400_000),
+    });
   });
 
   it("24 小时三次企业尝试触发 7 天停呼", () => {
@@ -494,6 +537,100 @@ describe("企业级频控", () => {
       scope: "COMPANY",
       retryAt: new Date(latest.getTime() + 7 * 86_400_000),
     });
+  });
+
+  it("企业 distinct cap 在 24 小时窗口滚出后仍固定停呼 7 天", () => {
+    const triggerAt = new Date(
+      NOW.getTime() - 7 * 86_400_000,
+    );
+    const retryAt = new Date(
+      triggerAt.getTime() + 7 * 86_400_000,
+    );
+    const attempts = [
+      attempt(new Date(triggerAt.getTime() - 3_600_000), {
+        phoneKey: "phone-b",
+      }),
+      attempt(triggerAt, {
+        phoneKey: "phone-c",
+      }),
+    ];
+    const settings = {
+      ...DEFAULT_DIAL_POLICY_SETTINGS,
+      companyAttemptLimit24h: 100,
+    };
+
+    const beforeRetry = evaluateDialPolicy(
+      policyInput({
+        now: new Date(retryAt.getTime() - 1),
+        settings,
+        attempts,
+      }),
+    );
+    expect(beforeRetry.eligible).toBe(false);
+    expect(beforeRetry.reasons).toContainEqual({
+      code: "COMPANY_DISTINCT_NUMBER_LIMIT_24H",
+      scope: "COMPANY",
+      retryAt,
+    });
+
+    expect(
+      reasonCodes(
+        policyInput({
+          now: retryAt,
+          settings,
+          attempts,
+        }),
+      ),
+    ).toEqual({ eligible: true, codes: [] });
+  });
+
+  it("企业总次数 cap 在 24 小时窗口滚出后仍固定停呼 7 天", () => {
+    const triggerAt = new Date(
+      NOW.getTime() - 7 * 86_400_000,
+    );
+    const retryAt = new Date(
+      triggerAt.getTime() + 7 * 86_400_000,
+    );
+    const attempts = [
+      attempt(new Date(triggerAt.getTime() - 2 * 3_600_000), {
+        phoneKey: "phone-b",
+      }),
+      attempt(new Date(triggerAt.getTime() - 3_600_000), {
+        phoneKey: "phone-b",
+      }),
+      attempt(triggerAt, {
+        phoneKey: "phone-b",
+      }),
+    ];
+    const settings = {
+      ...DEFAULT_DIAL_POLICY_SETTINGS,
+      companyDistinctNumberLimit24h: 100,
+      phoneAttemptLimit72h: 100,
+    };
+
+    const beforeRetry = evaluateDialPolicy(
+      policyInput({
+        now: new Date(retryAt.getTime() - 1),
+        settings,
+        attempts,
+      }),
+    );
+    expect(beforeRetry.eligible).toBe(false);
+    expect(beforeRetry.reasons).toContainEqual({
+      code: "COMPANY_ATTEMPT_LIMIT_24H",
+      scope: "COMPANY",
+      retryAt,
+    });
+
+    expect(
+      reasonCodes(
+        policyInput({
+          now: retryAt,
+          settings,
+          attempts,
+        }),
+      ),
+    ).toEqual({ eligible: true, codes: [] });
   });
 
   it("任意号码之间恰好 60 分钟允许拨打", () => {

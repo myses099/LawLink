@@ -198,6 +198,84 @@ function afterDays(date: Date, days: number) {
   return new Date(date.getTime() + days * 86_400_000);
 }
 
+function latestCountCapTrigger(
+  attempts: DialAttemptSnapshot[],
+  limit: number,
+  windowMs: number,
+): Date | null {
+  if (limit <= 0) return null;
+  const ordered = [...attempts].sort(
+    (left, right) =>
+      left.occurredAt.getTime() - right.occurredAt.getTime(),
+  );
+  let left = 0;
+  let latestTrigger: Date | null = null;
+  for (let right = 0; right < ordered.length; right += 1) {
+    const windowStart =
+      ordered[right].occurredAt.getTime() - windowMs;
+    while (
+      left <= right &&
+      ordered[left].occurredAt.getTime() <= windowStart
+    ) {
+      left += 1;
+    }
+    if (right - left + 1 >= limit) {
+      latestTrigger = ordered[right].occurredAt;
+    }
+  }
+  return latestTrigger;
+}
+
+function latestDistinctCapTrigger(
+  attempts: DialAttemptSnapshot[],
+  limit: number,
+  windowMs: number,
+): Date | null {
+  if (limit <= 0) return null;
+  const ordered = [...attempts].sort(
+    (left, right) =>
+      left.occurredAt.getTime() - right.occurredAt.getTime(),
+  );
+  const counts = new Map<string, number>();
+  let left = 0;
+  let latestTrigger: Date | null = null;
+  for (let right = 0; right < ordered.length; right += 1) {
+    const windowStart =
+      ordered[right].occurredAt.getTime() - windowMs;
+    while (
+      left <= right &&
+      ordered[left].occurredAt.getTime() <= windowStart
+    ) {
+      const expired = ordered[left];
+      const count = (counts.get(expired.phoneKey) ?? 1) - 1;
+      if (count === 0) {
+        counts.delete(expired.phoneKey);
+      } else {
+        counts.set(expired.phoneKey, count);
+      }
+      left += 1;
+    }
+    counts.set(
+      ordered[right].phoneKey,
+      (counts.get(ordered[right].phoneKey) ?? 0) + 1,
+    );
+    if (counts.size >= limit) {
+      latestTrigger = ordered[right].occurredAt;
+    }
+  }
+  return latestTrigger;
+}
+
+function activeCapRetryAt(
+  triggerAt: Date | null,
+  now: Date,
+  cooldownDays: number,
+): Date | null {
+  if (!triggerAt) return null;
+  const retryAt = afterDays(triggerAt, cooldownDays);
+  return now.getTime() < retryAt.getTime() ? retryAt : null;
+}
+
 export function evaluateDialPolicy(
   input: DialPolicyEvaluationInput,
 ): DialPolicyDecision {
@@ -366,25 +444,19 @@ export function evaluateDialPolicy(
     limitReasons.push(reason("UNANSWERED_INTERVAL", "PHONE"));
   }
 
-  const phone72hStart = new Date(now.getTime() - 72 * 3_600_000);
-  const phoneAttempts72h = phoneAttempts.filter(
-    (attempt) =>
-      attempt.occurredAt.getTime() > phone72hStart.getTime(),
+  const phoneCapRetryAt = activeCapRetryAt(
+    latestCountCapTrigger(
+      phoneAttempts,
+      settings.phoneAttemptLimit72h,
+      72 * 3_600_000,
+    ),
+    now,
+    settings.rateLimitCooldownDays,
   );
-  if (phoneAttempts72h.length >= settings.phoneAttemptLimit72h) {
-    const latest = latestDate(
-      phoneAttempts72h.map((attempt) => attempt.occurredAt),
-    );
+  if (phoneCapRetryAt) {
     limitReasons.push(
       reason("PHONE_ATTEMPT_LIMIT_72H", "PHONE", {
-        ...(latest
-          ? {
-              retryAt: afterDays(
-                latest,
-                settings.rateLimitCooldownDays,
-              ),
-            }
-          : {}),
+        retryAt: phoneCapRetryAt,
       }),
     );
   }
@@ -394,45 +466,36 @@ export function evaluateDialPolicy(
       attempt.occurredAt.getTime() >
       now.getTime() - 24 * 3_600_000,
   );
-  const distinctPhoneKeys = new Set(
-    company24h.map((attempt) => attempt.phoneKey),
+  const companyDistinctRetryAt = activeCapRetryAt(
+    latestDistinctCapTrigger(
+      companyAttempts,
+      settings.companyDistinctNumberLimit24h,
+      24 * 3_600_000,
+    ),
+    now,
+    settings.rateLimitCooldownDays,
   );
-  if (
-    distinctPhoneKeys.size >=
-      settings.companyDistinctNumberLimit24h &&
-    !distinctPhoneKeys.has(candidate.phoneKey)
-  ) {
-    const latest = latestDate(
-      company24h.map((attempt) => attempt.occurredAt),
-    );
+  if (companyDistinctRetryAt) {
     limitReasons.push(
       reason("COMPANY_DISTINCT_NUMBER_LIMIT_24H", "COMPANY", {
-        ...(latest
-          ? {
-              retryAt: afterDays(
-                latest,
-                settings.rateLimitCooldownDays,
-              ),
-            }
-          : {}),
+        retryAt: companyDistinctRetryAt,
       }),
     );
   }
 
-  if (company24h.length >= settings.companyAttemptLimit24h) {
-    const latest = latestDate(
-      company24h.map((attempt) => attempt.occurredAt),
-    );
+  const companyTotalRetryAt = activeCapRetryAt(
+    latestCountCapTrigger(
+      companyAttempts,
+      settings.companyAttemptLimit24h,
+      24 * 3_600_000,
+    ),
+    now,
+    settings.rateLimitCooldownDays,
+  );
+  if (companyTotalRetryAt) {
     limitReasons.push(
       reason("COMPANY_ATTEMPT_LIMIT_24H", "COMPANY", {
-        ...(latest
-          ? {
-              retryAt: afterDays(
-                latest,
-                settings.rateLimitCooldownDays,
-              ),
-            }
-          : {}),
+        retryAt: companyTotalRetryAt,
       }),
     );
   }

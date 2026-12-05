@@ -253,6 +253,14 @@ export async function queryDialCandidates(
 ): Promise<DialCandidateQuerySnapshot> {
   const now = input.now ?? new Date();
   const settings = await loadDialPolicySettings(db);
+  const capCooldownMs =
+    settings.rateLimitCooldownDays * 86_400_000;
+  const phoneHistoryStart = new Date(
+    now.getTime() - capCooldownMs - 72 * 3_600_000,
+  );
+  const companyHistoryStart = new Date(
+    now.getTime() - capCooldownMs - 24 * 3_600_000,
+  );
   const rows = await db.salesLead.findMany({
     where: {
       poolStatus: "POOL",
@@ -338,16 +346,12 @@ export async function queryDialCandidates(
                     { technicalResult: "CONNECTED" },
                     {
                       startedAt: {
-                        gt: new Date(
-                          now.getTime() - 72 * 3_600_000,
-                        ),
+                        gte: phoneHistoryStart,
                       },
                     },
                     {
                       createdAt: {
-                        gt: new Date(
-                          now.getTime() - 72 * 3_600_000,
-                        ),
+                        gte: phoneHistoryStart,
                       },
                     },
                   ],
@@ -357,16 +361,12 @@ export async function queryDialCandidates(
                   OR: [
                     {
                       startedAt: {
-                        gt: new Date(
-                          now.getTime() - 24 * 3_600_000,
-                        ),
+                        gte: companyHistoryStart,
                       },
                     },
                     {
                       createdAt: {
-                        gt: new Date(
-                          now.getTime() - 24 * 3_600_000,
-                        ),
+                        gte: companyHistoryStart,
                       },
                     },
                     {
@@ -380,6 +380,11 @@ export async function queryDialCandidates(
                 },
               ],
             },
+            orderBy: [
+              { startedAt: "asc" },
+              { createdAt: "asc" },
+              { id: "asc" },
+            ],
             select: {
               companyKey: true,
               phoneKey: true,
