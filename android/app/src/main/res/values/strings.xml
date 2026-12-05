@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">LawLink 外呼</string>
+    <string name="title_activity_main">LawLink 外呼</string>
+    <string name="package_name">cn.hlhlawyer.lawlink.dialer</string>
+    <string name="custom_url_scheme">cn.hlhlawyer.lawlink.dialer</string>
+</resources>

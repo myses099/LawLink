@@ -1,0 +1,173 @@
+:root {
+  color-scheme: light;
+  --bg: #f7f5f0;
+  --card: #fff;
+  --ink: #14243a;
+  --muted: #5f6b78;
+  --line: #ddd8ce;
+  --teal: #087b7f;
+  --teal-soft: #e7f3f2;
+  font-family:
+    "PingFang SC",
+    "Microsoft YaHei",
+    system-ui,
+    sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.shell {
+  width: min(100%, 520px);
+  margin: 0 auto;
+  padding: calc(24px + env(safe-area-inset-top)) 18px
+    calc(28px + env(safe-area-inset-bottom));
+}
+
+.brand,
+.status-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.brand {
+  justify-content: flex-start;
+  margin-bottom: 24px;
+}
+
+.mark {
+  display: grid;
+  width: 46px;
+  height: 46px;
+  place-items: center;
+  border-radius: 14px;
+  background: var(--ink);
+  color: #fff;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+
+.eyebrow {
+  margin: 0 0 4px;
+  color: var(--teal);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+}
+
+h1,
+h2,
+p {
+  margin-top: 0;
+}
+
+h1 {
+  margin-bottom: 0;
+  font-size: 1.4rem;
+}
+
+h2 {
+  margin-bottom: 10px;
+  font-size: 1.05rem;
+}
+
+.status,
+.panel,
+.limits {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+  padding: 18px;
+}
+
+.status,
+.panel {
+  margin-bottom: 14px;
+}
+
+.badge {
+  border-radius: 999px;
+  background: #f0efeb;
+  padding: 6px 10px;
+  color: var(--muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.description,
+.message,
+.limits {
+  color: var(--muted);
+  font-size: 0.86rem;
+  line-height: 1.65;
+}
+
+.description {
+  margin: 12px 0 0;
+}
+
+label {
+  display: block;
+  margin-bottom: 7px;
+  font-size: 0.83rem;
+  font-weight: 600;
+}
+
+input,
+button {
+  width: 100%;
+  min-height: 48px;
+  border-radius: 11px;
+  font: inherit;
+}
+
+input {
+  border: 1px solid var(--line);
+  background: #fff;
+  padding: 0 13px;
+  color: var(--ink);
+  font-size: 1rem;
+  letter-spacing: 0.1em;
+}
+
+input:focus-visible,
+button:focus-visible {
+  outline: 3px solid rgb(8 123 127 / 25%);
+  outline-offset: 2px;
+}
+
+button {
+  margin-top: 12px;
+  border: 0;
+  background: var(--teal);
+  color: #fff;
+  font-weight: 650;
+}
+
+button:active {
+  transform: scale(0.99);
+}
+
+.message {
+  min-height: 1.4em;
+  margin: 10px 0 0;
+}
+
+.limits h2 {
+  color: var(--ink);
+}
+
+.limits ul {
+  margin: 0;
+  padding-left: 1.25rem;
+}
