@@ -132,7 +132,7 @@ describe.skipIf(!configuredUrl)(
 
       const firstPage = await queryDialCandidates(prisma, {
         now: NOW,
-        pageSize: 200,
+        leadLimit: 200,
         cursor: null,
       });
 
@@ -147,7 +147,7 @@ describe.skipIf(!configuredUrl)(
 
       const secondPage = await queryDialCandidates(prisma, {
         now: NOW,
-        pageSize: 200,
+        leadLimit: 200,
         cursor: firstPage.nextCursor,
       });
       expect(secondPage.candidates.length).toBeGreaterThan(0);

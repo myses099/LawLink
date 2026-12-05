@@ -1,9 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_DIAL_POLICY_SETTINGS,
 } from "@/lib/crm/dialer/policy";
 import {
   buildDialCandidateSnapshot,
+  decodeDialCandidateCursor,
+  encodeDialCandidateCursor,
   queryDialCandidates,
   type DialCandidateSource,
 } from "@/server/crm/dialer/candidates";
@@ -46,6 +48,10 @@ function source(
 }
 
 describe("外呼候选快照", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("数据库候选查询使用全局排序的 keyset 有界窗口", async () => {
     const queryRaw = vi.fn().mockResolvedValue([]);
     const db = {
@@ -67,12 +73,131 @@ describe("外呼候选快照", () => {
     const sql = queryRaw.mock.calls[0]?.[0];
     const text = sql?.strings?.join("") ?? "";
     expect(text).toContain(`"roleSort" DESC`);
-    expect(text).toContain(`"confidenceSort" DESC`);
+    expect(text).toContain(`"sourceConfidence" DESC`);
+    expect(text).toContain(
+      `phone."sourceConfidence" AS "sourceConfidence"`,
+    );
+    expect(text).not.toContain('"confidenceSort"');
     expect(text).toContain(`"primarySort" DESC`);
     expect(text).toContain(`"successSort" DESC`);
     expect(text).toContain(`"companyKey" ASC`);
     expect(text).toContain(`"phoneId" ASC`);
     expect(sql?.values).toContain(75);
+  });
+
+  it("候选游标可往返空值和历史连接时间", () => {
+    const base = {
+      roleSort: 4,
+      confidenceSort: 70,
+      primarySort: 1,
+      companyKey: "company-a",
+      phoneId: "phone-a",
+    };
+
+    expect(
+      decodeDialCandidateCursor(
+        encodeDialCandidateCursor({
+          ...base,
+          successSort: "",
+        }),
+      ),
+    ).toMatchObject({ ...base, successSort: "" });
+    expect(
+      decodeDialCandidateCursor(
+        encodeDialCandidateCursor({
+          ...base,
+          successSort: "2026-12-07T03:00:00.123456Z",
+        }),
+      ),
+    ).toMatchObject({
+      ...base,
+      successSort: "2026-12-07T03:00:00.123456Z",
+    });
+  });
+
+  it("选中候选后游标停在该候选而非整页末尾", async () => {
+    vi.stubEnv(
+      "STORAGE_ENCRYPTION_KEY",
+      Buffer.alloc(32, 1).toString("base64"),
+    );
+    const companyA = "company-a";
+    const companyB = "company-b";
+    const rows = [
+      {
+        phoneId: "phone-a",
+        clientId: "client-a",
+        clientName: "候选企业甲",
+        clientType: "COMPANY",
+        clientIdNumberBlind: "blind-a",
+        salesLeadId: "lead-a",
+        companyKey: companyA,
+        phoneKey: "phone-key-a",
+        normalizedPhone: "13800000001",
+        phoneLast4: "0001",
+        phoneType: "MOBILE",
+        role: "CONTACT",
+        sourceConfidence: 90,
+        isPrimary: false,
+        autoDialAllowed: true,
+        active: true,
+        lastConnectedAt: null,
+        roleSort: 3,
+        primarySort: 0,
+        successSort: "",
+      },
+      {
+        phoneId: "phone-b",
+        clientId: "client-b",
+        clientName: "候选企业乙",
+        clientType: "COMPANY",
+        clientIdNumberBlind: "blind-b",
+        salesLeadId: "lead-b",
+        companyKey: companyB,
+        phoneKey: "phone-key-b",
+        normalizedPhone: "13800000002",
+        phoneLast4: "0002",
+        phoneType: "MOBILE",
+        role: "CONTACT",
+        sourceConfidence: 70,
+        isPrimary: false,
+        autoDialAllowed: true,
+        active: true,
+        lastConnectedAt: null,
+        roleSort: 3,
+        primarySort: 0,
+        successSort: "",
+      },
+    ] as const;
+    const db = {
+      $queryRaw: vi.fn().mockResolvedValue(rows),
+      crmDialSettings: {
+        findUnique: vi.fn().mockResolvedValue({
+          ...DEFAULT_DIAL_POLICY_SETTINGS,
+          autoDialMobileOnly: true,
+        }),
+      },
+      crmDialBlock: { findMany: vi.fn().mockResolvedValue([]) },
+      crmDialAttempt: {
+        findMany: vi.fn().mockResolvedValue([]),
+      },
+      crmCompanyLease: {
+        findMany: vi.fn().mockResolvedValue([]),
+      },
+      client: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+
+    const snapshot = await queryDialCandidates(db as never, {
+      now: NOW,
+      leadLimit: 2,
+    });
+
+    expect(snapshot.candidates[0]?.phoneNumberId).toBe("phone-a");
+    expect(
+      decodeDialCandidateCursor(snapshot.nextCursor ?? ""),
+    ).toMatchObject({
+      companyKey: companyA,
+      phoneId: "phone-a",
+    });
   });
 
   it("无号码企业返回结构化淘汰原因", () => {

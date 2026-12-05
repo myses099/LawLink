@@ -125,7 +125,9 @@ export function decodeDialCandidateCursor(
     typeof parsed.primarySort !== "number" ||
     !("successSort" in parsed) ||
     typeof parsed.successSort !== "string" ||
-    !/^-?\d+$/.test(parsed.successSort) ||
+    !/^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z)?$/.test(
+      parsed.successSort,
+    ) ||
     !("companyKey" in parsed) ||
     typeof parsed.companyKey !== "string" ||
     !("phoneId" in parsed) ||
@@ -385,9 +387,9 @@ function candidateCursorPredicate(cursor: DialCandidateCursor) {
       OR (
         "roleSort" = ${cursor.roleSort}
         AND (
-          "confidenceSort" < ${cursor.confidenceSort}
+          "sourceConfidence" < ${cursor.confidenceSort}
           OR (
-            "confidenceSort" = ${cursor.confidenceSort}
+            "sourceConfidence" = ${cursor.confidenceSort}
             AND (
               "primarySort" < ${cursor.primarySort}
               OR (
@@ -509,7 +511,7 @@ export async function queryDialCandidates(
       }
       ORDER BY
         "roleSort" DESC,
-        "confidenceSort" DESC,
+        "sourceConfidence" DESC,
         "primarySort" DESC,
         "successSort" DESC,
         "companyKey" ASC,
@@ -716,11 +718,21 @@ export async function queryDialCandidates(
     source,
   });
   const lastRow = rows.at(-1);
+  const selectedCandidate = snapshot.candidates[0];
+  const selectedRow = selectedCandidate
+    ? rows.find(
+        (row) =>
+          row.phoneId === selectedCandidate.phoneNumberId,
+      )
+    : undefined;
+  const needsNextPage =
+    selectedRow !== undefined || rows.length === leadLimit;
+  const cursorRow = selectedRow ?? lastRow;
   return {
     ...snapshot,
     nextCursor:
-      rows.length === leadLimit && lastRow
-        ? encodeDialCandidateCursor(cursorForPageRow(lastRow))
+      needsNextPage && cursorRow
+        ? encodeDialCandidateCursor(cursorForPageRow(cursorRow))
         : null,
   };
 }

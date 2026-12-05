@@ -486,15 +486,16 @@ Run Kotlin unit tests on an Android SDK host and `:app:assembleDebug`.
 
 **Production migration lock preflight:**
 
-The Task 2 migration adds composite unique indexes to existing `Contact`,
-`SalesLead` and `CrmOperationReceipt` tables. Plain `CREATE UNIQUE INDEX` can
-hold write-blocking locks for the duration of the build on production-sized
-tables; `lock_timeout` does not shorten the scan after the lock is acquired.
-Task 10 and the release handoff must record row counts and bloat for all three
-tables, rehearse the migration on a production-sized clone, define the
-maintenance window and lock timeout, and decide whether a separately approved
-concurrent-index migration is required. Do not change the Task 2 migration
-execution method until that handoff review.
+The dialer migrations add unique indexes to existing tables. Task 2 adds
+composite unique indexes to `Contact` and `SalesLead`; the Task 5 hardening
+migration adds a partial unique index to `CrmOperationReceipt`. Plain
+`CREATE UNIQUE INDEX` can hold write-blocking locks for the duration of the
+build on production-sized tables; `lock_timeout` does not shorten the scan
+after the lock is acquired. Task 10 and the release handoff must record row
+counts and bloat for all three tables, rehearse the migrations on a
+production-sized clone, define the maintenance window and lock timeout, and
+decide whether separately approved concurrent-index migrations are required.
+Do not change either migration's execution method until that handoff review.
 
 **Step 1: Write failing PostgreSQL/E2E tests**
 
@@ -531,8 +532,9 @@ and production build.
 - Test phone matrix template.
 - Known limits: phone must stay online; no recording; no iPhone; no fixed lines.
 - Rollback: disable setting and revoke devices without schema rollback.
-- Contact/SalesLead composite unique-index lock assessment and approved
-  production maintenance procedure.
+- Contact/SalesLead composite unique-index and CrmOperationReceipt partial
+  unique-index lock assessments, with an approved production maintenance
+  procedure for each existing table.
 - Production remains untouched until a separate deploy instruction.
 
 **Step 1: Dispatch overall spec reviewer**
