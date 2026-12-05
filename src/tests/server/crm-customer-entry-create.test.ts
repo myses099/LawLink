@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => {
     $queryRaw: vi.fn(),
     client: {
       findMany: vi.fn(),
+      findUnique: vi.fn(),
       create: vi.fn(),
     },
     salesLead: {
@@ -312,6 +313,7 @@ function installTransactionBoundaryHarness(options?: {
       $queryRaw: mocks.tx.$queryRaw,
       client: {
         findMany: mocks.tx.client.findMany,
+        findUnique: mocks.tx.client.findUnique,
         create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
           recordTxWrite("Client", "create", data);
           const client = { id: CLIENT_ID, ...data };
@@ -506,6 +508,12 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       return [enterpriseRow()];
     });
     mocks.tx.client.findMany.mockResolvedValue([]);
+    mocks.tx.client.findUnique.mockResolvedValue({
+      id: CLIENT_ID,
+      type: "COMPANY",
+      idNumberBlind: null,
+      deletedAt: null,
+    });
     mocks.tx.client.create.mockResolvedValue({
       id: CLIENT_ID,
       name: "测试企业有限公司",
@@ -1883,6 +1891,12 @@ describe("createSalesCustomerWithLead 个人客户", () => {
     );
     mocks.tx.$queryRaw.mockResolvedValue([]);
     mocks.tx.client.findMany.mockResolvedValue([]);
+    mocks.tx.client.findUnique.mockResolvedValue({
+      id: CLIENT_ID,
+      type: "INDIVIDUAL",
+      idNumberBlind: null,
+      deletedAt: null,
+    });
     mocks.tx.client.create.mockResolvedValue({
       id: CLIENT_ID,
       name: INDIVIDUAL_NAME,

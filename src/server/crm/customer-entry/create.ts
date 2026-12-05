@@ -19,6 +19,7 @@ import { ensureClientSource } from "@/server/crm/sources";
 import { createSalesLeadCore } from "@/server/crm/leads-core";
 import { syncPhoneInventoryForClient } from "@/server/crm/dialer/phone-inventory";
 import { lockDialerStateTx } from "@/server/crm/dialer/locks";
+import { syncCompanyDialBlocksForIdentityAliasesTx } from "@/server/crm/dialer/reconciliation";
 import {
   salesCustomerCreateSchema,
   type SalesCustomerCreateInput,
@@ -516,6 +517,10 @@ export async function createEnterpriseInTransaction(
       });
       clientId = client.id;
       createdClient = true;
+      await syncCompanyDialBlocksForIdentityAliasesTx(tx, {
+        clientId,
+        createdById: userId,
+      });
       break;
     }
   }

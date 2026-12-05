@@ -201,7 +201,7 @@ async function createEnterpriseArchive() {
   const marker = suffix().toUpperCase();
   const uscc = `91440300MA5${marker}`.slice(0, 18);
   const sealed = sealEnterpriseUscc(uscc);
-  return prisma.enterpriseArchive.create({
+  const archive = await prisma.enterpriseArchive.create({
     data: {
       id: cuid(),
       name: `外呼企业档案${marker}`,
@@ -214,6 +214,10 @@ async function createEnterpriseArchive() {
     },
     select: { id: true, name: true },
   });
+  return {
+    ...archive,
+    clientBlind: sealIdNumber(uscc).idNumberBlind,
+  };
 }
 
 async function createInventoryInsertFailure(
@@ -612,6 +616,55 @@ describe.skipIf(postgresConfig.mode !== "run")(
         autoDialAllowed: false,
         active: true,
       });
+    });
+
+    it("customer-entry 新建企业客户时传播同 USCC alias 的永久 block", async () => {
+      const enterprise = await createEnterpriseArchive();
+      const alias = await createDirectClient({});
+      await prisma.client.update({
+        where: { id: alias.id },
+        data: {
+          idType: null,
+          idNumberBlind: enterprise.clientBlind,
+        },
+      });
+      const aliasKey = companyKeyFromClientId(alias.id);
+      await prisma.crmDialBlock.create({
+        data: {
+          scope: "COMPANY",
+          scopeKey: aliasKey,
+          type: "PERMANENT",
+          reason: "COMPLAINT",
+          sourceType: "Complaint",
+          sourceId: `alias-complaint-${suffix()}`,
+        },
+      });
+
+      const created = await createSalesCustomerWithLead({
+        kind: "ENTERPRISE",
+        enterpriseArchiveId: enterprise.id,
+        contactName: "别名企业联系人",
+        contactPhone: "13800007111",
+        operationId: randomUUID(),
+        lead: {
+          title: "别名企业新建机会",
+        },
+      });
+
+      expect(
+        await hasActivePermanentDialBlock(prisma, {
+          companyKey: companyKeyFromClientId(created.clientId),
+        }),
+      ).toBe(true);
+      expect(
+        await prisma.crmPhoneNumber.findFirst({
+          where: {
+            clientId: created.clientId,
+            normalizedPhone: "13800007111",
+          },
+          select: { active: true },
+        }),
+      ).toEqual({ active: true });
     });
 
     it("客户合并迁移联系人后刷新保留和停用客户的号码库存", async () => {
