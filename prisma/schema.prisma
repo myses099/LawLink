@@ -1175,6 +1175,7 @@ model CrmDialCommand {
   @@index([clientId, status])
   @@unique([id, clientId])
   @@unique([id, sessionId, companyKey])
+  @@unique([id, companyKey, phoneKey])
 }
 
 model CrmDialAttempt {

@@ -290,6 +290,11 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
       "sessionId",
       "companyKey",
     ]);
+    expect(model("CrmDialCommand")?.uniqueFields).toContainEqual([
+      "id",
+      "companyKey",
+      "phoneKey",
+    ]);
   });
 
   it("migration 使用计划中的表名和关键唯一索引", async () => {
@@ -337,6 +342,7 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
       "CrmPhoneNumber_id_clientId_key",
       "CrmDialCommand_id_clientId_key",
       "CrmDialCommand_id_sessionId_companyKey_key",
+      "CrmDialCommand_id_companyKey_phoneKey_key",
     ]) {
       expect(sql).toContain(`CREATE UNIQUE INDEX "${indexName}"`);
     }
@@ -348,6 +354,8 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
       `CREATE OR REPLACE FUNCTION lawlink_validate_crm_phone_dial_commands()`,
       `CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_command_leases()`,
       `CREATE OR REPLACE FUNCTION lawlink_validate_crm_company_lease_refs()`,
+      `CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_attempt_refs()`,
+      `CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_command_attempts()`,
       `CREATE OR REPLACE FUNCTION lawlink_validate_crm_phone_number_client()`,
       `CREATE OR REPLACE FUNCTION lawlink_validate_crm_contact_phone_clients()`,
       `CREATE TRIGGER "CrmDialCommand_cross_subject_consistency"`,
@@ -356,10 +364,26 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
       `CREATE TRIGGER "CrmPhoneNumber_command_consistency"`,
       `CREATE TRIGGER "CrmDialCommand_lease_consistency"`,
       `CREATE TRIGGER "CrmCompanyLease_command_scope_consistency"`,
+      `CREATE TRIGGER "CrmDialAttempt_command_consistency"`,
+      `CREATE TRIGGER "CrmDialCommand_attempt_consistency"`,
       `CREATE TRIGGER "CrmPhoneNumber_contact_client_consistency"`,
       `CREATE TRIGGER "Contact_phone_number_client_consistency"`,
     ]) {
       expect(sql).toContain(databaseObject);
+    }
+    const compact = sql.replace(/\s+/g, " ");
+    for (const coverage of [
+      `BEFORE INSERT OR UPDATE OF "sessionId", "deviceId", "clientId", "salesLeadId", "phoneNumberId", "companyKey" ON "CrmDialCommand"`,
+      `BEFORE UPDATE OF "id", "clientId", "companyKey" ON "CrmPhoneNumber"`,
+      `BEFORE INSERT OR UPDATE OF "commandId", "companyKey", "phoneKey" ON "CrmDialAttempt"`,
+      `BEFORE UPDATE OF "id", "companyKey", "phoneKey" ON "CrmDialCommand"`,
+      `AND "companyKey" = NEW."companyKey"`,
+      `NEW."companyKey" IS DISTINCT FROM OLD."companyKey"`,
+      `"companyKey" <> NEW."companyKey"`,
+      `AND "companyKey" = NEW."companyKey" AND "phoneKey" = NEW."phoneKey"`,
+      `"companyKey" <> NEW."companyKey" OR "phoneKey" <> NEW."phoneKey"`,
+    ]) {
+      expect(compact).toContain(coverage);
     }
     for (const unmodelledForeignKey of [
       "CrmDialCommand_session_device_fkey",

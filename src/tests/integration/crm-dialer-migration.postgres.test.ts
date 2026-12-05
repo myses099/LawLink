@@ -63,7 +63,19 @@ type Fixtures = {
     third: string;
     fourth: string;
   };
-  phones: { first: string; second: string };
+  phones: {
+    first: string;
+    second: string;
+    third: string;
+    fourth: string;
+  };
+  attempts: { first: string };
+  phoneKeys: {
+    first: string;
+    second: string;
+    third: string;
+    fourth: string;
+  };
   leases: { first: string; second: string };
   companyKeys: {
     first: string;
@@ -124,6 +136,13 @@ async function expectDatabaseRejection(
   if (!rejection) {
     throw new Error(`${tableName} 接受了跨主体组合`);
   }
+  assertDatabaseConstraintRejection(rejection, tableName);
+}
+
+function assertDatabaseConstraintRejection(
+  rejection: unknown,
+  label: string,
+) {
   if (
     typeof rejection !== "object" ||
     rejection === null ||
@@ -133,8 +152,39 @@ async function expectDatabaseRejection(
     typeof rejection.message !== "string" ||
     !rejection.message.includes("Code: `23503`")
   ) {
-    throw rejection;
+    const detail =
+      typeof rejection === "object" &&
+      rejection !== null &&
+      "message" in rejection
+        ? String(rejection.message)
+        : String(rejection);
+    throw new Error(`${label} 未以 SQLSTATE 23503 拒绝：${detail}`);
   }
+}
+
+async function expectDatabaseUpdateRejection(
+  label: string,
+  sql: string,
+  values: unknown[],
+) {
+  let rejection: unknown;
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(sql, ...values);
+      throw new ConstraintNotEnforcedError(
+        `${label} 接受了跨主体更新`,
+      );
+    });
+  } catch (error) {
+    if (!(error instanceof ConstraintNotEnforcedError)) {
+      rejection = error;
+    }
+  }
+
+  if (!rejection) {
+    throw new Error(`${label} 接受了跨主体更新`);
+  }
+  assertDatabaseConstraintRejection(rejection, label);
 }
 
 describe.skipIf(!configuredUrl)(
@@ -233,7 +283,8 @@ describe.skipIf(!configuredUrl)(
         fourth: hash(`company-d-${runId}`),
         unrelated: hash(`company-unrelated-${runId}`),
       };
-      const [firstPhone, secondPhone] = await Promise.all([
+      const [firstPhone, secondPhone, thirdPhone, fourthPhone] =
+        await Promise.all([
         prisma.crmPhoneNumber.create({
           data: {
             clientId: firstClient.id,
@@ -255,6 +306,32 @@ describe.skipIf(!configuredUrl)(
             phoneKey: hash(`phone-b-${runId}`),
             normalizedPhone: "13800000002",
             phoneLast4: "0002",
+            phoneType: CrmPhoneType.MOBILE,
+            role: CrmPhoneRole.CONTACT,
+            source: "INTEGRATION_TEST",
+          },
+        }),
+        prisma.crmPhoneNumber.create({
+          data: {
+            clientId: secondClient.id,
+            contactId: secondContact.id,
+            companyKey: companyKeys.third,
+            phoneKey: hash(`phone-c-${runId}`),
+            normalizedPhone: "13800000003",
+            phoneLast4: "0003",
+            phoneType: CrmPhoneType.MOBILE,
+            role: CrmPhoneRole.CONTACT,
+            source: "INTEGRATION_TEST",
+          },
+        }),
+        prisma.crmPhoneNumber.create({
+          data: {
+            clientId: secondClient.id,
+            contactId: secondContact.id,
+            companyKey: companyKeys.fourth,
+            phoneKey: hash(`phone-d-${runId}`),
+            normalizedPhone: "13800000004",
+            phoneLast4: "0004",
             phoneType: CrmPhoneType.MOBILE,
             role: CrmPhoneRole.CONTACT,
             source: "INTEGRATION_TEST",
@@ -311,15 +388,15 @@ describe.skipIf(!configuredUrl)(
             requestedById: secondUser.id,
             clientId: secondClient.id,
             salesLeadId: secondLead.id,
-            phoneNumberId: secondPhone.id,
+            phoneNumberId: thirdPhone.id,
             clientNameSnapshot: secondClient.name,
             salesLeadTitleSnapshot: secondLead.title,
             contactNameSnapshot: secondContact.name,
             companyKey: companyKeys.third,
-            phoneKey: secondPhone.phoneKey,
+            phoneKey: thirdPhone.phoneKey,
             phoneType: CrmPhoneType.MOBILE,
             phoneRoleSnapshot: CrmPhoneRole.CONTACT,
-            phoneLast4: secondPhone.phoneLast4,
+            phoneLast4: thirdPhone.phoneLast4,
             operationId: `operation-c-${runId}`,
             expiresAt,
           },
@@ -331,20 +408,29 @@ describe.skipIf(!configuredUrl)(
             requestedById: secondUser.id,
             clientId: secondClient.id,
             salesLeadId: secondLead.id,
-            phoneNumberId: secondPhone.id,
+            phoneNumberId: fourthPhone.id,
             clientNameSnapshot: secondClient.name,
             salesLeadTitleSnapshot: secondLead.title,
             contactNameSnapshot: secondContact.name,
             companyKey: companyKeys.fourth,
-            phoneKey: secondPhone.phoneKey,
+            phoneKey: fourthPhone.phoneKey,
             phoneType: CrmPhoneType.MOBILE,
             phoneRoleSnapshot: CrmPhoneRole.CONTACT,
-            phoneLast4: secondPhone.phoneLast4,
+            phoneLast4: fourthPhone.phoneLast4,
             operationId: `operation-d-${runId}`,
             expiresAt,
           },
         }),
       ]);
+      const firstAttempt = await prisma.crmDialAttempt.create({
+        data: {
+          commandId: thirdCommand.id,
+          companyKey: thirdCommand.companyKey,
+          phoneKey: thirdCommand.phoneKey,
+          operatorId: secondUser.id,
+          eventOperationId: `attempt-a-${runId}`,
+        },
+      });
       const [firstLease, secondLease] = await Promise.all([
         prisma.crmCompanyLease.create({
           data: {
@@ -375,7 +461,19 @@ describe.skipIf(!configuredUrl)(
           third: thirdCommand.id,
           fourth: fourthCommand.id,
         },
-        phones: { first: firstPhone.id, second: secondPhone.id },
+        phones: {
+          first: firstPhone.id,
+          second: secondPhone.id,
+          third: thirdPhone.id,
+          fourth: fourthPhone.id,
+        },
+        attempts: { first: firstAttempt.id },
+        phoneKeys: {
+          first: firstPhone.phoneKey,
+          second: secondPhone.phoneKey,
+          third: thirdPhone.phoneKey,
+          fourth: fourthPhone.phoneKey,
+        },
         leases: { first: firstLease.id, second: secondLease.id },
         companyKeys,
       };
@@ -441,6 +539,80 @@ describe.skipIf(!configuredUrl)(
         companyKey: fixtures.companyKeys.third,
         commandId: fixtures.commands.fourth,
       });
+    });
+
+    it("拒绝新 command 的 companyKey 与 phone 不一致", async () => {
+      await expectDatabaseRejection("CrmDialCommand", fixtures.commands.third, {
+        id: randomUUID(),
+        operationId: `invalid-company-${randomUUID()}`,
+        companyKey: fixtures.companyKeys.unrelated,
+      });
+    });
+
+    it("拒绝更新 phone.companyKey 破坏已有 command 引用", async () => {
+      await expectDatabaseUpdateRejection(
+        "CrmPhoneNumber",
+        'UPDATE "CrmPhoneNumber" SET "companyKey" = $2 WHERE "id" = $1',
+        [fixtures.phones.second, fixtures.companyKeys.unrelated],
+      );
+    });
+
+    it("拒绝更新 command.companyKey 破坏已有 attempt 引用", async () => {
+      await expectDatabaseUpdateRejection(
+        "CrmDialCommand",
+        'UPDATE "CrmDialCommand" SET "companyKey" = $2 WHERE "id" = $1',
+        [fixtures.commands.third, fixtures.companyKeys.unrelated],
+      );
+    });
+
+    it("拒绝更新 command.phoneKey 破坏已有 attempt 引用", async () => {
+      await expectDatabaseUpdateRejection(
+        "CrmDialCommand",
+        'UPDATE "CrmDialCommand" SET "phoneKey" = $2 WHERE "id" = $1',
+        [
+          fixtures.commands.third,
+          hash(`invalid-command-phone-${randomUUID()}`),
+        ],
+      );
+    });
+
+    it("拒绝新 attempt 的 companyKey 与 command 不一致", async () => {
+      await expectDatabaseRejection("CrmDialAttempt", fixtures.attempts.first, {
+        id: randomUUID(),
+        commandId: fixtures.commands.fourth,
+        eventOperationId: `invalid-attempt-company-${randomUUID()}`,
+        companyKey: fixtures.companyKeys.unrelated,
+        phoneKey: fixtures.phoneKeys.fourth,
+      });
+    });
+
+    it("拒绝新 attempt 的 phoneKey 与 command 不一致", async () => {
+      await expectDatabaseRejection("CrmDialAttempt", fixtures.attempts.first, {
+        id: randomUUID(),
+        commandId: fixtures.commands.fourth,
+        eventOperationId: `invalid-attempt-phone-${randomUUID()}`,
+        companyKey: fixtures.companyKeys.fourth,
+        phoneKey: hash(`invalid-attempt-phone-${randomUUID()}`),
+      });
+    });
+
+    it("拒绝更新 attempt.companyKey 与 command 不一致", async () => {
+      await expectDatabaseUpdateRejection(
+        "CrmDialAttempt",
+        'UPDATE "CrmDialAttempt" SET "companyKey" = $2 WHERE "id" = $1',
+        [fixtures.attempts.first, fixtures.companyKeys.unrelated],
+      );
+    });
+
+    it("拒绝更新 attempt.phoneKey 与 command 不一致", async () => {
+      await expectDatabaseUpdateRejection(
+        "CrmDialAttempt",
+        'UPDATE "CrmDialAttempt" SET "phoneKey" = $2 WHERE "id" = $1',
+        [
+          fixtures.attempts.first,
+          hash(`invalid-attempt-phone-${randomUUID()}`),
+        ],
+      );
     });
   },
   30_000,
