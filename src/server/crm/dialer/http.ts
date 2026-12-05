@@ -26,7 +26,7 @@ export type DialerErrorContext = {
 };
 
 const SAFE_LOG_ID =
-  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|[a-z][a-z0-9]{23,31})$/i;
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|[a-z][a-z0-9]{23,31})$/i;
 
 function safeLogIdentifier(value: string | null | undefined) {
   const normalized = value?.trim();

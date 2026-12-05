@@ -49,10 +49,10 @@ import {
 
 const TOKEN = "device-secret-token";
 const DEVICE_ID = "device-a";
-const REQUEST_ID = "11111111-1111-4111-8111-111111111111";
+const REQUEST_ID = "018f6b8e-7cde-7abc-8def-0123456789ab";
 const SESSION_CUID = "cmxalv4qz000330pd1tmgka3g";
 const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function jsonRequest(
   url: string,
