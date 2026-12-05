@@ -21,6 +21,14 @@ const readOptional = async (filePath: string) => {
   }
 };
 
+const stripSqlComments = (sql: string) =>
+  sql
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/--[^\r\n]*/g, " ");
+
+const readMigrationSql = async () =>
+  stripSqlComments(await readOptional(migrationPath));
+
 const model = (name: string) =>
   Prisma.dmmf.datamodel.models.find((item) => item.name === name);
 
@@ -256,8 +264,36 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
     ]);
   });
 
+  it("复合唯一键支撑跨主体数据库约束", () => {
+    expect(model("CrmDialSession")?.uniqueFields).toContainEqual([
+      "id",
+      "deviceId",
+    ]);
+    expect(model("SalesLead")?.uniqueFields).toContainEqual([
+      "id",
+      "clientId",
+    ]);
+    expect(model("Contact")?.uniqueFields).toContainEqual([
+      "id",
+      "clientId",
+    ]);
+    expect(model("CrmPhoneNumber")?.uniqueFields).toContainEqual([
+      "id",
+      "clientId",
+    ]);
+    expect(model("CrmDialCommand")?.uniqueFields).toContainEqual([
+      "id",
+      "clientId",
+    ]);
+    expect(model("CrmDialCommand")?.uniqueFields).toContainEqual([
+      "id",
+      "sessionId",
+      "companyKey",
+    ]);
+  });
+
   it("migration 使用计划中的表名和关键唯一索引", async () => {
-    const sql = await readOptional(migrationPath);
+    const sql = await readMigrationSql();
 
     for (const tableName of REQUIRED_MODELS) {
       expect(sql).toContain(`CREATE TABLE "${tableName}" (`);
@@ -275,22 +311,68 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
   });
 
   it("migration 为设备投递和号码候选提供可执行索引", async () => {
-    const sql = await readOptional(migrationPath);
+    const sql = await readMigrationSql();
 
     for (const indexName of [
       "CrmDialCommand_deviceId_status_expiresAt_idx",
       "CrmDialCommand_sessionId_status_idx",
-      "CrmDialBlock_scope_scopeKey_type_expiresAt_idx",
       "CrmDialAttempt_companyKey_startedAt_idx",
       "CrmDialAttempt_phoneKey_startedAt_idx",
       "CrmPhoneNumber_clientId_autoDialAllowed_phoneType_active_idx",
     ]) {
       expect(sql).toContain(`CREATE INDEX "${indexName}"`);
     }
+    expect(sql).not.toContain(
+      `CREATE INDEX "CrmDialBlock_scope_scopeKey_type_expiresAt_idx"`,
+    );
+  });
+
+  it("migration 以复合索引和触发器拒绝跨主体组合", async () => {
+    const sql = await readMigrationSql();
+
+    for (const indexName of [
+      "CrmDialSession_id_deviceId_key",
+      "SalesLead_id_clientId_key",
+      "Contact_id_clientId_key",
+      "CrmPhoneNumber_id_clientId_key",
+      "CrmDialCommand_id_clientId_key",
+      "CrmDialCommand_id_sessionId_companyKey_key",
+    ]) {
+      expect(sql).toContain(`CREATE UNIQUE INDEX "${indexName}"`);
+    }
+
+    for (const databaseObject of [
+      `CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_command_refs()`,
+      `CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_session_refs()`,
+      `CREATE OR REPLACE FUNCTION lawlink_validate_sales_lead_dial_commands()`,
+      `CREATE OR REPLACE FUNCTION lawlink_validate_crm_phone_dial_commands()`,
+      `CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_command_leases()`,
+      `CREATE OR REPLACE FUNCTION lawlink_validate_crm_company_lease_refs()`,
+      `CREATE OR REPLACE FUNCTION lawlink_validate_crm_phone_number_client()`,
+      `CREATE OR REPLACE FUNCTION lawlink_validate_crm_contact_phone_clients()`,
+      `CREATE TRIGGER "CrmDialCommand_cross_subject_consistency"`,
+      `CREATE TRIGGER "CrmDialSession_command_consistency"`,
+      `CREATE TRIGGER "SalesLead_command_consistency"`,
+      `CREATE TRIGGER "CrmPhoneNumber_command_consistency"`,
+      `CREATE TRIGGER "CrmDialCommand_lease_consistency"`,
+      `CREATE TRIGGER "CrmCompanyLease_command_scope_consistency"`,
+      `CREATE TRIGGER "CrmPhoneNumber_contact_client_consistency"`,
+      `CREATE TRIGGER "Contact_phone_number_client_consistency"`,
+    ]) {
+      expect(sql).toContain(databaseObject);
+    }
+    for (const unmodelledForeignKey of [
+      "CrmDialCommand_session_device_fkey",
+      "CrmDialCommand_salesLead_client_fkey",
+      "CrmDialCommand_phoneNumber_client_fkey",
+      "CrmCompanyLease_command_scope_fkey",
+    ]) {
+      expect(sql).not.toContain(unmodelledForeignKey);
+    }
   });
 
   it("migration 插入已确认的单例默认规则", async () => {
-    const sql = await readOptional(migrationPath);
+    const sql = await readMigrationSql();
     const compact = sql.replace(/\s+/g, " ");
 
     expect(compact).toContain(
@@ -335,7 +417,7 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
   });
 
   it("永久禁呼没有截止时间，临时停呼必须有未来截止时间", async () => {
-    const sql = await readOptional(migrationPath);
+    const sql = await readMigrationSql();
     const compact = sql.replace(/\s+/g, " ");
 
     expect(compact).toContain(
@@ -350,7 +432,7 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
   });
 
   it("号码库存禁止把座机或未知号码设为自动可拨", async () => {
-    const sql = await readOptional(migrationPath);
+    const sql = await readMigrationSql();
     const compact = sql.replace(/\s+/g, " ");
 
     expect(compact).toContain(
@@ -358,10 +440,45 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
     );
   });
 
+  it("规则配置锁定上海时区并为数值设置合理边界", async () => {
+    const sql = await readMigrationSql();
+    const compact = sql.replace(/\s+/g, " ");
+
+    expect(compact).toContain(
+      `CONSTRAINT "CrmDialSettings_timezone" CHECK ("timezone" = 'Asia/Shanghai')`,
+    );
+    for (const fragment of [
+      `"companyIntervalMinutes" BETWEEN 1 AND 1440`,
+      `"companyDistinctNumberLimit24h" BETWEEN 1 AND 100`,
+      `"companyAttemptLimit24h" BETWEEN 1 AND 100`,
+      `"unansweredLimit24h" BETWEEN 1 AND 100`,
+      `"unansweredIntervalMinutes" BETWEEN 1 AND 10080`,
+      `"phoneAttemptLimit72h" BETWEEN 1 AND 100`,
+      `"rateLimitCooldownDays" BETWEEN 1 AND 365`,
+      `"shortCallThresholdSeconds" BETWEEN 1 AND 3600`,
+      `"wechatPauseSeconds" BETWEEN 1 AND 86400`,
+      `"wechatBlockDays" BETWEEN 1 AND 3650`,
+      `"refusalBlockDays" BETWEEN 1 AND 3650`,
+      `"temporaryRefusalBlockDays" BETWEEN 1 AND 3650`,
+      `"connectedCooldownHours" BETWEEN 1 AND 8760`,
+      `"defaultFollowUpDays" BETWEEN 1 AND 365`,
+      `"commandTimeoutSeconds" BETWEEN 1 AND 300`,
+      `"companyLeaseSeconds" BETWEEN 1 AND 3600`,
+      `"sessionIdleTimeoutMinutes" BETWEEN 1 AND 1440`,
+      `"workdayStartMinute" BETWEEN 0 AND 1439`,
+      `"lunchStartMinute" > "workdayStartMinute"`,
+      `"lunchEndMinute" > "lunchStartMinute"`,
+      `"workdayEndMinute" > "lunchEndMinute"`,
+      `"workdayEndMinute" BETWEEN 1 AND 1440`,
+    ]) {
+      expect(compact).toContain(fragment);
+    }
+  });
+
   it("迁移保留既有模型并设置锁超时", async () => {
     const [schema, sql] = await Promise.all([
       readOptional(schemaPath),
-      readOptional(migrationPath),
+      readMigrationSql(),
     ]);
 
     expect(schema).toContain("model Client {");
@@ -369,5 +486,13 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
     expect(schema).toContain("model Intake {");
     expect(sql).toContain("SET lock_timeout = '5s';");
     expect(sql.trimEnd()).toMatch(/RESET lock_timeout;$/);
+  });
+
+  it("SQL 契约跳过注释后再断言", () => {
+    expect(
+      stripSqlComments(
+        "-- CONSTRAINT fake CHECK (true)\n/* CONSTRAINT also_fake */ SELECT 1;",
+      ),
+    ).not.toMatch(/CONSTRAINT|fake|also_fake/);
   });
 });

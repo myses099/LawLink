@@ -1,0 +1,447 @@
+// @vitest-environment node
+import { createHash, randomUUID } from "node:crypto";
+import {
+  ClientType,
+  CrmPhoneRole,
+  CrmPhoneType,
+  PrismaClient,
+} from "@prisma/client";
+import { afterAll, beforeAll, describe, it } from "vitest";
+
+const configuredUrl =
+  process.env.CRM_DIALER_TEST_DATABASE_URL?.trim() ?? "";
+const productionMarker =
+  /(^|[-_.])(production|prod|live|shared)([-_.]|$)/i;
+
+function databaseUrlFailure(value: string) {
+  if (!value) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return "CRM_DIALER_TEST_DATABASE_URL 无效";
+  }
+  if (!["postgres:", "postgresql:"].includes(parsed.protocol)) {
+    return "外呼迁移测试必须使用 PostgreSQL URL";
+  }
+  if (!["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)) {
+    return "外呼迁移测试只允许本地 PostgreSQL";
+  }
+  const databaseName = decodeURIComponent(
+    parsed.pathname.replace(/^\/+/, "").split("/")[0] ?? "",
+  );
+  if (!/^lawlink_dialer_test_[a-z0-9_]+$/.test(databaseName)) {
+    return "外呼迁移测试数据库必须使用 lawlink_dialer_test_ 前缀";
+  }
+  if (productionMarker.test(databaseName)) {
+    return "外呼迁移测试数据库名含生产标记";
+  }
+  if (parsed.searchParams.get("schema") !== "public") {
+    return "外呼迁移测试数据库必须使用独立数据库的 public schema";
+  }
+  return null;
+}
+
+const configFailure = databaseUrlFailure(configuredUrl);
+if (configuredUrl && configFailure) {
+  throw new Error(configFailure);
+}
+
+const hash = (value: string) =>
+  createHash("sha256").update(value).digest("hex");
+
+type Fixtures = {
+  clients: { first: string; second: string };
+  contacts: { first: string; second: string };
+  leads: { first: string; second: string };
+  sessions: { first: string; second: string };
+  commands: {
+    first: string;
+    second: string;
+    third: string;
+    fourth: string;
+  };
+  phones: { first: string; second: string };
+  leases: { first: string; second: string };
+  companyKeys: {
+    first: string;
+    second: string;
+    third: string;
+    fourth: string;
+    unrelated: string;
+  };
+};
+
+let prisma: PrismaClient;
+let fixtures: Fixtures;
+
+class ConstraintNotEnforcedError extends Error {}
+
+async function copyRowWithOverrides(
+  tableName: string,
+  sourceId: string,
+  overrides: Record<string, string>,
+) {
+  const sql = `
+    WITH row_source AS (
+      SELECT *
+      FROM "${tableName}"
+      WHERE "id" = $1
+    )
+    INSERT INTO "${tableName}"
+    SELECT (
+      jsonb_populate_record(
+        NULL::"${tableName}",
+        to_jsonb(row_source) || $2::jsonb
+      )
+    ).*
+    FROM row_source
+  `;
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(sql, sourceId, JSON.stringify(overrides));
+    throw new ConstraintNotEnforcedError(
+      `${tableName} 接受了跨主体组合`,
+    );
+  });
+}
+
+async function expectDatabaseRejection(
+  tableName: string,
+  sourceId: string,
+  overrides: Record<string, string>,
+) {
+  let rejection: unknown;
+  try {
+    await copyRowWithOverrides(tableName, sourceId, overrides);
+  } catch (error) {
+    if (!(error instanceof ConstraintNotEnforcedError)) {
+      rejection = error;
+    }
+  }
+
+  if (!rejection) {
+    throw new Error(`${tableName} 接受了跨主体组合`);
+  }
+  if (
+    typeof rejection !== "object" ||
+    rejection === null ||
+    !("code" in rejection) ||
+    rejection.code !== "P2010" ||
+    !("message" in rejection) ||
+    typeof rejection.message !== "string" ||
+    !rejection.message.includes("Code: `23503`")
+  ) {
+    throw rejection;
+  }
+}
+
+describe.skipIf(!configuredUrl)(
+  "外呼迁移的跨主体数据库约束",
+  () => {
+    beforeAll(async () => {
+      prisma = new PrismaClient({
+        datasources: { db: { url: configuredUrl } },
+      });
+
+      const runId = randomUUID();
+      const [firstUser, secondUser] = await Promise.all([
+        prisma.user.create({
+          data: {
+            name: "外呼迁移测试甲",
+            email: `dialer-migration-${runId}-a@example.invalid`,
+            passwordHash: "TEST_ONLY",
+          },
+        }),
+        prisma.user.create({
+          data: {
+            name: "外呼迁移测试乙",
+            email: `dialer-migration-${runId}-b@example.invalid`,
+            passwordHash: "TEST_ONLY",
+          },
+        }),
+      ]);
+      const [firstClient, secondClient] = await Promise.all([
+        prisma.client.create({
+          data: { name: "外呼测试企业甲", type: ClientType.COMPANY },
+        }),
+        prisma.client.create({
+          data: { name: "外呼测试企业乙", type: ClientType.COMPANY },
+        }),
+      ]);
+      const [firstContact, secondContact] = await Promise.all([
+        prisma.contact.create({
+          data: { clientId: firstClient.id, name: "联系人甲" },
+        }),
+        prisma.contact.create({
+          data: { clientId: secondClient.id, name: "联系人乙" },
+        }),
+      ]);
+      const [firstLead, secondLead] = await Promise.all([
+        prisma.salesLead.create({
+          data: {
+            clientId: firstClient.id,
+            title: "外呼机会甲",
+            ownerId: firstUser.id,
+            createdById: firstUser.id,
+          },
+        }),
+        prisma.salesLead.create({
+          data: {
+            clientId: secondClient.id,
+            title: "外呼机会乙",
+            ownerId: secondUser.id,
+            createdById: secondUser.id,
+          },
+        }),
+      ]);
+      const [firstDevice, secondDevice] = await Promise.all([
+        prisma.crmDialDevice.create({
+          data: {
+            userId: firstUser.id,
+            name: "测试设备甲",
+            tokenHash: hash(`device-a-${runId}`),
+          },
+        }),
+        prisma.crmDialDevice.create({
+          data: {
+            userId: secondUser.id,
+            name: "测试设备乙",
+            tokenHash: hash(`device-b-${runId}`),
+          },
+        }),
+      ]);
+      const [firstSession, secondSession] = await Promise.all([
+        prisma.crmDialSession.create({
+          data: {
+            startedById: firstUser.id,
+            deviceId: firstDevice.id,
+          },
+        }),
+        prisma.crmDialSession.create({
+          data: {
+            startedById: secondUser.id,
+            deviceId: secondDevice.id,
+          },
+        }),
+      ]);
+      const companyKeys = {
+        first: hash(`company-a-${runId}`),
+        second: hash(`company-b-${runId}`),
+        third: hash(`company-c-${runId}`),
+        fourth: hash(`company-d-${runId}`),
+        unrelated: hash(`company-unrelated-${runId}`),
+      };
+      const [firstPhone, secondPhone] = await Promise.all([
+        prisma.crmPhoneNumber.create({
+          data: {
+            clientId: firstClient.id,
+            contactId: firstContact.id,
+            companyKey: companyKeys.first,
+            phoneKey: hash(`phone-a-${runId}`),
+            normalizedPhone: "13800000001",
+            phoneLast4: "0001",
+            phoneType: CrmPhoneType.MOBILE,
+            role: CrmPhoneRole.CONTACT,
+            source: "INTEGRATION_TEST",
+          },
+        }),
+        prisma.crmPhoneNumber.create({
+          data: {
+            clientId: secondClient.id,
+            contactId: secondContact.id,
+            companyKey: companyKeys.second,
+            phoneKey: hash(`phone-b-${runId}`),
+            normalizedPhone: "13800000002",
+            phoneLast4: "0002",
+            phoneType: CrmPhoneType.MOBILE,
+            role: CrmPhoneRole.CONTACT,
+            source: "INTEGRATION_TEST",
+          },
+        }),
+      ]);
+      const expiresAt = new Date(Date.now() + 5 * 60_000);
+      const [firstCommand, secondCommand, thirdCommand, fourthCommand] =
+        await Promise.all([
+        prisma.crmDialCommand.create({
+          data: {
+            sessionId: firstSession.id,
+            deviceId: firstDevice.id,
+            requestedById: firstUser.id,
+            clientId: firstClient.id,
+            salesLeadId: firstLead.id,
+            phoneNumberId: firstPhone.id,
+            clientNameSnapshot: firstClient.name,
+            salesLeadTitleSnapshot: firstLead.title,
+            contactNameSnapshot: firstContact.name,
+            companyKey: companyKeys.first,
+            phoneKey: firstPhone.phoneKey,
+            phoneType: CrmPhoneType.MOBILE,
+            phoneRoleSnapshot: CrmPhoneRole.CONTACT,
+            phoneLast4: firstPhone.phoneLast4,
+            operationId: `operation-a-${runId}`,
+            expiresAt,
+          },
+        }),
+        prisma.crmDialCommand.create({
+          data: {
+            sessionId: secondSession.id,
+            deviceId: secondDevice.id,
+            requestedById: secondUser.id,
+            clientId: secondClient.id,
+            salesLeadId: secondLead.id,
+            phoneNumberId: secondPhone.id,
+            clientNameSnapshot: secondClient.name,
+            salesLeadTitleSnapshot: secondLead.title,
+            contactNameSnapshot: secondContact.name,
+            companyKey: companyKeys.second,
+            phoneKey: secondPhone.phoneKey,
+            phoneType: CrmPhoneType.MOBILE,
+            phoneRoleSnapshot: CrmPhoneRole.CONTACT,
+            phoneLast4: secondPhone.phoneLast4,
+            operationId: `operation-b-${runId}`,
+            expiresAt,
+          },
+        }),
+        prisma.crmDialCommand.create({
+          data: {
+            sessionId: secondSession.id,
+            deviceId: secondDevice.id,
+            requestedById: secondUser.id,
+            clientId: secondClient.id,
+            salesLeadId: secondLead.id,
+            phoneNumberId: secondPhone.id,
+            clientNameSnapshot: secondClient.name,
+            salesLeadTitleSnapshot: secondLead.title,
+            contactNameSnapshot: secondContact.name,
+            companyKey: companyKeys.third,
+            phoneKey: secondPhone.phoneKey,
+            phoneType: CrmPhoneType.MOBILE,
+            phoneRoleSnapshot: CrmPhoneRole.CONTACT,
+            phoneLast4: secondPhone.phoneLast4,
+            operationId: `operation-c-${runId}`,
+            expiresAt,
+          },
+        }),
+        prisma.crmDialCommand.create({
+          data: {
+            sessionId: secondSession.id,
+            deviceId: secondDevice.id,
+            requestedById: secondUser.id,
+            clientId: secondClient.id,
+            salesLeadId: secondLead.id,
+            phoneNumberId: secondPhone.id,
+            clientNameSnapshot: secondClient.name,
+            salesLeadTitleSnapshot: secondLead.title,
+            contactNameSnapshot: secondContact.name,
+            companyKey: companyKeys.fourth,
+            phoneKey: secondPhone.phoneKey,
+            phoneType: CrmPhoneType.MOBILE,
+            phoneRoleSnapshot: CrmPhoneRole.CONTACT,
+            phoneLast4: secondPhone.phoneLast4,
+            operationId: `operation-d-${runId}`,
+            expiresAt,
+          },
+        }),
+      ]);
+      const [firstLease, secondLease] = await Promise.all([
+        prisma.crmCompanyLease.create({
+          data: {
+            companyKey: companyKeys.first,
+            sessionId: firstSession.id,
+            commandId: firstCommand.id,
+            expiresAt,
+          },
+        }),
+        prisma.crmCompanyLease.create({
+          data: {
+            companyKey: companyKeys.second,
+            sessionId: secondSession.id,
+            commandId: secondCommand.id,
+            expiresAt,
+          },
+        }),
+      ]);
+
+      fixtures = {
+        clients: { first: firstClient.id, second: secondClient.id },
+        contacts: { first: firstContact.id, second: secondContact.id },
+        leads: { first: firstLead.id, second: secondLead.id },
+        sessions: { first: firstSession.id, second: secondSession.id },
+        commands: {
+          first: firstCommand.id,
+          second: secondCommand.id,
+          third: thirdCommand.id,
+          fourth: fourthCommand.id,
+        },
+        phones: { first: firstPhone.id, second: secondPhone.id },
+        leases: { first: firstLease.id, second: secondLease.id },
+        companyKeys,
+      };
+    });
+
+    afterAll(async () => {
+      await prisma?.$disconnect();
+    });
+
+    it("拒绝 command.sessionId 与 deviceId 跨会话组合", async () => {
+      await expectDatabaseRejection("CrmDialCommand", fixtures.commands.second, {
+        id: randomUUID(),
+        operationId: `invalid-session-${randomUUID()}`,
+        sessionId: fixtures.sessions.first,
+      });
+    });
+
+    it("拒绝 command.salesLeadId 与 clientId 跨主体组合", async () => {
+      await expectDatabaseRejection("CrmDialCommand", fixtures.commands.second, {
+        id: randomUUID(),
+        operationId: `invalid-lead-${randomUUID()}`,
+        salesLeadId: fixtures.leads.first,
+      });
+    });
+
+    it("拒绝 command.phoneNumberId 与 clientId 跨主体组合", async () => {
+      await expectDatabaseRejection("CrmDialCommand", fixtures.commands.second, {
+        id: randomUUID(),
+        operationId: `invalid-phone-${randomUUID()}`,
+        phoneNumberId: fixtures.phones.first,
+      });
+    });
+
+    it("拒绝 CrmPhoneNumber.contactId 与 clientId 跨主体组合", async () => {
+      await expectDatabaseRejection("CrmPhoneNumber", fixtures.phones.second, {
+        id: randomUUID(),
+        phoneKey: hash(`invalid-contact-${randomUUID()}`),
+        normalizedPhone: "13800000003",
+        contactId: fixtures.contacts.first,
+      });
+    });
+
+    it("拒绝 lease.companyKey 与 command 不一致", async () => {
+      await expectDatabaseRejection("CrmCompanyLease", fixtures.leases.second, {
+        id: randomUUID(),
+        commandId: fixtures.commands.third,
+        companyKey: fixtures.companyKeys.unrelated,
+      });
+    });
+
+    it("拒绝 lease.sessionId 与 command 不一致", async () => {
+      await expectDatabaseRejection("CrmCompanyLease", fixtures.leases.second, {
+        id: randomUUID(),
+        commandId: fixtures.commands.third,
+        companyKey: fixtures.companyKeys.third,
+        sessionId: fixtures.sessions.first,
+      });
+    });
+
+    it("拒绝 lease.commandId 指向不同会话或企业", async () => {
+      await expectDatabaseRejection("CrmCompanyLease", fixtures.leases.second, {
+        id: randomUUID(),
+        companyKey: fixtures.companyKeys.third,
+        commandId: fixtures.commands.fourth,
+      });
+    });
+  },
+  30_000,
+);

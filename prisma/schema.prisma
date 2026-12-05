@@ -788,6 +788,7 @@ model Contact {
   updatedAt DateTime @updatedAt
 
   @@index([clientId])
+  @@unique([id, clientId])
 }
 
 model ClientSource {
@@ -850,6 +851,7 @@ model SalesLead {
   @@index([poolStatus, poolEnteredAt])
   @@index([sourceId, createdAt])
   @@index([clientId, closedAt])
+  @@unique([id, clientId])
 }
 
 model ClientActivity {
@@ -1097,6 +1099,7 @@ model CrmDialSession {
 
   @@index([startedById, status, startedAt])
   @@index([deviceId, status])
+  @@unique([id, deviceId])
 }
 
 model CrmPhoneNumber {
@@ -1123,6 +1126,7 @@ model CrmPhoneNumber {
   updatedAt        DateTime      @updatedAt
 
   @@unique([clientId, phoneKey])
+  @@unique([id, clientId])
   @@index([clientId, autoDialAllowed, phoneType, active])
   @@index([companyKey, active])
   @@index([phoneKey])
@@ -1169,6 +1173,8 @@ model CrmDialCommand {
   @@index([sessionId, status])
   @@index([companyKey, status, expiresAt])
   @@index([clientId, status])
+  @@unique([id, clientId])
+  @@unique([id, sessionId, companyKey])
 }
 
 model CrmDialAttempt {
@@ -1215,7 +1221,6 @@ model CrmDialBlock {
   updatedAt     DateTime           @updatedAt
 
   @@unique([scope, scopeKey, reason])
-  @@index([scope, scopeKey, type, expiresAt])
   @@index([type, expiresAt])
   @@index([createdById, createdAt])
 }

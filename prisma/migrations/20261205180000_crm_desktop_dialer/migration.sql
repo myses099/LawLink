@@ -42,31 +42,35 @@ CREATE TABLE "CrmDialSettings" (
   "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT "CrmDialSettings_pkey" PRIMARY KEY ("id"),
   CONSTRAINT "CrmDialSettings_singleton" CHECK ("id" = 'default'),
-  CONSTRAINT "CrmDialSettings_limits_positive" CHECK (
-    "companyIntervalMinutes" > 0
-    AND "companyDistinctNumberLimit24h" > 0
-    AND "companyAttemptLimit24h" > 0
-    AND "unansweredLimit24h" > 0
-    AND "unansweredIntervalMinutes" > 0
-    AND "phoneAttemptLimit72h" > 0
-    AND "rateLimitCooldownDays" > 0
-    AND "shortCallThresholdSeconds" > 0
+  CONSTRAINT "CrmDialSettings_timezone" CHECK ("timezone" = 'Asia/Shanghai'),
+  CONSTRAINT "CrmDialSettings_limits_bounded" CHECK (
+    "companyIntervalMinutes" BETWEEN 1 AND 1440
+    AND "companyDistinctNumberLimit24h" BETWEEN 1 AND 100
+    AND "companyAttemptLimit24h" BETWEEN 1 AND 100
+    AND "unansweredLimit24h" BETWEEN 1 AND 100
+    AND "unansweredIntervalMinutes" BETWEEN 1 AND 10080
+    AND "phoneAttemptLimit72h" BETWEEN 1 AND 100
+    AND "rateLimitCooldownDays" BETWEEN 1 AND 365
+    AND "shortCallThresholdSeconds" BETWEEN 1 AND 3600
+    AND "wechatPauseSeconds" BETWEEN 1 AND 86400
     AND "wechatPauseSeconds" >= "shortCallThresholdSeconds"
-    AND "wechatBlockDays" > 0
-    AND "refusalBlockDays" > 0
-    AND "temporaryRefusalBlockDays" > 0
-    AND "connectedCooldownHours" > 0
-    AND "defaultFollowUpDays" > 0
-    AND "commandTimeoutSeconds" > 0
-    AND "companyLeaseSeconds" > 0
-    AND "sessionIdleTimeoutMinutes" > 0
+    AND "wechatBlockDays" BETWEEN 1 AND 3650
+    AND "refusalBlockDays" BETWEEN 1 AND 3650
+    AND "temporaryRefusalBlockDays" BETWEEN 1 AND 3650
+    AND "connectedCooldownHours" BETWEEN 1 AND 8760
+    AND "defaultFollowUpDays" BETWEEN 1 AND 365
+    AND "commandTimeoutSeconds" BETWEEN 1 AND 300
+    AND "companyLeaseSeconds" BETWEEN 1 AND 3600
+    AND "sessionIdleTimeoutMinutes" BETWEEN 1 AND 1440
   ),
   CONSTRAINT "CrmDialSettings_work_windows" CHECK (
-    "workdayStartMinute" >= 0
+    "workdayStartMinute" BETWEEN 0 AND 1439
+    AND "lunchStartMinute" BETWEEN 1 AND 1439
     AND "lunchStartMinute" > "workdayStartMinute"
+    AND "lunchEndMinute" BETWEEN 2 AND 1440
     AND "lunchEndMinute" > "lunchStartMinute"
+    AND "workdayEndMinute" BETWEEN 1 AND 1440
     AND "workdayEndMinute" > "lunchEndMinute"
-    AND "workdayEndMinute" <= 1440
   ),
   CONSTRAINT "CrmDialSettings_distinct_not_above_attempts" CHECK (
     "companyDistinctNumberLimit24h" <= "companyAttemptLimit24h"
@@ -233,15 +237,21 @@ CREATE TABLE "CrmCompanyLease" (
 CREATE UNIQUE INDEX "CrmDialDevice_tokenHash_key" ON "CrmDialDevice"("tokenHash");
 CREATE INDEX "CrmDialDevice_userId_revokedAt_idx" ON "CrmDialDevice"("userId", "revokedAt");
 CREATE INDEX "CrmDialDevice_online_lastHeartbeatAt_idx" ON "CrmDialDevice"("online", "lastHeartbeatAt");
+CREATE UNIQUE INDEX "Contact_id_clientId_key" ON "Contact"("id", "clientId");
+CREATE UNIQUE INDEX "SalesLead_id_clientId_key" ON "SalesLead"("id", "clientId");
 CREATE UNIQUE INDEX "CrmPhoneNumber_clientId_phoneKey_key" ON "CrmPhoneNumber"("clientId", "phoneKey");
+CREATE UNIQUE INDEX "CrmPhoneNumber_id_clientId_key" ON "CrmPhoneNumber"("id", "clientId");
 CREATE INDEX "CrmPhoneNumber_clientId_autoDialAllowed_phoneType_active_idx" ON "CrmPhoneNumber"("clientId", "autoDialAllowed", "phoneType", "active");
 CREATE INDEX "CrmPhoneNumber_companyKey_active_idx" ON "CrmPhoneNumber"("companyKey", "active");
 CREATE INDEX "CrmPhoneNumber_phoneKey_idx" ON "CrmPhoneNumber"("phoneKey");
 CREATE INDEX "CrmPhoneNumber_contactId_idx" ON "CrmPhoneNumber"("contactId");
 CREATE UNIQUE INDEX "CrmDialSession_currentCommandId_key" ON "CrmDialSession"("currentCommandId");
+CREATE UNIQUE INDEX "CrmDialSession_id_deviceId_key" ON "CrmDialSession"("id", "deviceId");
 CREATE INDEX "CrmDialSession_startedById_status_startedAt_idx" ON "CrmDialSession"("startedById", "status", "startedAt");
 CREATE INDEX "CrmDialSession_deviceId_status_idx" ON "CrmDialSession"("deviceId", "status");
 CREATE UNIQUE INDEX "CrmDialCommand_operationId_key" ON "CrmDialCommand"("operationId");
+CREATE UNIQUE INDEX "CrmDialCommand_id_clientId_key" ON "CrmDialCommand"("id", "clientId");
+CREATE UNIQUE INDEX "CrmDialCommand_id_sessionId_companyKey_key" ON "CrmDialCommand"("id", "sessionId", "companyKey");
 CREATE INDEX "CrmDialCommand_deviceId_status_expiresAt_idx" ON "CrmDialCommand"("deviceId", "status", "expiresAt");
 CREATE INDEX "CrmDialCommand_sessionId_status_idx" ON "CrmDialCommand"("sessionId", "status");
 CREATE INDEX "CrmDialCommand_companyKey_status_expiresAt_idx" ON "CrmDialCommand"("companyKey", "status", "expiresAt");
@@ -252,7 +262,6 @@ CREATE INDEX "CrmDialAttempt_companyKey_startedAt_idx" ON "CrmDialAttempt"("comp
 CREATE INDEX "CrmDialAttempt_phoneKey_startedAt_idx" ON "CrmDialAttempt"("phoneKey", "startedAt");
 CREATE INDEX "CrmDialAttempt_operatorId_resultRecordedAt_idx" ON "CrmDialAttempt"("operatorId", "resultRecordedAt");
 CREATE UNIQUE INDEX "CrmDialBlock_scope_scopeKey_reason_key" ON "CrmDialBlock"("scope", "scopeKey", "reason");
-CREATE INDEX "CrmDialBlock_scope_scopeKey_type_expiresAt_idx" ON "CrmDialBlock"("scope", "scopeKey", "type", "expiresAt");
 CREATE INDEX "CrmDialBlock_type_expiresAt_idx" ON "CrmDialBlock"("type", "expiresAt");
 CREATE INDEX "CrmDialBlock_createdById_createdAt_idx" ON "CrmDialBlock"("createdById", "createdAt");
 CREATE UNIQUE INDEX "CrmCompanyLease_companyKey_key" ON "CrmCompanyLease"("companyKey");
@@ -278,6 +287,262 @@ ALTER TABLE "CrmDialBlock" ADD CONSTRAINT "CrmDialBlock_createdById_fkey" FOREIG
 ALTER TABLE "CrmDialBlock" ADD CONSTRAINT "CrmDialBlock_clearedById_fkey" FOREIGN KEY ("clearedById") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE "CrmCompanyLease" ADD CONSTRAINT "CrmCompanyLease_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "CrmDialSession"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 ALTER TABLE "CrmCompanyLease" ADD CONSTRAINT "CrmCompanyLease_commandId_fkey" FOREIGN KEY ("commandId") REFERENCES "CrmDialCommand"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_command_refs()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  PERFORM 1
+  FROM "CrmDialSession"
+  WHERE "id" = NEW."sessionId"
+    AND "deviceId" = NEW."deviceId"
+  FOR KEY SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CrmDialCommand session/device mismatch'
+      USING ERRCODE = '23503',
+            CONSTRAINT = 'CrmDialCommand_session_device_consistency';
+  END IF;
+
+  PERFORM 1
+  FROM "SalesLead"
+  WHERE "id" = NEW."salesLeadId"
+    AND "clientId" = NEW."clientId"
+  FOR KEY SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CrmDialCommand salesLead/client mismatch'
+      USING ERRCODE = '23503',
+            CONSTRAINT = 'CrmDialCommand_salesLead_client_consistency';
+  END IF;
+
+  PERFORM 1
+  FROM "CrmPhoneNumber"
+  WHERE "id" = NEW."phoneNumberId"
+    AND "clientId" = NEW."clientId"
+  FOR KEY SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CrmDialCommand phoneNumber/client mismatch'
+      USING ERRCODE = '23503',
+            CONSTRAINT = 'CrmDialCommand_phoneNumber_client_consistency';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_session_refs()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW."deviceId" IS DISTINCT FROM OLD."deviceId" THEN
+    PERFORM 1
+    FROM "CrmDialCommand"
+    WHERE "sessionId" = OLD."id"
+      AND "deviceId" <> NEW."deviceId"
+    LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'CrmDialSession device change would split commands'
+        USING ERRCODE = '23503',
+              CONSTRAINT = 'CrmDialSession_command_device_consistency';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION lawlink_validate_sales_lead_dial_commands()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW."clientId" IS DISTINCT FROM OLD."clientId" THEN
+    PERFORM 1
+    FROM "CrmDialCommand"
+    WHERE "salesLeadId" = OLD."id"
+      AND "clientId" <> NEW."clientId"
+    LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'SalesLead client change would split dial commands'
+        USING ERRCODE = '23503',
+              CONSTRAINT = 'SalesLead_command_client_consistency';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION lawlink_validate_crm_phone_dial_commands()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW."clientId" IS DISTINCT FROM OLD."clientId" THEN
+    PERFORM 1
+    FROM "CrmDialCommand"
+    WHERE "phoneNumberId" = OLD."id"
+      AND "clientId" <> NEW."clientId"
+    LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'CrmPhoneNumber client change would split dial commands'
+        USING ERRCODE = '23503',
+              CONSTRAINT = 'CrmPhoneNumber_command_client_consistency';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_command_leases()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW."sessionId" IS DISTINCT FROM OLD."sessionId"
+     OR NEW."companyKey" IS DISTINCT FROM OLD."companyKey" THEN
+    PERFORM 1
+    FROM "CrmCompanyLease"
+    WHERE "commandId" = OLD."id"
+      AND (
+        "sessionId" <> NEW."sessionId"
+        OR "companyKey" <> NEW."companyKey"
+      )
+    LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'CrmDialCommand scope change would split its lease'
+        USING ERRCODE = '23503',
+              CONSTRAINT = 'CrmDialCommand_lease_scope_consistency';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION lawlink_validate_crm_company_lease_refs()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  PERFORM 1
+  FROM "CrmDialCommand"
+  WHERE "id" = NEW."commandId"
+    AND "sessionId" = NEW."sessionId"
+    AND "companyKey" = NEW."companyKey"
+  FOR KEY SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CrmCompanyLease command/session/company mismatch'
+      USING ERRCODE = '23503',
+            CONSTRAINT = 'CrmCompanyLease_command_scope_consistency';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION lawlink_validate_crm_phone_number_client()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW."contactId" IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  PERFORM 1
+  FROM "Contact"
+  WHERE "id" = NEW."contactId"
+    AND "clientId" = NEW."clientId"
+  FOR KEY SHARE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CrmPhoneNumber contact/client mismatch'
+      USING ERRCODE = '23503',
+            CONSTRAINT = 'CrmPhoneNumber_contact_client_consistency';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION lawlink_validate_crm_contact_phone_clients()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW."clientId" IS DISTINCT FROM OLD."clientId" THEN
+    PERFORM 1
+    FROM "CrmPhoneNumber"
+    WHERE "contactId" = OLD."id"
+      AND "clientId" <> NEW."clientId"
+    LIMIT 1;
+
+    IF FOUND THEN
+      RAISE EXCEPTION 'Contact client change would orphan CrmPhoneNumber'
+        USING ERRCODE = '23503',
+              CONSTRAINT = 'Contact_phone_number_client_consistency';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER "CrmDialCommand_cross_subject_consistency"
+BEFORE INSERT OR UPDATE OF
+  "sessionId",
+  "deviceId",
+  "clientId",
+  "salesLeadId",
+  "phoneNumberId"
+ON "CrmDialCommand"
+FOR EACH ROW
+EXECUTE FUNCTION lawlink_validate_crm_dial_command_refs();
+
+CREATE TRIGGER "CrmDialSession_command_consistency"
+BEFORE UPDATE OF "id", "deviceId"
+ON "CrmDialSession"
+FOR EACH ROW
+EXECUTE FUNCTION lawlink_validate_crm_dial_session_refs();
+
+CREATE TRIGGER "SalesLead_command_consistency"
+BEFORE UPDATE OF "id", "clientId"
+ON "SalesLead"
+FOR EACH ROW
+EXECUTE FUNCTION lawlink_validate_sales_lead_dial_commands();
+
+CREATE TRIGGER "CrmPhoneNumber_command_consistency"
+BEFORE UPDATE OF "id", "clientId"
+ON "CrmPhoneNumber"
+FOR EACH ROW
+EXECUTE FUNCTION lawlink_validate_crm_phone_dial_commands();
+
+CREATE TRIGGER "CrmDialCommand_lease_consistency"
+BEFORE UPDATE OF "id", "sessionId", "companyKey"
+ON "CrmDialCommand"
+FOR EACH ROW
+EXECUTE FUNCTION lawlink_validate_crm_dial_command_leases();
+
+CREATE TRIGGER "CrmCompanyLease_command_scope_consistency"
+BEFORE INSERT OR UPDATE OF "commandId", "sessionId", "companyKey"
+ON "CrmCompanyLease"
+FOR EACH ROW
+EXECUTE FUNCTION lawlink_validate_crm_company_lease_refs();
+
+CREATE TRIGGER "CrmPhoneNumber_contact_client_consistency"
+BEFORE INSERT OR UPDATE OF "contactId", "clientId"
+ON "CrmPhoneNumber"
+FOR EACH ROW
+EXECUTE FUNCTION lawlink_validate_crm_phone_number_client();
+
+CREATE TRIGGER "Contact_phone_number_client_consistency"
+BEFORE UPDATE OF "id", "clientId"
+ON "Contact"
+FOR EACH ROW
+EXECUTE FUNCTION lawlink_validate_crm_contact_phone_clients();
 
 INSERT INTO "CrmDialSettings" ("id", "enabled", "timezone", "autoDialMobileOnly", "workdayStartMinute", "workdayEndMinute", "lunchStartMinute", "lunchEndMinute", "companyIntervalMinutes", "companyDistinctNumberLimit24h", "companyAttemptLimit24h", "unansweredLimit24h", "unansweredIntervalMinutes", "phoneAttemptLimit72h", "rateLimitCooldownDays", "shortCallThresholdSeconds", "wechatPauseSeconds", "wechatBlockDays", "refusalBlockDays", "temporaryRefusalBlockDays", "connectedCooldownHours", "defaultFollowUpDays", "commandTimeoutSeconds", "companyLeaseSeconds", "sessionIdleTimeoutMinutes") VALUES ('default', true, 'Asia/Shanghai', true, 540, 1080, 720, 840, 60, 2, 3, 2, 240, 3, 7, 10, 60, 14, 90, 30, 24, 3, 30, 180, 30) ON CONFLICT ("id") DO NOTHING;
 
