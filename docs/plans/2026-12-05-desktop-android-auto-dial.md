@@ -39,6 +39,7 @@ Capacitor, Android Kotlin, Gradle, encrypted device-token storage.
 - Create: `src/lib/crm/dialer/constants.ts`
 - Create: `src/lib/crm/dialer/phone.ts`
 - Create: `src/lib/crm/dialer/company-key.ts`
+- Create: `src/lib/crm/dialer/key-derivation.ts`
 - Create: `src/tests/lib/crm-dialer-phone.test.ts`
 - Create: `src/tests/lib/crm-dialer-company-key.test.ts`
 
