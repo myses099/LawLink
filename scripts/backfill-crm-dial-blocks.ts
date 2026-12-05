@@ -10,6 +10,8 @@ import {
 
 const productionMarker =
   /(^|[-_.])(production|prod|live|shared)([-_.]|$)/i;
+export const NON_PRODUCTION_MARKER =
+  "CRM_DIAL_BLOCK_BACKFILL_NON_PRODUCTION";
 
 export type BackfillCrmDialBlocksArgs = {
   apply: boolean;
@@ -26,9 +28,15 @@ function argumentValue(args: string[], name: string) {
 export function assertSafeBackfillDatabaseUrl(
   rawUrl: string,
   nodeEnv = process.env.NODE_ENV,
+  nonProductionMarker = process.env[NON_PRODUCTION_MARKER],
 ) {
   if (nodeEnv === "production") {
     throw new Error("拒绝在 production 环境运行外呼禁呼回填");
+  }
+  if (nonProductionMarker !== "1") {
+    throw new Error(
+      `必须显式设置 ${NON_PRODUCTION_MARKER}=1 才能运行外呼禁呼回填`,
+    );
   }
 
   let parsed: URL;

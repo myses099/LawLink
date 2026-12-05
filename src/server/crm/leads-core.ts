@@ -6,6 +6,7 @@ import type {
 import { auditTx } from "@/server/audit";
 import { isConvertedSalesLeadStage } from "./conversion";
 import { syncPermanentDialBlocksForSalesLeadWon } from "./dialer/blocks";
+import { syncPhoneInventoryForClient } from "./dialer/phone-inventory";
 
 export type CreateSalesLeadCoreInput = {
   clientId: string;
@@ -76,6 +77,8 @@ export async function createSalesLeadCore(
       salesLeadId: lead.id,
       createdById: input.createdById,
     });
+  } else {
+    await syncPhoneInventoryForClient(tx, lead.clientId);
   }
   return lead;
 }

@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => {
     requireCrmSession: vi.fn(),
     ensureClientSource: vi.fn(),
     resolveRoleUser: vi.fn(),
+    syncPhoneInventoryForClient: vi.fn(),
     revalidatePath: vi.fn(),
   };
 });
@@ -47,6 +48,9 @@ vi.mock("@/server/crm/sources", () => ({
 }));
 vi.mock("@/lib/roles/service", () => ({
   resolveRoleUser: mocks.resolveRoleUser,
+}));
+vi.mock("@/server/crm/dialer/phone-inventory", () => ({
+  syncPhoneInventoryForClient: mocks.syncPhoneInventoryForClient,
 }));
 vi.mock("next/cache", () => ({
   revalidatePath: mocks.revalidatePath,

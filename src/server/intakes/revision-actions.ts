@@ -17,6 +17,7 @@ import {intakeCreateSchema,type IntakeCreateInput} from './schemas';
 import {intakeWorkflowReady,assertIntakeEditor,assertLiveAssignees,intakeFields,withdrawIntakeTx,intakeState} from './workflow';
 import {assertIntakeAttributionAssignees} from './attribution';
 import { ActionError } from "@/lib/action-error";
+import { syncPhoneInventoryForClient } from "@/server/crm/dialer/phone-inventory";
 export async function getIntakeEditForm(id:string){
  const session=await requireSession('intakes.create');
  return approvalTransaction(async db=>{
@@ -70,6 +71,7 @@ export async function saveIntakeRevision(id:string,revision:number,input:IntakeC
   await db.party.deleteMany({where:{intakeId:id}});
   const normCode=<T extends string|null|undefined>(v:T):T=>typeof v==='string'&&v?v.trim().toUpperCase() as T:v;
   for(const p of [clientParty,...data.parties.filter(p=>p.role!=='CLIENT_PARTY')])await db.party.create({data:{...p,idNumber:normCode(p.idNumber),enterpriseSocialCode:normCode(p.enterpriseSocialCode),idType:p.partyType==='NATURAL_PERSON'?p.idType||'ID_CARD':null,intakeId:id} as Prisma.PartyUncheckedCreateInput});
+  if(clientId)await syncPhoneInventoryForClient(db,clientId);
   await db.$executeRaw`UPDATE "Intake" SET "workflowRevision"="workflowRevision"+1 WHERE id=${id}`;
   await auditTx(db,{userId:session.user.id,action:'INTAKE_REVISION_SAVE',targetType:'Intake',targetId:id,detail:{previousRevision:revision}});
  });

@@ -24,6 +24,7 @@ import {
   type ClientListQuery
 } from "./schemas";
 import { ActionError } from "@/lib/action-error";
+import { syncPhoneInventoryForClient } from "@/server/crm/dialer/phone-inventory";
 
 // 空字符串归 null（Prisma 不接受 "" 给可空字段）
 function emptyToNull<T extends Record<string, unknown>>(obj: T): T {
@@ -207,40 +208,44 @@ export async function createClient(input: ClientCreateInput) {
   }
 
   const internalCode = await generateClientCode();
-  const created = await roleMutation(session.user, "clients.write", async roleDb => roleDb.client.create({
-    data: {
-      ...emptyToNull({
-        name: data.name,
-        type: data.type,
-        address: data.address,
-        phone: data.phone,
-        email: data.email,
-        source: data.source,
-        notes: data.notes,
-        industry: data.industry,
-        ethnicity: data.ethnicity
-      }),
-      idType,
-      ...(idNumber && idType ? sealIdNumber(idNumber) : {}),
-      internalCode,
-      cooperationStatus: data.cooperationStatus,
-      gender: data.gender || null,
-      tags: data.tags,
-      contacts: {
-        create: data.contacts.map((c) =>
-          emptyToNull({
-            name: c.name,
-            title: c.title,
-            phone: c.phone,
-            email: c.email,
-            wechat: c.wechat,
-            isPrimary: c.isPrimary,
-            notes: c.notes
-          })
-        )
+  const created = await roleMutation(session.user, "clients.write", async roleDb => {
+    const client = await roleDb.client.create({
+      data: {
+        ...emptyToNull({
+          name: data.name,
+          type: data.type,
+          address: data.address,
+          phone: data.phone,
+          email: data.email,
+          source: data.source,
+          notes: data.notes,
+          industry: data.industry,
+          ethnicity: data.ethnicity
+        }),
+        idType,
+        ...(idNumber && idType ? sealIdNumber(idNumber) : {}),
+        internalCode,
+        cooperationStatus: data.cooperationStatus,
+        gender: data.gender || null,
+        tags: data.tags,
+        contacts: {
+          create: data.contacts.map((c) =>
+            emptyToNull({
+              name: c.name,
+              title: c.title,
+              phone: c.phone,
+              email: c.email,
+              wechat: c.wechat,
+              isPrimary: c.isPrimary,
+              notes: c.notes
+            })
+          )
+        }
       }
-    }
-  }));
+    });
+    await syncPhoneInventoryForClient(roleDb, client.id);
+    return client;
+  });
 
   await audit({
     userId: session.user.id,
@@ -303,6 +308,7 @@ export async function updateClient(input: ClientUpdateInput) {
         }
       }
     });
+    await syncPhoneInventoryForClient(db, id);
   });
 
   await audit({
@@ -324,10 +330,13 @@ export async function softDeleteClient(id: string) {
   }
 
   await assertCustomClientWrite(session.user, id);
-  await roleMutation(session.user, "clients.write", async roleDb => roleDb.client.update({
-    where: { id },
-    data: { deletedAt: new Date() }
-  }));
+  await roleMutation(session.user, "clients.write", async roleDb => {
+    await roleDb.client.update({
+      where: { id },
+      data: { deletedAt: new Date() }
+    });
+    await syncPhoneInventoryForClient(roleDb, id);
+  });
 
   await audit({
     userId: session.user.id,
@@ -348,9 +357,13 @@ export async function addContact(clientId: string, input: ContactInput) {
   }
   await assertCustomClientWrite(session.user, clientId);
   const data = contactInputSchema.parse(input);
-  const created = await roleMutation(session.user, "clients.write", async roleDb => roleDb.contact.create({
-    data: { clientId, ...emptyToNull(data) }
-  }));
+  const created = await roleMutation(session.user, "clients.write", async roleDb => {
+    const contact = await roleDb.contact.create({
+      data: { clientId, ...emptyToNull(data) }
+    });
+    await syncPhoneInventoryForClient(roleDb, clientId);
+    return contact;
+  });
   await audit({
     userId: session.user.id,
     action: "CONTACT_CREATE",
@@ -370,7 +383,10 @@ export async function deleteContact(id: string) {
   const contact = await prisma.contact.findUnique({ where: { id } });
   if (!contact) return { ok: false };
   await assertCustomClientWrite(session.user, contact.clientId);
-  await roleMutation(session.user, "clients.write", async roleDb => roleDb.contact.delete({ where: { id } }));
+  await roleMutation(session.user, "clients.write", async roleDb => {
+    await roleDb.contact.delete({ where: { id } });
+    await syncPhoneInventoryForClient(roleDb, contact.clientId);
+  });
   await audit({
     userId: session.user.id,
     action: "CONTACT_DELETE",

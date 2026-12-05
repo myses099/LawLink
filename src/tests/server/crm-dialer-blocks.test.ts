@@ -90,6 +90,7 @@ describe("CRM 永久禁呼回填脚本参数", () => {
       assertSafeBackfillDatabaseUrl(
         "postgresql://lawlink:secret@prod-db.example/lawlink",
         "production",
+        "1",
       ),
     ).toThrow("拒绝在 production");
 
@@ -102,6 +103,50 @@ describe("CRM 永久禁呼回填脚本参数", () => {
         "0",
       ]),
     ).toThrow("batch-size");
+  });
+
+  it("未显式 production 但只要缺少非生产标记也必须拒绝", () => {
+    expect(() =>
+      assertSafeBackfillDatabaseUrl(
+        "postgresql://hindsight:hindsight@localhost:5432/hindsight",
+        "development",
+        undefined,
+      ),
+    ).toThrow("CRM_DIAL_BLOCK_BACKFILL_NON_PRODUCTION=1");
+
+    expect(() =>
+      assertSafeBackfillDatabaseUrl(
+        "postgresql://hindsight:hindsight@localhost:5432/hindsight",
+        undefined,
+        undefined,
+      ),
+    ).toThrow("CRM_DIAL_BLOCK_BACKFILL_NON_PRODUCTION=1");
+  });
+
+  it("显式非生产标记只用于测试或开发目标", () => {
+    expect(() =>
+      assertSafeBackfillDatabaseUrl(
+        "postgresql://hindsight:hindsight@localhost:5432/hindsight",
+        "test",
+        "1",
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      assertSafeBackfillDatabaseUrl(
+        "postgresql://hindsight:hindsight@localhost:5432/hindsight",
+        "production",
+        "1",
+      ),
+    ).toThrow("production");
+
+    expect(() =>
+      assertSafeBackfillDatabaseUrl(
+        "postgresql://lawlink:secret@localhost:5432/lawlink_prod",
+        "test",
+        "1",
+      ),
+    ).toThrow("production/prod/live/shared");
   });
 });
 

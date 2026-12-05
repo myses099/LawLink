@@ -26,6 +26,8 @@ import {
   type NormalizedRow
 } from "@/lib/imports/matter-import";
 import { ActionError } from "@/lib/action-error";
+import { syncPermanentDialBlocksForMatter } from "@/server/crm/dialer/blocks";
+import { syncPhoneInventoryForClient } from "@/server/crm/dialer/phone-inventory";
 
 async function requireManager() {
   const session = await requireSession();
@@ -254,6 +256,8 @@ async function createOneMatter(n: NormalizedRow, currentUserId: string) {
         })
       ).id;
 
+    await syncPhoneInventoryForClient(tx, clientId);
+
     const matter = await tx.matter.create({
       data: {
         internalCode,
@@ -290,6 +294,11 @@ async function createOneMatter(n: NormalizedRow, currentUserId: string) {
           : {})
       },
       select: { id: true, internalCode: true, firmCaseNo: true, title: true }
+    });
+
+    await syncPermanentDialBlocksForMatter(tx, {
+      matterId: matter.id,
+      createdById: currentUserId
     });
 
     await recordTimelineEvent(tx, {

@@ -22,6 +22,7 @@ import {
 import type { ClientIdType } from "@prisma/client";
 import { z } from "zod/v3";
 import { ActionError } from "@/lib/action-error";
+import { syncPhoneInventoryForClient } from "@/server/crm/dialer/phone-inventory";
 
 const candidateSelect = {
   id: true,
@@ -99,13 +100,24 @@ export async function mergeClients(input: z.infer<typeof mergeSchema>) {
     if (!keep || keep.deletedAt) throw new ActionError("保留的客户不存在或已删除");
     if (!merge || merge.deletedAt) throw new ActionError("被合并的客户不存在或已删除");
 
-    // 1. 联系人迁移
+    // 1. 先解除被并客户号码库存的联系人指针并停用，满足 Contact 客户端
+    // 一致性触发器；联系人迁移完成后再由库存同步归入保留客户。
+    await tx.crmPhoneNumber.updateMany({
+      where: { clientId: merge.id },
+      data: {
+        contactId: null,
+        active: false,
+        autoDialAllowed: false
+      }
+    });
+
+    // 2. 联系人迁移
     await tx.contact.updateMany({ where: { clientId: merge.id }, data: { clientId: keep.id } });
 
-    // 2. 收案归属迁移
+    // 3. 收案归属迁移
     await tx.intake.updateMany({ where: { clientId: merge.id }, data: { clientId: keep.id } });
 
-    // 3. 案件-客户关联：跳过已存在关联（matterId+clientId 复合主键），其余迁移
+    // 4. 案件-客户关联：跳过已存在关联（matterId+clientId 复合主键），其余迁移
     const links = await tx.matterClient.findMany({ where: { clientId: merge.id }, select: { matterId: true } });
     for (const link of links) {
       const exists = await tx.matterClient.findUnique({
@@ -119,10 +131,10 @@ export async function mergeClients(input: z.infer<typeof mergeSchema>) {
       }
     }
 
-    // 4. 主办客户指向迁移
+    // 5. 主办客户指向迁移
     await tx.matter.updateMany({ where: { primaryClientId: merge.id }, data: { primaryClientId: keep.id } });
 
-    // 5. 被合并档案软删 + 名称标注（保留可读的合并痕迹；身份仍被占用）
+    // 6. 被合并档案软删 + 名称标注（保留可读的合并痕迹；身份仍被占用）
     await tx.client.update({
       where: { id: merge.id },
       data: {
@@ -131,7 +143,10 @@ export async function mergeClients(input: z.infer<typeof mergeSchema>) {
       }
     });
 
-    // 6. 关键动作审计：同事务记录映射与依据（P0-7）
+    await syncPhoneInventoryForClient(tx, keep.id);
+    await syncPhoneInventoryForClient(tx, merge.id);
+
+    // 7. 关键动作审计：同事务记录映射与依据（P0-7）
     await auditTx(tx, {
       userId: session.user.id,
       action: "CLIENT_MERGE",

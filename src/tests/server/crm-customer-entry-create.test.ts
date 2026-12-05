@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => {
     ensureClientSource: vi.fn(),
     replayOrReserveOperation: vi.fn(),
     finishOperation: vi.fn(),
+    syncPhoneInventoryForClient: vi.fn(),
     auditTx: vi.fn(),
     revalidatePath: vi.fn(),
   };
@@ -66,6 +67,9 @@ vi.mock("@/server/crm/sources", () => ({
 vi.mock("@/server/crm/operation-receipt", () => ({
   replayOrReserveOperation: mocks.replayOrReserveOperation,
   finishOperation: mocks.finishOperation,
+}));
+vi.mock("@/server/crm/dialer/phone-inventory", () => ({
+  syncPhoneInventoryForClient: mocks.syncPhoneInventoryForClient,
 }));
 vi.mock("@/server/audit", () => ({
   auditTx: mocks.auditTx,

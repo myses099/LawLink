@@ -46,6 +46,8 @@ import { revalidateMatter } from "@/server/matters/route";
 import { recordTimelineEvent } from "@/server/timeline/record";
 import { PERSON_ID_TYPES, personIdError } from "@/lib/clients/person-id";
 import { ActionError } from "@/lib/action-error";
+import { syncPermanentDialBlocksForMatter } from "@/server/crm/dialer/blocks";
+import { syncPhoneInventoryForClient } from "@/server/crm/dialer/phone-inventory";
 
 function emptyToNull<T extends Record<string, unknown>>(obj: T): T {
   const out: Record<string, unknown> = {};
@@ -930,6 +932,14 @@ export async function createMatter(input: MatterCreateInput) {
 
         firstAcceptedAt: data.firstProcedure.acceptedAt
       }
+    });
+
+    for (const clientId of data.clientIds) {
+      await syncPhoneInventoryForClient(tx, clientId);
+    }
+    await syncPermanentDialBlocksForMatter(tx, {
+      matterId: matter.id,
+      createdById: session.user.id
     });
 
     // TimelineEvent: 案件创建

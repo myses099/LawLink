@@ -22,6 +22,9 @@ import {
   syncPermanentDialBlocksForSalesLeadWon,
 } from "@/server/crm/dialer/blocks";
 import {
+  hasFuzzyCompanyDialConflict,
+} from "@/server/crm/dialer/company-conflicts";
+import {
   backfillCrmPhoneInventory,
   syncPhoneInventoryForClient,
 } from "@/server/crm/dialer/phone-inventory";
@@ -112,6 +115,7 @@ async function createUser(input: {
 
 async function createClient(input: {
   label: string;
+  name?: string;
   phone?: string | null;
   idNumberBlind?: string | null;
   idType?: "USCC" | null;
@@ -119,7 +123,7 @@ async function createClient(input: {
 }) {
   return prisma.client.create({
     data: {
-      name: `${input.label}-${suffix()}`,
+      name: input.name ?? `${input.label}-${suffix()}`,
       type: "COMPANY",
       idType: input.idType === null ? null : (input.idType ?? "USCC"),
       idNumberBlind: input.idNumberBlind ?? `blind-${suffix()}`,
@@ -319,6 +323,58 @@ describe.skipIf(postgresConfig.mode !== "run")(
           phoneKey: deriveDialPhoneKey("13600009999")!,
         }),
       ).toBe(true);
+    });
+
+    it("归一企业名相同但确定主体不同时只返回停呼冲突", async () => {
+      const sharedUsccBlind = `uscc-fuzzy-${suffix()}`;
+      const source = await createClient({
+        label: "模糊名称源",
+        name: "广东星河科技（深圳）有限公司",
+        idNumberBlind: sharedUsccBlind,
+        phone: "13800002501",
+      });
+      const differentSubject = await createClient({
+        label: "不同主体",
+        name: "广东星河科技有限公司",
+        idNumberBlind: `other-fuzzy-${suffix()}`,
+        phone: "13800002502",
+      });
+      const sameSubjectAlias = await createClient({
+        label: "同主体别名",
+        name: "广东星河科技有限公司",
+        idNumberBlind: sharedUsccBlind,
+        idType: null,
+        phone: "13800002503",
+      });
+
+      await expect(
+        hasFuzzyCompanyDialConflict(source.id, prisma),
+      ).resolves.toBe(true);
+      expect(
+        await prisma.crmDialBlock.count({
+          where: {
+            scope: "COMPANY",
+            scopeKey: {
+              in: [
+                companyKeyFromClientId(source.id),
+                companyKeyFromClientId(differentSubject.id),
+                companyKeyFromClientId(sameSubjectAlias.id),
+              ],
+            },
+          },
+        }),
+      ).toBe(0);
+
+      await prisma.client.update({
+        where: { id: differentSubject.id },
+        data: {
+          idType: null,
+          idNumberBlind: sharedUsccBlind,
+        },
+      });
+      await expect(
+        hasFuzzyCompanyDialConflict(source.id, prisma),
+      ).resolves.toBe(false);
     });
 
     it("案件和成交入口创建永久公司 block，重复同步保持幂等", async () => {
@@ -609,6 +665,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
           env: {
             ...process.env,
             NODE_ENV: "test",
+            CRM_DIAL_BLOCK_BACKFILL_NON_PRODUCTION: "1",
           },
           windowsHide: true,
           timeout: 30_000,

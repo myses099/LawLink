@@ -12,6 +12,8 @@ import { auditTx } from "@/server/audit";
 import { isConvertedSalesLeadStage } from "@/server/crm/conversion";
 import { syncPhoneInventoryForClient } from "./phone-inventory";
 
+export { hasFuzzyCompanyDialConflict } from "./company-conflicts";
+
 export const PERMANENT_DIAL_BLOCK_REASONS = [
   "COMPLAINT",
   "INTAKE_EXISTS",

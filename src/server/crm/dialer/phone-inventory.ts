@@ -272,7 +272,9 @@ export async function syncPhoneInventoryForClient(
   const deactivated = await db.crmPhoneNumber.updateMany({
     where: {
       clientId,
-      source: { in: [...MANAGED_PHONE_SOURCES] },
+      ...(client.deletedAt
+        ? {}
+        : { source: { in: [...MANAGED_PHONE_SOURCES] } }),
       active: true,
       ...(activeKeys.length > 0
         ? { phoneKey: { notIn: activeKeys } }

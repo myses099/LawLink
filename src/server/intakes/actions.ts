@@ -33,6 +33,7 @@ import {
   syncPermanentDialBlocksForMatter,
   syncPermanentDialBlocksForSalesLeadWon,
 } from "@/server/crm/dialer/blocks";
+import { syncPhoneInventoryForClient } from "@/server/crm/dialer/phone-inventory";
 import {
   intakeCreateSchema,
   intakeListQuerySchema,
@@ -381,28 +382,32 @@ export async function createIntake(input: IntakeCreateInput) {
         );
       }
     }
-    const newClient = await roleMutation(session.user, "intakes.create", async roleDb => roleDb.client.create({
-      data: {
-        name,
-        type: data.clientType ?? "INDIVIDUAL",
-        idType: normalizedIdNumber ? (intakeIdType ?? undefined) : undefined,
-        ...(normalizedIdNumber ? sealIdNumber(normalizedIdNumber) : {}),
-        address: data.clientAddress || null,
-        legalRep: data.clientLegalRep || null,
-        phone: data.contactPhone || null,
-        // 同步建一个主联系人
-        contacts:
-          data.contactName?.trim() || data.contactPhone?.trim()
-            ? {
-                create: {
-                  name: (data.contactName || name).trim(),
-                  phone: data.contactPhone?.trim() || null,
-                  isPrimary: true
+    const newClient = await roleMutation(session.user, "intakes.create", async roleDb => {
+      const client = await roleDb.client.create({
+        data: {
+          name,
+          type: data.clientType ?? "INDIVIDUAL",
+          idType: normalizedIdNumber ? (intakeIdType ?? undefined) : undefined,
+          ...(normalizedIdNumber ? sealIdNumber(normalizedIdNumber) : {}),
+          address: data.clientAddress || null,
+          legalRep: data.clientLegalRep || null,
+          phone: data.contactPhone || null,
+          // 同步建一个主联系人
+          contacts:
+            data.contactName?.trim() || data.contactPhone?.trim()
+              ? {
+                  create: {
+                    name: (data.contactName || name).trim(),
+                    phone: data.contactPhone?.trim() || null,
+                    isPrimary: true
+                  }
                 }
-              }
-            : undefined
-      }
-    }));
+              : undefined
+        }
+      });
+      await syncPhoneInventoryForClient(roleDb, client.id);
+      return client;
+    });
     resolvedClientId = newClient.id;
     resolvedClientName = name;
     await audit({
@@ -434,14 +439,17 @@ export async function createIntake(input: IntakeCreateInput) {
       });
       if (!existing) {
     const contactClientId = resolvedClientId;
-        await roleMutation(session.user, "intakes.create", async roleDb => roleDb.contact.create({
-          data: {
-            clientId: contactClientId,
-            name: (data.contactName || resolvedClientName || "联系人").trim(),
-            phone: data.contactPhone?.trim() || null,
-            isPrimary: false
-          }
-        }));
+        await roleMutation(session.user, "intakes.create", async roleDb => {
+          await roleDb.contact.create({
+            data: {
+              clientId: contactClientId,
+              name: (data.contactName || resolvedClientName || "联系人").trim(),
+              phone: data.contactPhone?.trim() || null,
+              isPrimary: false
+            }
+          });
+          await syncPhoneInventoryForClient(roleDb, contactClientId);
+        });
       }
     }
   }

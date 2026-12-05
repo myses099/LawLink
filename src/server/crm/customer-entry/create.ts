@@ -17,6 +17,7 @@ import {
 } from "@/server/crm/operation-receipt";
 import { ensureClientSource } from "@/server/crm/sources";
 import { createSalesLeadCore } from "@/server/crm/leads-core";
+import { syncPhoneInventoryForClient } from "@/server/crm/dialer/phone-inventory";
 import {
   salesCustomerCreateSchema,
   type SalesCustomerCreateInput,
@@ -452,6 +453,9 @@ export async function createEnterpriseInTransaction(
         data.contactName,
         data.contactPhone,
       );
+      if (contactUpdate.updated) {
+        await syncPhoneInventoryForClient(tx, relation.clientId);
+      }
       await auditTx(tx, {
         userId,
         action: "CRM_CUSTOMER_REUSE",
@@ -602,6 +606,9 @@ export async function createIndividualInTransaction(
         customerName,
         normalizedPhone,
       );
+      if (contactUpdate.updated) {
+        await syncPhoneInventoryForClient(tx, relation.clientId);
+      }
       await auditTx(tx, {
         userId,
         action: "CRM_CUSTOMER_REUSE",
