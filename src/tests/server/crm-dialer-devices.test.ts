@@ -27,7 +27,9 @@ import {
 import {
   advanceDialCommandStatus,
   DIALER_COMMAND_TTL_MS,
+  DIALER_COMMAND_LEASE_SAFETY_MS,
   DIALER_LONG_POLL_MAX_MS,
+  resolveDialCommandTiming,
 } from "@/server/crm/dialer/commands";
 
 const NOW = new Date("2026-12-05T10:00:00+08:00");
@@ -44,7 +46,12 @@ function deviceRow(overrides: Record<string, unknown> = {}) {
     lastHeartbeatAt: null,
     revokedAt: null,
     tokenHash: hashDialDeviceToken(TOKEN),
-    user: { active: true },
+    user: {
+      active: true,
+      role: "CLIENT_ADVISOR",
+      managerAuthorized: false,
+      roleDefinition: null,
+    },
     ...overrides,
   };
 }
@@ -94,7 +101,12 @@ describe("外呼设备配对与鉴权", () => {
       operationId: hashDialDevicePairingCode("ABCD2345EFGH"),
       status: "PENDING",
       expiresAt: new Date(NOW.getTime() + 60_000),
-      actor: { active: true },
+      actor: {
+        active: true,
+        role: "CLIENT_ADVISOR",
+        managerAuthorized: false,
+        roleDefinition: null,
+      },
     });
     database.crmOperationReceipt.updateMany.mockResolvedValue({ count: 1 });
     database.crmDialDevice.create.mockResolvedValue(
@@ -141,7 +153,12 @@ describe("外呼设备配对与鉴权", () => {
       action: "CRM_DIAL_DEVICE_PAIR",
       status: "PENDING",
       expiresAt: new Date(NOW.getTime() + 60_000),
-      actor: { active: true },
+      actor: {
+        active: true,
+        role: "CLIENT_ADVISOR",
+        managerAuthorized: false,
+        roleDefinition: null,
+      },
     });
     database.crmOperationReceipt.updateMany.mockResolvedValue({ count: 0 });
 
@@ -191,6 +208,90 @@ describe("外呼设备配对与鉴权", () => {
         now: NOW,
       }),
     ).rejects.toMatchObject({ code: "INVALID_DEVICE", status: 401 });
+
+    database.crmDialDevice.findUnique.mockResolvedValue(
+      deviceRow({
+        user: {
+          active: false,
+          role: "CLIENT_ADVISOR",
+          managerAuthorized: false,
+          roleDefinition: null,
+        },
+      }),
+    );
+    await expect(
+      authenticateDialDevice(database as never, {
+        deviceId: "device-a",
+        token: TOKEN,
+        now: NOW,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_DEVICE", status: 401 });
+  });
+
+  it("每次设备鉴权实时要求当前用户拥有 crm.write", async () => {
+    database.crmDialDevice.findUnique.mockResolvedValue(
+      deviceRow({
+        user: {
+          active: true,
+          role: "LAWYER",
+          managerAuthorized: true,
+          roleDefinition: null,
+        },
+      }),
+    );
+    await expect(
+      authenticateDialDevice(database as never, {
+        deviceId: "device-a",
+        token: TOKEN,
+        now: NOW,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_DEVICE", status: 401 });
+
+    database.crmDialDevice.findUnique.mockResolvedValue(
+      deviceRow({
+        user: {
+          active: true,
+          role: "CUSTOM",
+          managerAuthorized: false,
+          roleDefinition: {
+            active: true,
+            permissions: [
+              { permissionKey: "crm.read", scope: "OWN" },
+            ],
+          },
+        },
+      }),
+    );
+    await expect(
+      authenticateDialDevice(database as never, {
+        deviceId: "device-a",
+        token: TOKEN,
+        now: NOW,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_DEVICE", status: 401 });
+
+    database.crmDialDevice.findUnique.mockResolvedValue(
+      deviceRow({
+        user: {
+          active: true,
+          role: "CUSTOM",
+          managerAuthorized: false,
+          roleDefinition: {
+            active: true,
+            permissions: [
+              { permissionKey: "crm.write", scope: "OWN" },
+            ],
+          },
+        },
+      }),
+    );
+    await expect(
+      authenticateDialDevice(database as never, {
+        deviceId: "device-a",
+        token: TOKEN,
+        now: NOW,
+      }),
+    ).resolves.toMatchObject({ id: "device-a" });
   });
 });
 
@@ -198,6 +299,31 @@ describe("外呼指令状态机", () => {
   it("长轮询上限 25 秒，PENDING 默认 30 秒过期", () => {
     expect(DIALER_LONG_POLL_MAX_MS).toBe(25_000);
     expect(DIALER_COMMAND_TTL_MS).toBe(30_000);
+  });
+
+  it("生产指令超时固定 30 秒，异常设置被拒绝", () => {
+    expect(
+      resolveDialCommandTiming({
+        commandTimeoutSeconds: 30,
+        companyLeaseSeconds: 60,
+      }),
+    ).toEqual({
+      commandTtlMs: 30_000,
+      leaseTtlMs: 60_000,
+      safetyMarginMs: DIALER_COMMAND_LEASE_SAFETY_MS,
+    });
+    expect(() =>
+      resolveDialCommandTiming({
+        commandTimeoutSeconds: 31,
+        companyLeaseSeconds: 180,
+      }),
+    ).toThrow("指令超时必须固定为 30 秒");
+    expect(() =>
+      resolveDialCommandTiming({
+        commandTimeoutSeconds: 30,
+        companyLeaseSeconds: 59,
+      }),
+    ).toThrow("企业租约必须覆盖指令超时及安全余量");
   });
 
   it("严格按 PENDING→RECEIVED→DIALING→CALL_ENDED→COMPLETED 推进", () => {

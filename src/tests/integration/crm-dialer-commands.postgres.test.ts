@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { randomUUID } from "node:crypto";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient, type UserRole } from "@prisma/client";
 import {
   afterAll,
   beforeAll,
@@ -66,13 +66,35 @@ if (configuredUrl && configFailure) {
 const NOW = new Date("2026-12-07T11:00:00+08:00");
 let prisma: PrismaClient;
 
-async function createActor() {
+async function createActor(input: {
+  role?: UserRole;
+  roleDefinitionId?: string | null;
+} = {}) {
   const marker = randomUUID();
   return prisma.user.create({
     data: {
       name: `外呼指令测试${marker}`,
       email: `dialer-command-${marker}@example.invalid`,
       passwordHash: "TEST_ONLY",
+      role: input.role ?? "CLIENT_ADVISOR",
+      roleDefinitionId: input.roleDefinitionId ?? null,
+    },
+    select: { id: true },
+  });
+}
+
+async function createCustomCrmRole() {
+  const marker = randomUUID();
+  return prisma.roleDefinition.create({
+    data: {
+      name: `外呼测试角色${marker}`,
+      normalizedName: `外呼测试角色${marker}`,
+      permissions: {
+        create: [
+          { permissionKey: "crm.read", scope: "OWN" },
+          { permissionKey: "crm.write", scope: "OWN" },
+        ],
+      },
     },
     select: { id: true },
   });
@@ -564,6 +586,231 @@ describe.skipIf(!configuredUrl)(
           now: () => NOW,
         }),
       ).rejects.toMatchObject({ code: "INVALID_DEVICE" });
+    }, 30_000);
+
+    it("撤销 crm.write 后五类设备 API 都立即拒绝", async () => {
+      const role = await createCustomCrmRole();
+      const actor = await createActor({
+        role: "CUSTOM",
+        roleDefinitionId: role.id,
+      });
+      const device = await createDevice({
+        userId: actor.id,
+        name: "权限撤权设备",
+      });
+      await createSession({
+        userId: actor.id,
+        deviceId: device.id,
+      });
+      await createPoolCandidate({
+        actorId: actor.id,
+        name: `撤权企业-${randomUUID()}`,
+        phone: mobile("5"),
+      });
+      const next = await getNextDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        maxWaitMs: 0,
+        now: () => NOW,
+      });
+      const commandId = next!.command.id;
+
+      await prisma.rolePermission.delete({
+        where: {
+          roleId_permissionKey: {
+            roleId: role.id,
+            permissionKey: "crm.write",
+          },
+        },
+      });
+
+      await expect(
+        recordDialDeviceHeartbeat(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          now: NOW,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_DEVICE" });
+      await expect(
+        getNextDialCommand(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          maxWaitMs: 0,
+          now: () => NOW,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_DEVICE" });
+      await expect(
+        ackDialCommand(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          commandId,
+          now: NOW,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_DEVICE" });
+      await expect(
+        progressDialCommand(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          commandId,
+          event: "DIALING",
+          now: NOW,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_DEVICE" });
+      await expect(
+        completeDialCommand(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          commandId,
+          technicalResult: "CONNECTED",
+          durationSeconds: 10,
+          now: NOW,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_DEVICE" });
+    }, 30_000);
+
+    it("next 只允许 ACTIVE 会话，结束会话拒绝所有指令转换", async () => {
+      const actor = await createActor();
+      const device = await createDevice({
+        userId: actor.id,
+        name: "会话状态设备",
+      });
+      const session = await createSession({
+        userId: actor.id,
+        deviceId: device.id,
+      });
+      await createPoolCandidate({
+        actorId: actor.id,
+        name: `会话状态企业-${randomUUID()}`,
+        phone: mobile("6"),
+      });
+      const next = await getNextDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        maxWaitMs: 0,
+        now: () => NOW,
+      });
+      const commandId = next!.command.id;
+
+      await prisma.crmDialSession.update({
+        where: { id: session.id },
+        data: { status: "PAUSED" },
+      });
+      await expect(
+        getNextDialCommand(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          maxWaitMs: 0,
+          now: () => NOW,
+        }),
+      ).resolves.toBeNull();
+      await expect(
+        ackDialCommand(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          commandId,
+          now: NOW,
+        }),
+      ).rejects.toMatchObject({
+        code: "ILLEGAL_COMMAND_TRANSITION",
+      });
+
+      await prisma.crmDialSession.update({
+        where: { id: session.id },
+        data: { status: "ACTIVE" },
+      });
+      await ackDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId,
+        now: NOW,
+      });
+      await prisma.crmDialSession.update({
+        where: { id: session.id },
+        data: { status: "ENDED", endedAt: NOW },
+      });
+
+      for (const transition of [
+        () =>
+          ackDialCommand(prisma, {
+            deviceId: device.id,
+            token: device.token,
+            commandId,
+            now: NOW,
+          }),
+        () =>
+          progressDialCommand(prisma, {
+            deviceId: device.id,
+            token: device.token,
+            commandId,
+            event: "DIALING",
+            now: NOW,
+          }),
+        () =>
+          completeDialCommand(prisma, {
+            deviceId: device.id,
+            token: device.token,
+            commandId,
+            technicalResult: "CONNECTED",
+            durationSeconds: 10,
+            now: NOW,
+          }),
+      ]) {
+        await expect(transition()).rejects.toMatchObject({
+          code: "ILLEGAL_COMMAND_TRANSITION",
+        });
+      }
+    }, 30_000);
+
+    it("非终态指令的 lease 到期后不得被清理释放", async () => {
+      const actor = await createActor();
+      const device = await createDevice({
+        userId: actor.id,
+        name: "活动 lease 设备",
+      });
+      await createSession({
+        userId: actor.id,
+        deviceId: device.id,
+      });
+      await createPoolCandidate({
+        actorId: actor.id,
+        name: `活动 lease 企业-${randomUUID()}`,
+        phone: mobile("7"),
+      });
+      const next = await getNextDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        maxWaitMs: 0,
+        now: () => NOW,
+      });
+      const commandId = next!.command.id;
+      await ackDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId,
+        now: NOW,
+      });
+      const command = await prisma.crmDialCommand.findUniqueOrThrow({
+        where: { id: commandId },
+        select: { expiresAt: true },
+      });
+      await prisma.crmCompanyLease.update({
+        where: { commandId },
+        data: { expiresAt: command.expiresAt },
+      });
+
+      const duplicate = await getNextDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        maxWaitMs: 0,
+        now: () => new Date(command.expiresAt.getTime() + 1),
+      });
+
+      expect(duplicate?.command.id).toBe(commandId);
+      expect(
+        await prisma.crmCompanyLease.findUnique({
+          where: { commandId },
+        }),
+      ).not.toBeNull();
     }, 30_000);
   },
   40_000,

@@ -9,6 +9,11 @@ import {
   DialerApiError,
   invalidDeviceError,
 } from "./errors";
+import {
+  crmScopeFor,
+  validGrants,
+  type RoleUser,
+} from "@/lib/roles/catalog";
 
 export const PAIRING_CODE_TTL_MS = 5 * 60_000;
 export const DIAL_DEVICE_PAIR_ACTION = "CRM_DIAL_DEVICE_PAIR";
@@ -56,6 +61,33 @@ function safeTokenHashMatch(token: string, storedHash: string) {
     actual.length > 0 &&
     timingSafeEqual(actual, expected)
   );
+}
+
+function hasCurrentCrmWrite(user: {
+  active: boolean;
+  role: string;
+  managerAuthorized: boolean;
+  roleDefinition: {
+    active: boolean;
+    permissions: Array<{
+      permissionKey: string;
+      scope: string;
+    }>;
+  } | null;
+}) {
+  if (!user.active) return false;
+  if (user.role === "CUSTOM" && !user.roleDefinition?.active) {
+    return false;
+  }
+  const roleUser: RoleUser = {
+    role: user.role,
+    managerAuthorized: user.managerAuthorized,
+    rolePermissions:
+      user.role === "CUSTOM"
+        ? validGrants(user.roleDefinition?.permissions ?? [])
+        : undefined,
+  };
+  return Boolean(crmScopeFor(roleUser, "crm.write"));
 }
 
 export async function createDialDevicePairingCode(
@@ -165,9 +197,17 @@ export async function exchangeDialDevicePairingCode(
         actor: {
           select: {
             active: true,
+            role: true,
+            managerAuthorized: true,
             roleDefinition: {
               select: {
                 active: true,
+                permissions: {
+                  select: {
+                    permissionKey: true,
+                    scope: true,
+                  },
+                },
               },
             },
           },
@@ -176,8 +216,7 @@ export async function exchangeDialDevicePairingCode(
     });
     if (
       !pairing ||
-      !pairing.actor.active ||
-      pairing.actor.roleDefinition?.active === false
+      !hasCurrentCrmWrite(pairing.actor)
     ) {
       throw new DialerApiError(
         "INVALID_PAIRING_CODE",
@@ -246,9 +285,17 @@ const authDeviceSelect = {
   user: {
     select: {
       active: true,
+      role: true,
+      managerAuthorized: true,
       roleDefinition: {
         select: {
           active: true,
+          permissions: {
+            select: {
+              permissionKey: true,
+              scope: true,
+            },
+          },
         },
       },
     },
@@ -289,8 +336,7 @@ export async function authenticateDialDevice(
   });
   if (
     !device ||
-    !device.user.active ||
-    device.user.roleDefinition?.active === false ||
+    !hasCurrentCrmWrite(device.user) ||
     device.revokedAt !== null ||
     !safeTokenHashMatch(token, device.tokenHash)
   ) {
@@ -384,9 +430,6 @@ export async function revokeDialDevice(
     });
     const commandIds = activeCommands.map((command) => command.id);
     if (commandIds.length > 0) {
-      await tx.crmCompanyLease.deleteMany({
-        where: { commandId: { in: commandIds } },
-      });
       await tx.crmDialCommand.updateMany({
         where: {
           id: { in: commandIds },
@@ -403,6 +446,9 @@ export async function revokeDialDevice(
           status: "CANCELED",
           failureCode: "DEVICE_REVOKED",
         },
+      });
+      await tx.crmCompanyLease.deleteMany({
+        where: { commandId: { in: commandIds } },
       });
     }
 

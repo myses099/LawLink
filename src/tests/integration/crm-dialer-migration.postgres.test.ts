@@ -138,6 +138,7 @@ async function expectDatabaseRejection(
 function assertDatabaseConstraintRejection(
   rejection: unknown,
   label: string,
+  expectedSqlState = "23503",
 ) {
   if (
     typeof rejection !== "object" ||
@@ -146,7 +147,9 @@ function assertDatabaseConstraintRejection(
     rejection.code !== "P2010" ||
     !("message" in rejection) ||
     typeof rejection.message !== "string" ||
-    !rejection.message.includes("Code: `23503`")
+    !rejection.message.includes(
+      `Code: \`${expectedSqlState}\``,
+    )
   ) {
     const detail =
       typeof rejection === "object" &&
@@ -154,7 +157,9 @@ function assertDatabaseConstraintRejection(
       "message" in rejection
         ? String(rejection.message)
         : String(rejection);
-    throw new Error(`${label} 未以 SQLSTATE 23503 拒绝：${detail}`);
+    throw new Error(
+      `${label} 未以 SQLSTATE ${expectedSqlState} 拒绝：${detail}`,
+    );
   }
 }
 
@@ -162,6 +167,7 @@ async function expectDatabaseUpdateRejection(
   label: string,
   sql: string,
   values: unknown[],
+  expectedSqlState = "23503",
 ) {
   let rejection: unknown;
   try {
@@ -180,7 +186,11 @@ async function expectDatabaseUpdateRejection(
   if (!rejection) {
     throw new Error(`${label} 接受了跨主体更新`);
   }
-  assertDatabaseConstraintRejection(rejection, label);
+  assertDatabaseConstraintRejection(
+    rejection,
+    label,
+    expectedSqlState,
+  );
 }
 
 describe.skipIf(!configuredUrl)(
@@ -550,6 +560,78 @@ describe.skipIf(!configuredUrl)(
         companyKey: fixtures.companyKeys.third,
         commandId: fixtures.commands.fourth,
       });
+    });
+
+    it("拒绝把指令超时改成非 30 秒", async () => {
+      await expectDatabaseUpdateRejection(
+        "CrmDialSettings.commandTimeoutSeconds",
+        'UPDATE "CrmDialSettings" SET "commandTimeoutSeconds" = $1 WHERE "id" = $2',
+        [31, "default"],
+        "23514",
+      );
+    });
+
+    it("拒绝企业租约短于指令超时加安全余量", async () => {
+      await expectDatabaseUpdateRejection(
+        "CrmDialSettings.companyLeaseSeconds",
+        'UPDATE "CrmDialSettings" SET "companyLeaseSeconds" = $1 WHERE "id" = $2',
+        [59, "default"],
+        "23514",
+      );
+    });
+
+    it("拒绝 lease 截止时间早于关联 command", async () => {
+      const command = await prisma.crmDialCommand.findUniqueOrThrow({
+        where: { id: fixtures.commands.second },
+        select: { expiresAt: true },
+      });
+      await expectDatabaseUpdateRejection(
+        "CrmCompanyLease.expiresAt",
+        'UPDATE "CrmCompanyLease" SET "expiresAt" = $2 WHERE "id" = $1',
+        [
+          fixtures.leases.second,
+          new Date(command.expiresAt.getTime() - 1_000),
+        ],
+        "23514",
+      );
+    });
+
+    it("拒绝插入截止时间早于关联 command 的新 lease", async () => {
+      const command = await prisma.crmDialCommand.findUniqueOrThrow({
+        where: { id: fixtures.commands.third },
+        select: { expiresAt: true, sessionId: true, companyKey: true },
+      });
+      await expectDatabaseUpdateRejection(
+        "CrmCompanyLease.insert expiresAt",
+        `INSERT INTO "CrmCompanyLease" (
+          "id", "companyKey", "sessionId", "commandId",
+          "expiresAt", "createdAt", "updatedAt"
+        ) VALUES ($1, $2, $3, $4, $5, NOW(), NOW())`,
+        [
+          randomUUID(),
+          command.companyKey,
+          command.sessionId,
+          fixtures.commands.third,
+          new Date(command.expiresAt.getTime() - 1_000),
+        ],
+        "23514",
+      );
+    });
+
+    it("拒绝把 command 截止时间延长到 lease 之后", async () => {
+      const lease = await prisma.crmCompanyLease.findUniqueOrThrow({
+        where: { id: fixtures.leases.second },
+        select: { expiresAt: true },
+      });
+      await expectDatabaseUpdateRejection(
+        "CrmDialCommand.expiresAt",
+        'UPDATE "CrmDialCommand" SET "expiresAt" = $2 WHERE "id" = $1',
+        [
+          fixtures.commands.second,
+          new Date(lease.expiresAt.getTime() + 1_000),
+        ],
+        "23514",
+      );
     });
 
     it("拒绝新 command 的 companyKey 与 phone 不一致", async () => {

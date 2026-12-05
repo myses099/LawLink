@@ -13,6 +13,10 @@ const qualityMigrationPath = path.join(
   process.cwd(),
   "prisma/migrations/20261205203000_crm_dialer_quality/migration.sql",
 );
+const commandInvariantMigrationPath = path.join(
+  process.cwd(),
+  "prisma/migrations/20261206010000_crm_dialer_command_invariants/migration.sql",
+);
 
 const readOptional = async (filePath: string) => {
   try {
@@ -539,6 +543,27 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
     expect(migration.replace(/\s+/g, " ")).toContain(
       `CREATE INDEX "Client_idNumberBlind_type_idx" ON "Client"("idNumberBlind", "type");`,
     );
+  });
+
+  it("指令超时固定 30 秒且 lease 必须覆盖 command", async () => {
+    const migration = (
+      await readOptional(commandInvariantMigrationPath)
+    ).replace(/\s+/g, " ");
+
+    for (const fragment of [
+      `CONSTRAINT "CrmDialSettings_command_timeout_fixed" CHECK ("commandTimeoutSeconds" = 30)`,
+      `CONSTRAINT "CrmDialSettings_company_lease_covers_command" CHECK ( "companyLeaseSeconds" >= "commandTimeoutSeconds" + 30 )`,
+      `UPDATE "CrmDialSettings" SET "commandTimeoutSeconds" = 30, "companyLeaseSeconds" = GREATEST("companyLeaseSeconds", 60)`,
+      `UPDATE "CrmCompanyLease" AS lease SET "expiresAt" = command."expiresAt"`,
+      `CREATE OR REPLACE FUNCTION lawlink_validate_crm_company_lease_expiry()`,
+      `CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_command_lease_coverage()`,
+      `CREATE TRIGGER "CrmCompanyLease_expiry_consistency" BEFORE INSERT OR UPDATE OF "commandId", "expiresAt" ON "CrmCompanyLease"`,
+      `CREATE TRIGGER "CrmDialCommand_lease_coverage" BEFORE UPDATE OF "expiresAt" ON "CrmDialCommand"`,
+      `NEW."expiresAt" < command."expiresAt"`,
+      `NEW."expiresAt" > command."expiresAt"`,
+    ]) {
+      expect(migration).toContain(fragment);
+    }
   });
 
   it("SQL 契约跳过注释后再断言", () => {

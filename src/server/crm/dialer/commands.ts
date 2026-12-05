@@ -17,7 +17,32 @@ import {
 } from "./errors";
 
 export const DIALER_COMMAND_TTL_MS = 30_000;
+export const DIALER_COMMAND_LEASE_SAFETY_MS = 30_000;
 export const DIALER_LONG_POLL_MAX_MS = 25_000;
+
+export function resolveDialCommandTiming(input: {
+  commandTimeoutSeconds: number;
+  companyLeaseSeconds: number;
+}) {
+  if (input.commandTimeoutSeconds !== 30) {
+    throw new Error("外呼指令超时必须固定为 30 秒");
+  }
+  const leaseTtlMs = input.companyLeaseSeconds * 1_000;
+  if (
+    !Number.isFinite(leaseTtlMs) ||
+    leaseTtlMs <
+      DIALER_COMMAND_TTL_MS + DIALER_COMMAND_LEASE_SAFETY_MS
+  ) {
+    throw new Error(
+      "外呼企业租约必须覆盖指令超时及安全余量",
+    );
+  }
+  return {
+    commandTtlMs: DIALER_COMMAND_TTL_MS,
+    leaseTtlMs,
+    safetyMarginMs: DIALER_COMMAND_LEASE_SAFETY_MS,
+  };
+}
 
 export type DialerCommandEvent =
   | "ACK"
@@ -107,6 +132,7 @@ const commandSelect = {
     select: {
       startedById: true,
       deviceId: true,
+      status: true,
     },
   },
 } satisfies Prisma.CrmDialCommandSelect;
@@ -188,7 +214,14 @@ async function cleanupExpiredPendingCommandsTx(
     WHERE "commandId" IN (SELECT "id" FROM expired)
   `);
   await tx.crmCompanyLease.deleteMany({
-    where: { expiresAt: { lte: now } },
+    where: {
+      expiresAt: { lte: now },
+      command: {
+        status: {
+          in: ["EXPIRED", "CANCELED", "COMPLETED"],
+        },
+      },
+    },
   });
 }
 
@@ -224,6 +257,9 @@ function assertCommandOwnedByDevice(
       "无权操作其他设备或账号的外呼指令",
     );
   }
+  if (command.session.status === "ENDED") {
+    throw illegalCommandTransitionError();
+  }
 }
 
 async function markExpiredPendingCommandTx(
@@ -234,12 +270,12 @@ async function markExpiredPendingCommandTx(
   if (command.status !== "PENDING") return false;
   if (command.expiresAt.getTime() > now.getTime()) return false;
 
-  await tx.crmCompanyLease.deleteMany({
-    where: { commandId: command.id },
-  });
   await tx.crmDialCommand.update({
     where: { id: command.id },
     data: { status: "EXPIRED" },
+  });
+  await tx.crmCompanyLease.deleteMany({
+    where: { commandId: command.id },
   });
   return true;
 }
@@ -256,6 +292,7 @@ async function loadActiveCommandTx(
       session: {
         deviceId: device.id,
         startedById: device.userId,
+        status: "ACTIVE",
       },
     },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -365,6 +402,7 @@ export async function getNextDialCommand(
               "外呼规则尚未初始化，自动外呼已停止",
             );
           }
+          const timing = resolveDialCommandTiming(settings);
 
           const snapshot = await queryDialCandidates(tx, {
             now: attemptNow,
@@ -373,12 +411,10 @@ export async function getNextDialCommand(
           if (!candidate) return null;
 
           const expiresAt = new Date(
-            attemptNow.getTime() +
-              settings.commandTimeoutSeconds * 1_000,
+            attemptNow.getTime() + timing.commandTtlMs,
           );
           const leaseExpiresAt = new Date(
-            attemptNow.getTime() +
-              settings.companyLeaseSeconds * 1_000,
+            attemptNow.getTime() + timing.leaseTtlMs,
           );
           const created = await tx.crmDialCommand.create({
             data: {
@@ -512,6 +548,12 @@ export async function ackDialCommand(
     prisma,
     input,
     async ({ tx, command, now }) => {
+      if (
+        command.status === "PENDING" &&
+        command.session.status !== "ACTIVE"
+      ) {
+        throw illegalCommandTransitionError();
+      }
       const status = advanceDialCommandStatus(
         command.status,
         "ACK",
@@ -679,9 +721,6 @@ export async function completeDialCommand(
         (input.technicalResult === "FAILED"
           ? "DIAL_FAILED"
           : null);
-      await tx.crmCompanyLease.deleteMany({
-        where: { commandId: command.id },
-      });
       const updated = await tx.crmDialCommand.update({
         where: { id: command.id },
         data: {
@@ -690,6 +729,9 @@ export async function completeDialCommand(
           failureCode,
         },
         select: commandSelect,
+      });
+      await tx.crmCompanyLease.deleteMany({
+        where: { commandId: command.id },
       });
       const dto = commandDto(updated, {
         includeFullPhone: false,
