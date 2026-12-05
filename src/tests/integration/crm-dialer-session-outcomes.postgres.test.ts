@@ -749,7 +749,7 @@ describe.skipIf(!configuredUrl)(
       ).rejects.toThrow("外呼会话已结束");
     }, 30_000);
 
-    it("60 秒暂停幂等，已加微信企业停呼 14 天", async () => {
+    it("60 秒仅提示人工确认，明确标记后才暂停并停呼 14 天", async () => {
       const actor = await createActor();
       const device = await createDevice(actor.id, "微信暂停手机");
       const candidate = await createCandidate({
@@ -789,6 +789,25 @@ describe.skipIf(!configuredUrl)(
           where: { id: command.sessionId },
           select: { status: true, wechatCount: true },
         }),
+      ).toEqual({ status: "ACTIVE", wechatCount: 0 });
+      expect(
+        await prisma.crmDialAttempt.findUnique({
+          where: { commandId: command.id },
+        }),
+      ).toBeNull();
+
+      const early = await recordDialBusinessResult(prisma, {
+        actorId: actor.id,
+        commandId: command.id,
+        result: "WECHAT_ADDED",
+        now: new Date(NOW.getTime() + 60_500),
+      });
+      expect(early.changed).toBe(true);
+      expect(
+        await prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: command.sessionId },
+          select: { status: true, wechatCount: true },
+        }),
       ).toEqual({ status: "PAUSED_WECHAT", wechatCount: 1 });
       expect(
         await prisma.crmDialAttempt.findUnique({
@@ -799,16 +818,9 @@ describe.skipIf(!configuredUrl)(
           },
         }),
       ).toEqual({
-        technicalResult: "CONNECTED",
+        technicalResult: null,
         endedAt: null,
       });
-      const early = await recordDialBusinessResult(prisma, {
-        actorId: actor.id,
-        commandId: command.id,
-        result: "WECHAT_ADDED",
-        now: new Date(NOW.getTime() + 60_500),
-      });
-      expect(early.changed).toBe(true);
       await expect(
         resumeDialSession(prisma, {
           actorId: actor.id,

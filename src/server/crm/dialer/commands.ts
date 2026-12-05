@@ -804,14 +804,6 @@ export async function ackDialCommand(
 }
 
 export type DialerCommandHooks = {
-  onProgress?: (input: {
-    tx: Prisma.TransactionClient;
-    command: DialerCommandDto;
-    event: "DIALING" | "CALL_ENDED" | "PROGRESS";
-    reportedSeconds: number;
-    thresholdSeconds: number;
-    now: Date;
-  }) => Promise<void>;
   onCompleted?: (input: {
     tx: Prisma.TransactionClient;
     command: DialerCommandDto;
@@ -876,33 +868,11 @@ export async function progressDialCommand(
               select: commandSelect,
             })
           : command;
-      const dto = commandDto(updated, {
-        includeFullPhone: false,
-      });
-      const reportedSeconds = Math.max(
-        0,
-        input.progressSeconds ?? 0,
-        input.durationSeconds ?? 0,
-      );
-      if (input.hooks?.onProgress && reportedSeconds > 0) {
-        const settings = await tx.crmDialSettings.findUnique({
-          where: { id: "default" },
-          select: { wechatPauseSeconds: true },
-        });
-        const thresholdSeconds =
-          settings?.wechatPauseSeconds ?? 60;
-        if (reportedSeconds >= thresholdSeconds) {
-          await input.hooks.onProgress({
-            tx,
-            command: dto,
-            event: input.event,
-            reportedSeconds,
-            thresholdSeconds,
-            now,
-          });
-        }
-      }
-      return { command: dto };
+      return {
+        command: commandDto(updated, {
+          includeFullPhone: false,
+        }),
+      };
     },
   );
 }

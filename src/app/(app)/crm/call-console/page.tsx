@@ -60,7 +60,7 @@ export default async function CrmCallConsolePage() {
   const recentDecisionWindow = new Date(
     now.getTime() - 10 * 60_000,
   );
-  const [deviceRows, dialSession] = await Promise.all([
+  const [deviceRows, dialSession, dialSettings] = await Promise.all([
     prisma.crmDialDevice.findMany({
       where: {
         userId: login.user.id,
@@ -95,7 +95,13 @@ export default async function CrmCallConsolePage() {
         wechatCount: true,
       },
     }),
+    prisma.crmDialSettings.findUnique({
+      where: { id: "default" },
+      select: { wechatPauseSeconds: true },
+    }),
   ]);
+  const wechatPauseSeconds =
+    dialSettings?.wechatPauseSeconds ?? 60;
 
   // Commands are scoped to the same displayed session so controls can never
   // pause or end a different phone session owned by the same salesperson.
@@ -219,14 +225,6 @@ export default async function CrmCallConsolePage() {
       command.attempt?.technicalResult === "CONNECTED";
     const sessionNotEnded =
       command.session.status !== "ENDED";
-    const outcomeAvailable =
-      connected &&
-      command.attempt?.businessResult === null &&
-      sessionNotEnded &&
-      (command.status === "COMPLETED" ||
-        (command.session.status === "PAUSED_WECHAT" &&
-          (command.status === "DIALING" ||
-            command.status === "CALL_ENDED")));
     const liveDurationEndMillis =
       command.status === "CALL_ENDED"
         ? (command.callEndedAt?.getTime() ?? null)
@@ -245,6 +243,23 @@ export default async function CrmCallConsolePage() {
             ),
           )
         : 0;
+    const verifiedOutcomeAvailable =
+      connected &&
+      command.attempt?.businessResult === null &&
+      sessionNotEnded &&
+      (command.status === "COMPLETED" ||
+        (command.session.status === "PAUSED_WECHAT" &&
+          (command.status === "DIALING" ||
+            command.status === "CALL_ENDED")));
+    const manualWechatOutcomeAvailable =
+      !command.attempt &&
+      sessionNotEnded &&
+      (command.status === "DIALING" ||
+        command.status === "CALL_ENDED") &&
+      liveDurationSeconds >= wechatPauseSeconds;
+    const outcomeAvailable =
+      verifiedOutcomeAvailable ||
+      manualWechatOutcomeAvailable;
     return {
       commandId: command.id,
       clientName: command.clientNameSnapshot,
@@ -334,7 +349,7 @@ export default async function CrmCallConsolePage() {
         <p className="text-sm leading-6 text-[var(--t-muted)]">
           系统只在工作日 09:00–12:00、14:00–18:00
           自动拨打有效手机号。同一企业任意两个号码至少间隔 60
-          分钟；通话达到 60 秒会暂停外呼，请先加微信或完成快捷标记。
+          分钟；通话达到 60 秒会提示确认，确认结果后再暂停外呼。
         </p>
       </Panel>
     </div>

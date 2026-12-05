@@ -5,17 +5,6 @@ object CallMonitorPolicy {
         return observedActive
     }
 
-    fun shouldReportProgress(
-        callLogGranted: Boolean,
-        alreadyReported: Boolean,
-        elapsedSeconds: Long,
-        thresholdSeconds: Long,
-    ): Boolean {
-        return callLogGranted &&
-            !alreadyReported &&
-            elapsedSeconds >= thresholdSeconds
-    }
-
     fun isIdempotentProgressConflict(
         event: String,
         error: DialerApiException,

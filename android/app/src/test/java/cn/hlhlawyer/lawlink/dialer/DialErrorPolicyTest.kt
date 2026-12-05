@@ -24,7 +24,10 @@ class DialErrorPolicyTest {
     fun `网络错误与服务器繁忙允许重试`() {
         assertTrue(
             DialErrorPolicy.isRetryable(
-                DialerApiException(message = "网络中断"),
+                DialerApiException(
+                    message = "网络中断",
+                    retryable = true,
+                ),
             ),
         )
         assertTrue(
@@ -33,6 +36,17 @@ class DialErrorPolicyTest {
                     message = "服务繁忙",
                     statusCode = 503,
                     retryable = true,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `协议错误没有网络状态时失败关闭`() {
+        assertFalse(
+            DialErrorPolicy.isRetryable(
+                DialerApiException(
+                    message = "拨号指令格式无效",
                 ),
             ),
         )

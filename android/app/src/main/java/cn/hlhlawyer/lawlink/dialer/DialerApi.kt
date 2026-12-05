@@ -249,6 +249,7 @@ class DialerApi(serverUrl: String) {
         } catch (error: Exception) {
             throw DialerApiException(
                 message = "无法连接外呼服务",
+                retryable = true,
             )
         } finally {
             connection.disconnect()

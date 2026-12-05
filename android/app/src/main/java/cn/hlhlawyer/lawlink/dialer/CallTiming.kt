@@ -8,15 +8,4 @@ object CallTiming {
     fun elapsedSeconds(startedAtMillis: Long, endedAtMillis: Long): Long {
         return elapsedMillis(startedAtMillis, endedAtMillis) / 1_000L
     }
-
-    fun restoredElapsedBaseline(
-        nowElapsedMillis: Long,
-        nowWallMillis: Long,
-        dialingAtMillis: Long,
-    ): Long {
-        return nowElapsedMillis - elapsedMillis(
-            dialingAtMillis,
-            nowWallMillis,
-        )
-    }
 }

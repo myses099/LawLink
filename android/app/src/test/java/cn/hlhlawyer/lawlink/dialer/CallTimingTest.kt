@@ -13,22 +13,6 @@ class CallTimingTest {
     }
 
     @Test
-    fun `重启恢复保留服务端 dialingAt 以前的时长`() {
-        val processNowElapsed = 50_000L
-        val wallNow = 1_800_000_120_000L
-        val dialingAt = 1_800_000_100_000L
-
-        assertEquals(
-            30_000L,
-            CallTiming.restoredElapsedBaseline(
-                nowElapsedMillis = processNowElapsed,
-                nowWallMillis = wallNow,
-                dialingAtMillis = dialingAt,
-            ),
-        )
-    }
-
-    @Test
     fun `设备时钟回拨不会产生负数时长`() {
         assertEquals(
             0L,

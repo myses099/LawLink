@@ -16,7 +16,6 @@ import {
 import {
   dialBusinessResultEffect,
   markDialAttemptDecisionMaker,
-  markDialSessionWechatPausedTx,
   recordDialBusinessResult,
 } from "@/server/crm/dialer/outcomes";
 
@@ -58,93 +57,6 @@ describe("外呼结果映射", () => {
   it("只有接通结果触发客户领取，未接和短通话保持公海", () => {
     expect(isConnectedDialResult("CONNECTED")).toBe(true);
     expect(isConnectedDialResult("SHORT_CALL")).toBe(false);
-  });
-
-  it("60 秒暂停立即建立临时接通记录，供通话中快速标记", async () => {
-    const now = new Date("2026-12-07T03:01:00.000Z");
-    const attemptCreate = vi.fn().mockResolvedValue({
-      id: "attempt-a",
-    });
-    const tx = {
-      $executeRaw: vi.fn().mockResolvedValue(1),
-      crmDialCommand: {
-        findUnique: vi.fn().mockResolvedValue({
-          id: "command-a",
-          sessionId: "session-a",
-          requestedById: "actor-a",
-          phoneNumberId: "phone-a",
-          clientId: "client-a",
-          companyKey: "company-a",
-          phoneKey: "phone-key-a",
-          operationId: "operation-a",
-          dialingAt: new Date(now.getTime() - 60_000),
-          session: { status: "ACTIVE" },
-        }),
-      },
-      crmDialAttempt: {
-        findUnique: vi.fn().mockResolvedValue(null),
-        create: attemptCreate,
-      },
-      crmDialSession: { update: vi.fn() },
-      auditLog: { create: vi.fn() },
-    };
-
-    await markDialSessionWechatPausedTx(tx as never, {
-      commandId: "command-a",
-      now,
-    });
-
-    expect(attemptCreate).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        commandId: "command-a",
-        technicalResult: "CONNECTED",
-        endedAt: null,
-        durationSeconds: 60,
-        resultRecordedAt: null,
-      }),
-      select: { id: true },
-    });
-  });
-
-  it("迟到 60 秒事件不会覆盖已处理或已结束会话", async () => {
-    for (const sessionStatus of ["PAUSED", "PAUSED_WECHAT", "ENDED"]) {
-      const sessionUpdate = vi.fn();
-      const tx = {
-        $executeRaw: vi.fn().mockResolvedValue(1),
-        crmDialCommand: {
-          findUnique: vi.fn().mockResolvedValue({
-            id: "command-a",
-            sessionId: "session-a",
-            requestedById: "actor-a",
-            phoneNumberId: "phone-a",
-            clientId: "client-a",
-            companyKey: "company-a",
-            phoneKey: "phone-key-a",
-            operationId: "operation-a",
-            dialingAt: new Date(
-              "2026-12-07T03:00:00.000Z",
-            ),
-            session: { status: sessionStatus },
-          }),
-        },
-        crmDialAttempt: {
-          findUnique: vi.fn(),
-          create: vi.fn(),
-          update: vi.fn(),
-        },
-        crmDialSession: { update: sessionUpdate },
-        auditLog: { create: vi.fn() },
-      };
-
-      await expect(
-        markDialSessionWechatPausedTx(tx as never, {
-          commandId: "command-a",
-          now: new Date("2026-12-07T03:01:00.000Z"),
-        }),
-      ).resolves.toMatchObject({ changed: false });
-      expect(sessionUpdate).not.toHaveBeenCalled();
-      expect(tx.crmDialAttempt.create).not.toHaveBeenCalled();
-    }
   });
 
   it("通话完成后保留 60 秒内已标记的业务结果并补齐最终时长", async () => {

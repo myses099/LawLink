@@ -137,6 +137,31 @@ class CallLogMatcherTest {
     }
 
     @Test
+    fun sqlNullAndInvalidSubscriptionBecomeUnknownInsteadOfZero() {
+        assertEquals(
+            null,
+            CallLogMatcher.normalizeSubscriptionId(
+                isNull = true,
+                value = 0,
+            ),
+        )
+        assertEquals(
+            null,
+            CallLogMatcher.normalizeSubscriptionId(
+                isNull = false,
+                value = -1,
+            ),
+        )
+        assertEquals(
+            2,
+            CallLogMatcher.normalizeSubscriptionId(
+                isNull = false,
+                value = 2,
+            ),
+        )
+    }
+
+    @Test
     fun classifiesZeroAndShortCallsWithoutCallingThemConnected() {
         val noAnswer = CallLogMatcher.match(
             expectedNumber = "13800000001",

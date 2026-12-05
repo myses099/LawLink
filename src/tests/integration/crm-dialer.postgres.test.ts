@@ -369,6 +369,158 @@ describe.skipIf(!configuredUrl)(
       expect(ended.status).toBe("ENDED");
     }, 30_000);
 
+    it("无通话记录权限的长通话保持 UNKNOWN 且不自动暂停", async () => {
+      const actor = await createActor("基础模式销售");
+      const device = await createDevice(actor.id, "基础模式手机");
+      const candidate = await createCandidate({
+        actorId: actor.id,
+        name: "基础模式企业",
+        phone: "13900002003",
+      });
+      await isolatePoolLead(actor.id, candidate.lead.id);
+      await beginSession(actor.id, device);
+      const command = await nextCommand(device);
+      if (!command) throw new Error("未取得基础模式外呼指令");
+
+      await ackDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        now: NOW,
+      });
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        event: "DIALING",
+        now: NOW,
+        hooks: createDialerCommandHooks(),
+      });
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        event: "CALL_ENDED",
+        durationSeconds: 75,
+        endedAt: new Date(NOW.getTime() + 75_000),
+        now: new Date(NOW.getTime() + 75_000),
+        hooks: createDialerCommandHooks(),
+      });
+      expect(
+        await prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: command.sessionId },
+          select: { status: true, wechatCount: true },
+        }),
+      ).toEqual({ status: "ACTIVE", wechatCount: 0 });
+      expect(
+        await prisma.crmDialAttempt.findUnique({
+          where: { commandId: command.id },
+        }),
+      ).toBeNull();
+
+      await completeDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        technicalResult: "UNKNOWN",
+        startedAt: NOW,
+        endedAt: new Date(NOW.getTime() + 75_000),
+        durationSeconds: 75,
+        now: new Date(NOW.getTime() + 75_000),
+        hooks: createDialerCommandHooks(),
+      });
+      expect(
+        await prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: command.sessionId },
+          select: { status: true, wechatCount: true },
+        }),
+      ).toEqual({ status: "ACTIVE", wechatCount: 0 });
+      expect(
+        await prisma.crmDialAttempt.findUniqueOrThrow({
+          where: { commandId: command.id },
+          select: {
+            technicalResult: true,
+            durationSeconds: true,
+          },
+        }),
+      ).toEqual({
+        technicalResult: "UNKNOWN",
+        durationSeconds: 75,
+      });
+    }, 30_000);
+
+    it("断网补传使用客户端真实时长，不因服务端接收延迟误暂停", async () => {
+      const actor = await createActor("补传计时销售");
+      const device = await createDevice(actor.id, "补传计时手机");
+      const candidate = await createCandidate({
+        actorId: actor.id,
+        name: "补传计时企业",
+        phone: "13900002004",
+      });
+      await isolatePoolLead(actor.id, candidate.lead.id);
+      await beginSession(actor.id, device);
+      const command = await nextCommand(device);
+      if (!command) throw new Error("未取得补传计时外呼指令");
+      await ackDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        now: NOW,
+      });
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        event: "DIALING",
+        now: NOW,
+        hooks: createDialerCommandHooks(),
+      });
+      const realEndedAt = new Date(
+        NOW.getTime() + 20_000,
+      );
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        event: "CALL_ENDED",
+        endedAt: realEndedAt,
+        now: realEndedAt,
+        hooks: createDialerCommandHooks(),
+      });
+      await completeDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        technicalResult: "CONNECTED",
+        startedAt: NOW,
+        endedAt: realEndedAt,
+        durationSeconds: 20,
+        now: new Date(NOW.getTime() + 80_000),
+        hooks: createDialerCommandHooks(),
+      });
+
+      expect(
+        await prisma.crmDialAttempt.findUniqueOrThrow({
+          where: { commandId: command.id },
+          select: {
+            technicalResult: true,
+            endedAt: true,
+            durationSeconds: true,
+          },
+        }),
+      ).toEqual({
+        technicalResult: "CONNECTED",
+        endedAt: realEndedAt,
+        durationSeconds: 20,
+      });
+      expect(
+        await prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: command.sessionId },
+          select: { status: true },
+        }),
+      ).toEqual({ status: "ACTIVE" });
+    }, 30_000);
+
     it("固话不会进入自动外呼候选", async () => {
       const actor = await createActor("固话测试销售");
       const device = await createDevice(actor.id, "固话测试手机");

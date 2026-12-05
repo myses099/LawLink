@@ -149,10 +149,10 @@ class OutboundDialService : Service() {
                     Thread.currentThread().interrupt()
                     break
                 } catch (_: Exception) {
-                    updateNotification("外呼服务异常，稍后自动重试")
-                    sleepInterruptibly(backoffMillis)
-                    backoffMillis =
-                        (backoffMillis * 2).coerceAtMost(60_000L)
+                    updateNotification(
+                        "外呼服务内部错误，已停止",
+                    )
+                    break
                 }
             }
         } finally {
@@ -214,6 +214,7 @@ class OutboundDialService : Service() {
         command: DialCommand,
     ) {
         val normalizedPhone = CallLogMatcher.normalizeNumber(command.phone)
+        api.acknowledge(credentials, command.id)
         if (!CHINA_MOBILE_PATTERN.matches(normalizedPhone)) {
             completeWithRetry(
                 api = api,
@@ -228,15 +229,13 @@ class OutboundDialService : Service() {
             return
         }
 
-        api.acknowledge(credentials, command.id)
-        val startedAtMillis = System.currentTimeMillis()
         reportProgressWithRetry(
             api = api,
             credentials = credentials,
             commandId = command.id,
             event = "DIALING",
-            startedAt = iso(startedAtMillis),
         )
+        val startedAtMillis = System.currentTimeMillis()
         val callIntent = Intent(
             Intent.ACTION_CALL,
             Uri.fromParts("tel", normalizedPhone, null),
@@ -287,12 +286,6 @@ class OutboundDialService : Service() {
         command: DialCommand,
         startedAtMillis: Long,
     ) {
-        val offhookElapsedMillis =
-            CallTiming.restoredElapsedBaseline(
-                nowElapsedMillis = SystemClock.elapsedRealtime(),
-                nowWallMillis = System.currentTimeMillis(),
-                dialingAtMillis = startedAtMillis,
-            )
         var observedActive = false
         val waitDeadline =
             SystemClock.elapsedRealtime() + CALL_START_TIMEOUT_MS
@@ -310,11 +303,6 @@ class OutboundDialService : Service() {
             sleepInterruptibly(500L)
         }
 
-        val callLogGranted = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.READ_CALL_LOG,
-        ) == PackageManager.PERMISSION_GRANTED
-        var sentSixtySecondProgress = false
         if (CallMonitorPolicy.shouldWaitForIdle(observedActive)) {
             while (running.get()) {
                 ensurePhonePermissions()
@@ -323,27 +311,6 @@ class OutboundDialService : Service() {
                 }.getOrDefault(TelephonyManager.CALL_STATE_IDLE)
                 if (state == TelephonyManager.CALL_STATE_IDLE) {
                     break
-                }
-                val elapsedSeconds = (
-                    (SystemClock.elapsedRealtime() -
-                        offhookElapsedMillis) / 1_000L
-                    ).toInt()
-                if (CallMonitorPolicy.shouldReportProgress(
-                        callLogGranted = callLogGranted,
-                        alreadyReported = sentSixtySecondProgress,
-                        elapsedSeconds = elapsedSeconds.toLong(),
-                        thresholdSeconds = WECHAT_PAUSE_SECONDS.toLong(),
-                    )
-                ) {
-                    runCatching {
-                        api.reportProgress(
-                            credentials = credentials,
-                            commandId = command.id,
-                            event = "PROGRESS",
-                            progressSeconds = WECHAT_PAUSE_SECONDS,
-                        )
-                    }
-                    sentSixtySecondProgress = true
                 }
                 sleepInterruptibly(500L)
             }
@@ -493,9 +460,15 @@ class OutboundDialService : Service() {
                                     ),
                                     subscriptionId =
                                         if (subscriptionIndex >= 0) {
-                                            cursor.getInt(
-                                                subscriptionIndex,
-                                            )
+                                            CallLogMatcher
+                                                .normalizeSubscriptionId(
+                                                    isNull = cursor.isNull(
+                                                        subscriptionIndex,
+                                                    ),
+                                                    value = cursor.getInt(
+                                                        subscriptionIndex,
+                                                    ),
+                                                )
                                         } else {
                                             null
                                         },
@@ -802,7 +775,6 @@ class OutboundDialService : Service() {
         private const val NOTIFICATION_ID = 1701
         private const val HEARTBEAT_INTERVAL_MS = 20_000L
         private const val CALL_START_TIMEOUT_MS = 25_000L
-        private const val WECHAT_PAUSE_SECONDS = 60
         private const val CALL_LOG_LOOKUP_ATTEMPTS = 6
         private val CHINA_MOBILE_PATTERN =
             Regex("^1[3-9]\\d{9}$")

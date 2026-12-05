@@ -147,6 +147,15 @@ describe("Android 外呼终端工程契约", () => {
     expect(service).toContain(
       "CallMonitorPolicy.isIdempotentProgressConflict",
     );
+    expect(
+      service.indexOf(
+        "api.acknowledge(credentials, command.id)",
+      ),
+    ).toBeLessThan(
+      service.indexOf(
+        "if (!CHINA_MOBILE_PATTERN.matches(normalizedPhone))",
+      ),
+    );
     const api = read(
       "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerApi.kt",
     );
@@ -163,13 +172,23 @@ describe("Android 外呼终端工程契约", () => {
       "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerSecureStore.kt",
     );
     expect(secureStore).toContain("resetLocalPreferences()");
-    expect(read("src/mobile/dialer/app.js")).toContain(
+    const mobileApp = read("src/mobile/dialer/app.js");
+    expect(mobileApp).toContain(
       "clearPairing",
     );
+    expect(mobileApp).not.toContain("window.confirm");
     const manifest = read(
       "android/app/src/main/AndroidManifest.xml",
     );
     expect(manifest).toContain('android:allowBackup="false"');
+    expect(manifest).toContain(
+      'android:dataExtractionRules="@xml/data_extraction_rules"',
+    );
+    expect(
+      read(
+        "android/app/src/main/res/xml/data_extraction_rules.xml",
+      ),
+    ).toContain('<exclude domain="sharedpref" path="." />');
     expect(manifest).toContain(
       'android:name=".OutboundDialService"',
     );

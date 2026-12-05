@@ -40,6 +40,21 @@ object CallLogMatcher {
         }
     }
 
+    fun normalizeSubscriptionId(
+        isNull: Boolean,
+        value: Int,
+    ): Int? {
+        return if (
+            isNull ||
+            value == android.telephony.SubscriptionManager
+                .INVALID_SUBSCRIPTION_ID
+        ) {
+            null
+        } else {
+            value
+        }
+    }
+
     fun match(
         expectedNumber: String,
         dialStartedAtMillis: Long,

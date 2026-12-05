@@ -243,6 +243,9 @@ export async function applyDialCompletionTx(
   input: {
     commandId: string;
     technicalResult: CrmDialTechnicalResult;
+    startedAt?: Date | null;
+    endedAt?: Date | null;
+    durationSeconds?: number;
     failureCode?: string | null;
     now?: Date;
   },
@@ -275,11 +278,33 @@ export async function applyDialCompletionTx(
   }
 
   const startedAt = command.dialingAt;
-  const endedAt = command.callEndedAt ?? now;
-  const durationSeconds =
+  const maxTrustedEndedAt =
+    now.getTime() + 5_000;
+  const requestedEndedAt = input.endedAt?.getTime();
+  const trustedClientEnd =
+    requestedEndedAt !== undefined &&
+    requestedEndedAt <= maxTrustedEndedAt &&
+    (
+      !startedAt ||
+      requestedEndedAt >= startedAt.getTime() - 5_000
+    )
+      ? new Date(requestedEndedAt)
+      : null;
+  const endedAt =
+    trustedClientEnd ?? command.callEndedAt ?? now;
+  const completionTimingReliable =
+    trustedClientEnd !== null;
+  const wallDurationSeconds =
     startedAt && endedAt.getTime() >= startedAt.getTime()
       ? Math.floor((endedAt.getTime() - startedAt.getTime()) / 1_000)
       : 0;
+  const requestedDurationSeconds = input.durationSeconds;
+  const durationSeconds =
+    requestedDurationSeconds !== undefined &&
+    requestedDurationSeconds >= 0 &&
+    requestedDurationSeconds <= wallDurationSeconds + 5
+      ? Math.min(86_400, requestedDurationSeconds)
+      : Math.min(86_400, wallDurationSeconds);
   const reachedDecisionMaker =
     Boolean(existing?.reachedDecisionMaker) ||
     (isConnectedDialResult(input.technicalResult) &&
@@ -346,6 +371,8 @@ export async function applyDialCompletionTx(
 
   const pauseForWechat =
     command.session.status === "ACTIVE" &&
+    isConnectedDialResult(input.technicalResult) &&
+    completionTimingReliable &&
     durationSeconds >= settings.wechatPauseSeconds;
   const endForComplaint =
     existing?.businessResult === "COMPLAINT" &&

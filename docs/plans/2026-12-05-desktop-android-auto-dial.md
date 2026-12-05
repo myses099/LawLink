@@ -6,12 +6,13 @@
 
 **Goal:** Deliver a desktop-controlled Android auto-dial loop for mobile
 public-pool leads with company/phone rate limits, permanent do-not-call
-handling, a 60-second WeChat pause, and audit-safe result marking.
+handling, a safe 60-second confirmation flow, and audit-safe result marking.
 
 **Architecture:** Next.js owns the session, candidate selection, dial commands,
 policy checks, result marking and audit trail. A paired Android companion app
-long-polls HTTPS commands, invokes the system dialer, reports progress and reads
-only the matching outgoing call-log row. The desktop is the primary operator UI.
+long-polls HTTPS commands, invokes the system dialer, reports state transitions
+and reads only the matching outgoing call-log row. The desktop is the primary
+operator UI.
 
 **Tech Stack:** Next.js 16, TypeScript, Prisma/PostgreSQL, Vitest,
 Capacitor, Android Kotlin, Gradle, encrypted device-token storage.
@@ -298,7 +299,8 @@ Run focused tests, then `npx tsc --noEmit`.
   attempt history.
 - `CONNECTED` atomically claims lead, sets owner, default follow-up +3 days,
   company cooldown 24h and pauses other numbers of the company.
-- At 60 seconds set `PAUSED_WECHAT` even if the call is still active.
+- At 60 seconds expose a manual-confirmation prompt. A manual result may pause
+  immediately; automatic pause requires final CallLog `CONNECTED` evidence.
 - `WECHAT_ADDED` creates company block 14 days.
 - `EXPLICIT_REFUSAL` creates company block 90 days.
 - `COMPLAINT` creates permanent company block and ends the session.
@@ -418,8 +420,7 @@ Keep generated files in `android/`; do not introduce a second React app.
 
 `npx tsc --noEmit`
 
-Expected APK build: blocked on missing Android SDK; report exact Gradle command
-for a machine with SDK.
+Expected APK build: run on the configured JDK 21 / Android SDK 35 host.
 
 **Step 5: Commit**
 
@@ -439,8 +440,8 @@ for a machine with SDK.
 - Store long-lived pairing token in EncryptedSharedPreferences.
 - Foreground service polls commands with heartbeat/backoff.
 - Use `ACTION_CALL` only for validated `tel:` numbers.
-- Report ACK/RECEIVED, DIALING, 60-second progress, CALL_ENDED and COMPLETED
-  in the server-enforced order.
+- Report ACK/RECEIVED, DIALING, CALL_ENDED and COMPLETED in the server-enforced
+  order. Do not infer a connected call from non-idle telephony state.
 - After call end, find exactly one outgoing row matching normalized number and
   attempt time window; never upload unrelated rows.
 - Classify `0` seconds as NO_ANSWER, `<10` as SHORT_CALL, `>=10` as CONNECTED.
@@ -486,7 +487,8 @@ Run Kotlin unit tests on an Android SDK host and `:app:assembleDebug`.
 - Two sessions request same company concurrently: one gets command, one skips.
 - Two numbers of same company cannot dial simultaneously.
 - Permanent intake/won block beats temporary expiry.
-- 60-second progress pauses once and duplicate progress is idempotent.
+- A 60-second unverified call never auto-pauses; a long `UNKNOWN` or ring-only
+  call remains active. Confirmed CallLog `CONNECTED` may pause after completion.
 - WeChat added blocks company 14 days.
 - Refusal blocks company 90 days.
 - Complaint, won and intake matches are permanent.

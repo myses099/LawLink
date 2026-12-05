@@ -1,15 +1,8 @@
 import { applyDialCompletionTx } from "./attempts";
 import type { DialerCommandHooks } from "./commands";
-import { markDialSessionWechatPausedTx } from "./outcomes";
 
 export function createDialerCommandHooks(): DialerCommandHooks {
   return {
-    onProgress: async ({ tx, command, now }) => {
-      await markDialSessionWechatPausedTx(tx, {
-        commandId: command.id,
-        now,
-      });
-    },
     onCompleted: async ({
       tx,
       command,
@@ -19,6 +12,9 @@ export function createDialerCommandHooks(): DialerCommandHooks {
       await applyDialCompletionTx(tx, {
         commandId: command.id,
         technicalResult: completion.technicalResult,
+        startedAt: completion.startedAt,
+        endedAt: completion.endedAt,
+        durationSeconds: completion.durationSeconds,
         failureCode: completion.failureCode,
         now,
       });

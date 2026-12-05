@@ -397,6 +397,31 @@ describe("电脑端自动外呼控制台", () => {
     );
   });
 
+  it("未验证接通时满 60 秒只提示人工确认，不宣称系统已接通", () => {
+    render(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={SESSION}
+        call={{
+          ...CALL,
+          commandStatus: "DIALING",
+          technicalResult: null,
+          durationSeconds: 63,
+          canMarkOutcome: true,
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByText("通话已满 60 秒，请确认已与客户通话"),
+    ).toBeVisible();
+    expect(
+      screen.getByText(/系统无法从振铃时长判断是否接通/),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "已加微信" })).toBeVisible();
+  });
+
   it("通话结束后显示五项接通处理，先标结果仍可继续标负责人", async () => {
     const { rerender } = render(
       <CallConsole

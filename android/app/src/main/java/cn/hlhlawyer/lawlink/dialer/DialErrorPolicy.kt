@@ -4,10 +4,14 @@ object DialErrorPolicy {
     fun isRetryable(error: DialerApiException): Boolean {
         val status = error.statusCode
         return error.retryable ||
-            status == null ||
-            status == 408 ||
-            status == 429 ||
-            status >= 500
+            (
+                status != null &&
+                    (
+                        status == 408 ||
+                            status == 429 ||
+                            status >= 500
+                        )
+                )
     }
 
     fun retryDelayMillis(

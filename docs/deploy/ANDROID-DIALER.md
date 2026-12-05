@@ -60,7 +60,8 @@ LawLink **不申请默认电话应用角色**。该角色会接管手机拨号�
 
 应用设置 `android:allowBackup="false"`。设备绑定令牌由 Android Keystore
 保护的 EncryptedSharedPreferences 保存，Keystore 主密钥无法跨设备或备份
-恢复，因此禁止系统备份，避免恢复出无法解密的凭证。
+恢复，因此禁止系统备份，避免恢复出无法解密的凭证。Android 12 及以上另有
+`dataExtractionRules`，在设备间迁移时同样排除全部 SharedPreferences。
 
 `READ_CALL_LOG` 在 Android 上是 hard-restricted 权限。部署分为两种模式：
 
@@ -69,10 +70,23 @@ LawLink **不申请默认电话应用角色**。该角色会接管手机拨号�
    60 秒微信暂停，技术结果保守回写 `UNKNOWN`。
 2. **精确结果模式**：由公司 MDM / Device Owner 或受控安装器把应用加入
    `READ_CALL_LOG` 白名单。手机随后授予通话记录权限，系统才能读取仅与本次
-   拨号匹配的一条 CallLog，并精确判定未接、短通话和接通。
+   拨号匹配的一条 CallLog，并精确判定未接、短通话和接通。只有 CallLog
+   最终确认 `CONNECTED` 且真实通话达到 60 秒时，会话才自动暂停。
 
 不采用 ADB 长期绕过或 Google Play 政策豁免作为正式部署方案。精确结果模式
 必须由管理员在受管设备上完成；基础模式不会申请通讯录、短信或历史通话内容。
+
+### 60 秒确认边界
+
+Android 系统电话状态无法可靠区分“拨号/振铃”与“真正接通”。因此一期不会仅凭
+非空闲状态自动把会话改为 `PAUSED_WECHAT`：
+
+- 通话墙钟达到 60 秒时，电脑端只显示“请确认已与客户通话”的人工确认条。
+- 销售明确点击“已加微信”等结果后，才执行对应停呼与暂停动作。
+- 未操作时，最终结果仍以 CallLog 为准；`UNKNOWN`、`NO_ANSWER`、`FAILED`
+  或长振铃都不会自动产生微信暂停。
+- 精确模式在通话结束并确认 `CONNECTED`、真实时长达到 60 秒后再自动暂停，
+  为接通结果保留可靠证据。
 
 ## 4. 开发环境
 

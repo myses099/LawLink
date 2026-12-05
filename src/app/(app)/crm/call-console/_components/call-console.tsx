@@ -387,6 +387,7 @@ export function CallConsole({
                       : "wechat"
                   }
                   savedResult={call.businessResult}
+                  requiresManualConfirmation={!call.technicalResult}
                 />
               ) : null}
             </>

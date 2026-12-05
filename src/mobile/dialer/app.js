@@ -14,6 +14,16 @@ const backgroundDialButton = document.querySelector(
 const startButton = document.querySelector("#start-button");
 const stopButton = document.querySelector("#stop-button");
 const unpairButton = document.querySelector("#unpair-button");
+let unpairConfirmationPending = false;
+let unpairConfirmationTimer = 0;
+
+function resetUnpairConfirmation() {
+  window.clearTimeout(unpairConfirmationTimer);
+  unpairConfirmationPending = false;
+  if (unpairButton) {
+    unpairButton.textContent = "解除本机绑定";
+  }
+}
 
 function normalizeCode(value) {
   return value.trim().toUpperCase().replace(/\s+/g, "");
@@ -220,9 +230,18 @@ unpairButton?.addEventListener("click", async () => {
     serviceMessage.textContent = "请在安卓 App 内解除设备绑定。";
     return;
   }
-  if (!window.confirm("解除后这台手机必须重新配对，是否继续？")) {
+  if (!unpairConfirmationPending) {
+    unpairConfirmationPending = true;
+    unpairButton.textContent = "再次点击确认解除";
+    serviceMessage.textContent =
+      "解除后这台手机必须重新配对。请再次点击确认。";
+    unpairConfirmationTimer = window.setTimeout(
+      resetUnpairConfirmation,
+      5_000,
+    );
     return;
   }
+  resetUnpairConfirmation();
   setBusy(unpairButton, true, "正在解除…");
   serviceMessage.textContent = "";
   try {

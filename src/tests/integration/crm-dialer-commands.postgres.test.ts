@@ -7,7 +7,6 @@ import {
   describe,
   expect,
   it,
-  vi,
 } from "vitest";
 import { companyKeyFromClientId } from "@/lib/crm/dialer/company-key";
 import { deriveDialPhoneKey } from "@/lib/crm/dialer/phone";
@@ -429,7 +428,6 @@ describe.skipIf(!configuredUrl)(
         progressSeconds: 0,
         now: NOW,
       });
-      const onProgress = vi.fn(async () => undefined);
       await progressDialCommand(prisma, {
         deviceId: device.id,
         token: device.token,
@@ -437,15 +435,7 @@ describe.skipIf(!configuredUrl)(
         event: "PROGRESS",
         progressSeconds: 60,
         now: NOW,
-        hooks: { onProgress },
       });
-      expect(onProgress).toHaveBeenCalledWith(
-        expect.objectContaining({
-          event: "PROGRESS",
-          reportedSeconds: 60,
-          thresholdSeconds: 60,
-        }),
-      );
       expect(
         await prisma.crmDialSession.findUniqueOrThrow({
           where: { id: dialSession.id },
@@ -475,6 +465,11 @@ describe.skipIf(!configuredUrl)(
         progressSeconds: 65,
         now: NOW,
       });
+      expect(
+        await prisma.crmDialAttempt.findUnique({
+          where: { commandId },
+        }),
+      ).toBeNull();
       const completed = await completeDialCommand(prisma, {
         deviceId: device.id,
         token: device.token,

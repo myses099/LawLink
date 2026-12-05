@@ -31,12 +31,14 @@ export function OutcomeStrip({
   canMarkDecisionMaker,
   mode,
   savedResult,
+  requiresManualConfirmation = false,
 }: {
   commandId: string;
   reachedDecisionMaker: boolean;
   canMarkDecisionMaker: boolean;
   mode: OutcomeMode;
   savedResult: string | null;
+  requiresManualConfirmation?: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -127,7 +129,9 @@ export function OutcomeStrip({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-medium text-foreground">
-          接通后快捷处理
+          {requiresManualConfirmation
+            ? "通话已满 60 秒，请确认已与客户通话"
+            : "接通后快捷处理"}
         </p>
         {decisionMaker ? (
           <span className="rounded-full bg-card px-2.5 py-1 text-xs font-medium text-[var(--teal)]">
@@ -216,7 +220,9 @@ export function OutcomeStrip({
       ) : null}
 
       <p className="mt-2 text-xs text-[var(--t-muted)]">
-        不操作：系统已创建 3 天后跟进提醒，不会自动重拨。
+        {requiresManualConfirmation
+          ? "系统无法从振铃时长判断是否接通；请在你确认通话后手动标记，系统不会自动暂停或猜测接通。"
+          : "不操作：系统已创建 3 天后跟进提醒，不会自动重拨。"}
       </p>
       {saved ? (
         <p

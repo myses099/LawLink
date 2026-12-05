@@ -131,97 +131,6 @@ async function upsertTemporaryCompanyBlockTx(
   return created.id;
 }
 
-export async function markDialSessionWechatPausedTx(
-  tx: Prisma.TransactionClient,
-  input: {
-    commandId: string;
-    now?: Date;
-  },
-) {
-  const now = input.now ?? new Date();
-  const command = await tx.crmDialCommand.findUnique({
-    where: { id: input.commandId },
-    select: {
-      id: true,
-      requestedById: true,
-      sessionId: true,
-      phoneNumberId: true,
-      companyKey: true,
-      phoneKey: true,
-      operationId: true,
-      dialingAt: true,
-      session: { select: { status: true } },
-    },
-  });
-  if (!command) throw new ActionError("外呼指令不存在");
-  if (command.session.status !== "ACTIVE") {
-    return { changed: false, sessionId: command.sessionId };
-  }
-  const startedAt = command.dialingAt ?? now;
-  const durationSeconds = Math.max(
-    0,
-    Math.floor((now.getTime() - startedAt.getTime()) / 1_000),
-  );
-  const attempt = await tx.crmDialAttempt.findUnique({
-    where: { commandId: command.id },
-    select: {
-      id: true,
-      technicalResult: true,
-      durationSeconds: true,
-      endedAt: true,
-    },
-  });
-  if (!attempt) {
-    await tx.crmDialAttempt.create({
-      data: {
-        commandId: command.id,
-        companyKey: command.companyKey,
-        phoneKey: command.phoneKey,
-        technicalResult: "CONNECTED",
-        startedAt,
-        endedAt: null,
-        durationSeconds,
-        operatorId: command.requestedById,
-        eventOperationId: `wechat-pause:${command.operationId}`,
-        resultRecordedAt: null,
-      },
-      select: { id: true },
-    });
-  } else if (!attempt.endedAt) {
-    await tx.crmDialAttempt.update({
-      where: { id: attempt.id },
-      data: {
-        technicalResult:
-          attempt.technicalResult ?? "CONNECTED",
-        startedAt,
-        durationSeconds: Math.max(
-          attempt.durationSeconds,
-          durationSeconds,
-        ),
-      },
-      select: { id: true },
-    });
-  }
-  await tx.crmDialSession.update({
-    where: { id: command.sessionId },
-    data: {
-      status: "PAUSED_WECHAT",
-      pauseReason: "CALL_REACHED_60_SECONDS",
-      pausedAt: now,
-      lastActivityAt: now,
-      wechatCount: { increment: 1 },
-    },
-  });
-  await auditTx(tx, {
-    userId: command.requestedById,
-    action: "CRM_DIAL_SESSION_PAUSED_WECHAT",
-    targetType: "CrmDialSession",
-    targetId: command.sessionId,
-    detail: { commandId: command.id },
-  });
-  return { changed: true, sessionId: command.sessionId };
-}
-
 export async function recordDialBusinessResultTx(
   tx: Prisma.TransactionClient,
   input: {
@@ -242,7 +151,11 @@ export async function recordDialBusinessResultTx(
       sessionId: true,
       clientId: true,
       companyKey: true,
+      phoneKey: true,
+      operationId: true,
       status: true,
+      dialingAt: true,
+      callEndedAt: true,
       phoneNumber: {
         select: { normalizedPhone: true },
       },
@@ -262,10 +175,7 @@ export async function recordDialBusinessResultTx(
   if (command.requestedById !== input.actorId) {
     throw new ActionError("无权标记其他销售的通话结果");
   }
-  if (!command.attempt) {
-    throw new ActionError("通话尚未完成，暂时不能标记结果");
-  }
-  if (command.attempt.businessResult === input.result) {
+  if (command.attempt?.businessResult === input.result) {
     return {
       changed: false,
       attemptId: command.attempt.id,
@@ -273,10 +183,13 @@ export async function recordDialBusinessResultTx(
       sessionStatus: command.session.status,
     };
   }
-  if (command.attempt.businessResult) {
+  if (command.attempt?.businessResult) {
     throw new ActionError("该通话已经标记过业务结果");
   }
-  if (command.attempt.technicalResult !== "CONNECTED") {
+  if (
+    command.attempt &&
+    command.attempt.technicalResult !== "CONNECTED"
+  ) {
     throw new ActionError("仅已接通的通话可以标记业务结果");
   }
   if (command.session.status === "ENDED") {
@@ -288,24 +201,75 @@ export async function recordDialBusinessResultTx(
     select: {
       wechatBlockDays: true,
       refusalBlockDays: true,
+      wechatPauseSeconds: true,
     },
   });
   if (!settings) throw new ActionError("外呼规则尚未初始化");
   const effect = dialBusinessResultEffect(input.result, settings);
 
-  await tx.crmDialAttempt.update({
-    where: { id: command.attempt.id },
-    data: {
-      businessResult: input.result,
-      ...(input.reachedDecisionMaker === undefined
-        ? {}
-        : {
-            reachedDecisionMaker:
-              input.reachedDecisionMaker,
-          }),
-      resultRecordedAt: now,
-    },
-  });
+  const manualResultEnd =
+    command.callEndedAt ?? now;
+  const manualDurationSeconds =
+    command.dialingAt &&
+    manualResultEnd.getTime() >= command.dialingAt.getTime()
+      ? Math.floor(
+          (manualResultEnd.getTime() -
+            command.dialingAt.getTime()) /
+            1_000,
+        )
+      : 0;
+  const boundedManualDurationSeconds = Math.min(
+    86_400,
+    manualDurationSeconds,
+  );
+  let attemptId: string;
+  if (command.attempt) {
+    attemptId = command.attempt.id;
+    await tx.crmDialAttempt.update({
+      where: { id: attemptId },
+      data: {
+        businessResult: input.result,
+        ...(input.reachedDecisionMaker === undefined
+          ? {}
+          : {
+              reachedDecisionMaker:
+                input.reachedDecisionMaker,
+            }),
+        resultRecordedAt: now,
+      },
+    });
+  } else {
+    if (
+      (command.status !== "DIALING" &&
+        command.status !== "CALL_ENDED") ||
+      !command.dialingAt ||
+      boundedManualDurationSeconds <
+        settings.wechatPauseSeconds
+    ) {
+      throw new ActionError(
+        "通话尚未完成或未达到 60 秒，暂时不能标记结果",
+      );
+    }
+    const createdAttempt = await tx.crmDialAttempt.create({
+      data: {
+        commandId: command.id,
+        companyKey: command.companyKey,
+        phoneKey: command.phoneKey,
+        technicalResult: null,
+        businessResult: input.result,
+        startedAt: command.dialingAt,
+        endedAt: null,
+        durationSeconds: boundedManualDurationSeconds,
+        reachedDecisionMaker:
+          input.reachedDecisionMaker ?? false,
+        operatorId: command.requestedById,
+        eventOperationId: `manual-result:${command.operationId}`,
+        resultRecordedAt: now,
+      },
+      select: { id: true },
+    });
+    attemptId = createdAttempt.id;
+  }
 
   let blockId: string | null = null;
   let sessionStatus: CrmDialSessionStatus =
@@ -319,7 +283,7 @@ export async function recordDialBusinessResultTx(
       days: effect.days,
       now,
       actorId: input.actorId,
-      sourceId: command.attempt.id,
+      sourceId: attemptId,
     });
     await tx.crmDialSession.update({
       where: { id: command.sessionId },
@@ -328,6 +292,9 @@ export async function recordDialBusinessResultTx(
         pauseReason: input.result,
         pausedAt: now,
         lastActivityAt: now,
+        ...(command.session.status !== "PAUSED_WECHAT"
+          ? { wechatCount: { increment: 1 } }
+          : {}),
       },
     });
     sessionStatus = "PAUSED_WECHAT";
@@ -337,7 +304,7 @@ export async function recordDialBusinessResultTx(
       phoneValues: [command.phoneNumber.normalizedPhone],
       reason: "COMPLAINT",
       sourceType: "CrmDialAttempt",
-      sourceId: command.attempt.id,
+      sourceId: attemptId,
       createdById: input.actorId,
     });
     blockId =
@@ -393,19 +360,20 @@ export async function recordDialBusinessResultTx(
     userId: input.actorId,
     action: "CRM_DIAL_BUSINESS_RESULT",
     targetType: "CrmDialAttempt",
-    targetId: command.attempt.id,
+    targetId: attemptId,
     detail: {
       commandId: command.id,
       result: input.result,
       blockId,
       reachedDecisionMaker:
         input.reachedDecisionMaker ??
-        command.attempt.reachedDecisionMaker,
+        command.attempt?.reachedDecisionMaker ??
+        false,
     },
   });
   return {
     changed: true,
-    attemptId: command.attempt.id,
+    attemptId,
     blockId,
     sessionStatus,
   };
