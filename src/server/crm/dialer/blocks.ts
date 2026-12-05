@@ -16,6 +16,7 @@ import {
   lockDialClientsTx,
   lockDialerStateTx,
 } from "./locks";
+import type { DialerDatabase } from "./database";
 
 export { hasFuzzyCompanyDialConflict } from "./company-conflicts";
 
@@ -28,10 +29,6 @@ export const PERMANENT_DIAL_BLOCK_REASONS = [
 
 export type PermanentDialBlockReason =
   (typeof PERMANENT_DIAL_BLOCK_REASONS)[number];
-
-type DialerDatabase =
-  | Prisma.TransactionClient
-  | PrismaClient;
 
 const clientSelect = {
   id: true,

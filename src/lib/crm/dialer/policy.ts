@@ -11,7 +11,6 @@ import { shParts } from "@/lib/ui/sh-time";
 export type DialPolicySettings = {
   enabled: boolean;
   timezone: "Asia/Shanghai";
-  autoDialMobileOnly: boolean;
   workdayStartMinute: number;
   workdayEndMinute: number;
   lunchStartMinute: number;
@@ -30,7 +29,6 @@ export type DialPolicySettings = {
 export const DEFAULT_DIAL_POLICY_SETTINGS: DialPolicySettings = {
   enabled: true,
   timezone: "Asia/Shanghai",
-  autoDialMobileOnly: true,
   workdayStartMinute: 9 * 60,
   workdayEndMinute: 18 * 60,
   lunchStartMinute: 12 * 60,
@@ -219,18 +217,23 @@ function latestCountCapTrigger(
     ) {
       left += 1;
     }
-    if (right - left + 1 >= limit) {
+    if (right - left + 1 === limit) {
       latestTrigger = ordered[right].occurredAt;
     }
   }
   return latestTrigger;
 }
 
-function latestDistinctCapTrigger(
+type DistinctCapEpisode = {
+  triggerAt: Date;
+  phoneKeys: Set<string>;
+};
+
+function latestDistinctCapEpisode(
   attempts: DialAttemptSnapshot[],
   limit: number,
   windowMs: number,
-): Date | null {
+): DistinctCapEpisode | null {
   if (limit <= 0) return null;
   const ordered = [...attempts].sort(
     (left, right) =>
@@ -238,7 +241,7 @@ function latestDistinctCapTrigger(
   );
   const counts = new Map<string, number>();
   let left = 0;
-  let latestTrigger: Date | null = null;
+  let latestTrigger: DistinctCapEpisode | null = null;
   for (let right = 0; right < ordered.length; right += 1) {
     const windowStart =
       ordered[right].occurredAt.getTime() - windowMs;
@@ -255,12 +258,14 @@ function latestDistinctCapTrigger(
       }
       left += 1;
     }
-    counts.set(
-      ordered[right].phoneKey,
-      (counts.get(ordered[right].phoneKey) ?? 0) + 1,
-    );
-    if (counts.size >= limit) {
-      latestTrigger = ordered[right].occurredAt;
+    const phoneKey = ordered[right].phoneKey;
+    const wasPresent = counts.has(phoneKey);
+    counts.set(phoneKey, (counts.get(phoneKey) ?? 0) + 1);
+    if (!wasPresent && counts.size === limit) {
+      latestTrigger = {
+        triggerAt: ordered[right].occurredAt,
+        phoneKeys: new Set(counts.keys()),
+      };
     }
   }
   return latestTrigger;
@@ -466,16 +471,21 @@ export function evaluateDialPolicy(
       attempt.occurredAt.getTime() >
       now.getTime() - 24 * 3_600_000,
   );
+  const companyDistinctEpisode = latestDistinctCapEpisode(
+    companyAttempts,
+    settings.companyDistinctNumberLimit24h,
+    24 * 3_600_000,
+  );
   const companyDistinctRetryAt = activeCapRetryAt(
-    latestDistinctCapTrigger(
-      companyAttempts,
-      settings.companyDistinctNumberLimit24h,
-      24 * 3_600_000,
-    ),
+    companyDistinctEpisode?.triggerAt ?? null,
     now,
     settings.rateLimitCooldownDays,
   );
-  if (companyDistinctRetryAt) {
+  if (
+    companyDistinctRetryAt &&
+    companyDistinctEpisode &&
+    !companyDistinctEpisode.phoneKeys.has(candidate.phoneKey)
+  ) {
     limitReasons.push(
       reason("COMPANY_DISTINCT_NUMBER_LIMIT_24H", "COMPANY", {
         retryAt: companyDistinctRetryAt,
@@ -562,7 +572,13 @@ export function classifyDialCallResult(
   shortCallThresholdSeconds =
     DEFAULT_DIAL_POLICY_SETTINGS.shortCallThresholdSeconds,
 ): CrmDialTechnicalResult {
-  if (durationSeconds <= 0) return "NO_ANSWER";
+  if (
+    !Number.isSafeInteger(durationSeconds) ||
+    durationSeconds < 0
+  ) {
+    return "UNKNOWN";
+  }
+  if (durationSeconds === 0) return "NO_ANSWER";
   if (durationSeconds < shortCallThresholdSeconds) {
     return "SHORT_CALL";
   }

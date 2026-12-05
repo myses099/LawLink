@@ -1,9 +1,6 @@
-import type { Prisma, PrismaClient } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import type { DialPolicySettings } from "@/lib/crm/dialer/policy";
-
-type DialerDatabase =
-  | Prisma.TransactionClient
-  | PrismaClient;
+import type { DialerDatabase } from "./database";
 
 const settingsSelect = {
   enabled: true,
@@ -34,10 +31,12 @@ export function mapDialPolicySettings(
   if (row.timezone !== "Asia/Shanghai") {
     throw new Error("外呼规则时区必须为 Asia/Shanghai");
   }
+  if (!row.autoDialMobileOnly) {
+    throw new Error("外呼规则必须保持仅拨打手机号");
+  }
   return {
     enabled: row.enabled,
     timezone: "Asia/Shanghai",
-    autoDialMobileOnly: row.autoDialMobileOnly,
     workdayStartMinute: row.workdayStartMinute,
     workdayEndMinute: row.workdayEndMinute,
     lunchStartMinute: row.lunchStartMinute,

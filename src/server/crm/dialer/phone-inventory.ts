@@ -15,6 +15,7 @@ import {
   lockDialClientsTx,
   lockDialerStateTx,
 } from "./locks";
+import type { DialerDatabase } from "./database";
 
 const MANAGED_PHONE_SOURCES = [
   "CLIENT",
@@ -58,10 +59,6 @@ type InventoryClient = {
     contactPhone: string | null;
   }>;
 };
-
-type DialerDatabase =
-  | Prisma.TransactionClient
-  | PrismaClient;
 
 export type PhoneInventorySyncResult = {
   planned: number;

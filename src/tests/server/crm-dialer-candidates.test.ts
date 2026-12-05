@@ -18,7 +18,6 @@ function source(
         salesLeadId: "lead-a",
         clientId: "client-a",
         clientName: "候选企业甲",
-        clientType: "COMPANY",
         companyKey: "company-a",
         fuzzyCompanyConflict: false,
         phoneNumbers: [
@@ -158,5 +157,98 @@ describe("外呼候选快照", () => {
         codes: ["PHONE_NOT_MOBILE", "PHONE_AUTO_DIAL_DISALLOWED"],
       },
     ]);
+  });
+
+  it("同一批历史尝试在 company/phone 索引合并后不会重复计数", () => {
+    const input = source();
+    input.leads[0].phoneNumbers.push({
+      ...input.leads[0].phoneNumbers[0],
+      id: "phone-number-b",
+      phoneKey: "phone-b",
+      normalizedPhone: "13800000002",
+      phoneLast4: "0002",
+    });
+    input.attempts = [
+      {
+        companyKey: "company-a",
+        phoneKey: "phone-a",
+        technicalResult: "NO_ANSWER",
+        occurredAt: new Date(NOW.getTime() - 5 * 3_600_000),
+        endedAt: null,
+      },
+      {
+        companyKey: "company-a",
+        phoneKey: "phone-b",
+        technicalResult: "NO_ANSWER",
+        occurredAt: new Date(NOW.getTime() - 2 * 3_600_000),
+        endedAt: null,
+      },
+    ];
+
+    const snapshot = buildDialCandidateSnapshot({
+      now: NOW,
+      settings: DEFAULT_DIAL_POLICY_SETTINGS,
+      source: input,
+    });
+
+    expect(snapshot.candidates).toHaveLength(1);
+    expect(
+      snapshot.rejected.flatMap((row) => row.reasons),
+    ).not.toContainEqual(
+      expect.objectContaining({
+        code: "COMPANY_ATTEMPT_LIMIT_24H",
+      }),
+    );
+  });
+
+  it("大批候选在一次快照中按企业稳定收敛", () => {
+    const input = source({
+      leads: Array.from({ length: 120 }, (_, index) => ({
+        salesLeadId: `lead-${index}`,
+        clientId: `client-${index}`,
+        clientName: `批量候选企业${index}`,
+        companyKey: `company-${index}`,
+        fuzzyCompanyConflict: false,
+        phoneNumbers: [
+          {
+            id: `phone-number-${index}-a`,
+            phoneKey: `phone-${index}-a`,
+            normalizedPhone: `1380000${String(index).padStart(4, "0")}`,
+            phoneLast4: String(index).padStart(4, "0"),
+            phoneType: "MOBILE",
+            role: "CONTACT",
+            sourceConfidence: 70,
+            isPrimary: false,
+            autoDialAllowed: true,
+            active: true,
+            lastConnectedAt: null,
+          },
+          {
+            id: `phone-number-${index}-b`,
+            phoneKey: `phone-${index}-b`,
+            normalizedPhone: `1390000${String(index).padStart(4, "0")}`,
+            phoneLast4: String(index).padStart(4, "0"),
+            phoneType: "MOBILE",
+            role: "DECISION_MAKER",
+            sourceConfidence: 80,
+            isPrimary: true,
+            autoDialAllowed: true,
+            active: true,
+            lastConnectedAt: null,
+          },
+        ],
+      })) as DialCandidateSource["leads"],
+    });
+
+    const snapshot = buildDialCandidateSnapshot({
+      now: NOW,
+      settings: DEFAULT_DIAL_POLICY_SETTINGS,
+      source: input,
+    });
+
+    expect(snapshot.candidates).toHaveLength(120);
+    expect(
+      new Set(snapshot.candidates.map((row) => row.companyKey)).size,
+    ).toBe(120);
   });
 });

@@ -563,6 +563,11 @@ describe.skipIf(!configuredUrl)(
         phone: `186${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`,
         phoneType: "MOBILE",
       });
+      const distinctPhoneC = await createPhone({
+        clientId: distinctCapped.clientId,
+        phone: `185${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`,
+        phoneType: "MOBILE",
+      });
       await createAttempt({
         actorId: actor.id,
         deviceId: device.id,
@@ -594,13 +599,23 @@ describe.skipIf(!configuredUrl)(
       });
       expect(
         beforeRetry.rejected.find(
-          (row) => row.clientId === distinctCapped.clientId,
+          (row) =>
+            row.phoneNumberId === distinctPhoneC.id,
         )?.reasons,
       ).toContainEqual({
         code: "COMPANY_DISTINCT_NUMBER_LIMIT_24H",
         scope: "COMPANY",
         retryAt,
       });
+      expect(
+        beforeRetry.candidates.some(
+          (row) =>
+            row.clientId === distinctCapped.clientId &&
+            [distinctPhoneA.id, distinctPhoneB.id].includes(
+              row.phoneNumberId,
+            ),
+        ),
+      ).toBe(true);
 
       const atRetry = await queryDialCandidates(prisma, {
         now: retryAt,
@@ -610,6 +625,119 @@ describe.skipIf(!configuredUrl)(
       );
       expect(eligibleClientIds.has(phoneCapped.clientId)).toBe(true);
       expect(eligibleClientIds.has(distinctCapped.clientId)).toBe(true);
+    });
+
+    it("非 POOL、closed、deleted 客户不入快照，同客户多 Lead 仅出一个候选", async () => {
+      const actor = await createActor();
+
+      const nonPoolClient = await prisma.client.create({
+        data: {
+          name: `非POOL客户-${randomUUID()}`,
+          type: "COMPANY",
+          idNumberBlind: `blind-${randomUUID()}`,
+        },
+        select: { id: true },
+      });
+      await prisma.salesLead.create({
+        data: {
+          clientId: nonPoolClient.id,
+          title: `非POOL机会-${randomUUID()}`,
+          createdById: actor.id,
+          ownerId: actor.id,
+          poolStatus: "OWNED",
+          closedAt: null,
+        },
+      });
+      await createPhone({
+        clientId: nonPoolClient.id,
+        phone: `184${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`,
+        phoneType: "MOBILE",
+      });
+
+      const closedClient = await prisma.client.create({
+        data: {
+          name: `closed客户-${randomUUID()}`,
+          type: "COMPANY",
+          idNumberBlind: `blind-${randomUUID()}`,
+        },
+        select: { id: true },
+      });
+      await prisma.salesLead.create({
+        data: {
+          clientId: closedClient.id,
+          title: `closed机会-${randomUUID()}`,
+          createdById: actor.id,
+          ownerId: actor.id,
+          poolStatus: "CLOSED",
+          closedAt: NOW,
+        },
+      });
+      await createPhone({
+        clientId: closedClient.id,
+        phone: `183${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`,
+        phoneType: "MOBILE",
+      });
+
+      const deletedClient = await createPoolLead({
+        actorId: actor.id,
+        name: `deleted客户-${randomUUID()}`,
+      });
+      await prisma.client.update({
+        where: { id: deletedClient.clientId },
+        data: { deletedAt: NOW },
+      });
+      await createPhone({
+        clientId: deletedClient.clientId,
+        phone: `182${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`,
+        phoneType: "MOBILE",
+      });
+
+      const multipleLead = await createPoolLead({
+        actorId: actor.id,
+        name: `同客户多机会-${randomUUID()}`,
+      });
+      await expect(
+        prisma.salesLead.create({
+          data: {
+            clientId: multipleLead.clientId,
+            title: `第二机会-${randomUUID()}`,
+            createdById: actor.id,
+            ownerId: null,
+            poolStatus: "POOL",
+            poolEnteredAt: new Date(NOW.getTime() - 3_600_000),
+            closedAt: null,
+          },
+        }),
+      ).rejects.toMatchObject({ code: "P2002" });
+      await createPhone({
+        clientId: multipleLead.clientId,
+        phone: `181${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`,
+        phoneType: "MOBILE",
+      });
+
+      const snapshot = await queryDialCandidates(prisma, {
+        now: NOW,
+      });
+      const allRows = [
+        ...snapshot.candidates,
+        ...snapshot.rejected,
+      ];
+      for (const excludedClientId of [
+        nonPoolClient.id,
+        closedClient.id,
+        deletedClient.clientId,
+      ]) {
+        expect(
+          allRows.some(
+            (row) => row.clientId === excludedClientId,
+          ),
+        ).toBe(false);
+      }
+      expect(
+        snapshot.candidates.filter(
+          (row) => row.clientId === multipleLead.clientId,
+        ),
+      ).toHaveLength(1);
     });
   },
   30_000,

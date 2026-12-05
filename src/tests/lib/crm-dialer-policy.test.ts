@@ -483,27 +483,10 @@ describe("号码级频控", () => {
 });
 
 describe("企业级频控", () => {
-  it("24 小时两个不同号码后拒绝第三个号码", () => {
-    expect(
-      reasonCodes(
-        policyInput({
-          attempts: [
-            attempt(hoursAgo(5), { phoneKey: "phone-b" }),
-            attempt(hoursAgo(2), { phoneKey: "phone-c" }),
-          ],
-        }),
-      ),
-    ).toEqual({
-      eligible: false,
-      codes: ["COMPANY_DISTINCT_NUMBER_LIMIT_24H"],
-    });
-  });
-
-  it("企业达到两个不同号码上限后固定停呼 7 天", () => {
+  it("A→B→C 时第三个新号码被 distinct limit 拒绝", () => {
     const triggerAt = hoursAgo(2);
     const decision = evaluateDialPolicy(
       policyInput({
-        candidate: candidate({ phoneKey: "phone-b" }),
         attempts: [
           attempt(hoursAgo(5), { phoneKey: "phone-b" }),
           attempt(triggerAt, { phoneKey: "phone-c" }),
@@ -512,6 +495,44 @@ describe("企业级频控", () => {
     );
 
     expect(decision.eligible).toBe(false);
+    expect(decision.reasons).toContainEqual({
+      code: "COMPANY_DISTINCT_NUMBER_LIMIT_24H",
+      scope: "COMPANY",
+      retryAt: new Date(triggerAt.getTime() + 7 * 86_400_000),
+    });
+  });
+
+  it("A→B→A 时已出现号码 A 仍可成为第 3 次尝试", () => {
+    expect(
+      reasonCodes(
+        policyInput({
+          candidate: candidate({ phoneKey: "phone-b" }),
+          attempts: [
+            attempt(hoursAgo(5), { phoneKey: "phone-b" }),
+            attempt(hoursAgo(2), { phoneKey: "phone-c" }),
+          ],
+        }),
+      ),
+    ).toEqual({ eligible: true, codes: [] });
+  });
+
+  it("重复已拨号码不会延长新号码 distinct cap 的 7 天起点", () => {
+    const triggerAt = hoursAgo(3);
+    const settings = {
+      ...DEFAULT_DIAL_POLICY_SETTINGS,
+      companyAttemptLimit24h: 100,
+    };
+    const decision = evaluateDialPolicy(
+      policyInput({
+        settings,
+        attempts: [
+          attempt(hoursAgo(5), { phoneKey: "phone-b" }),
+          attempt(triggerAt, { phoneKey: "phone-c" }),
+          attempt(hoursAgo(1), { phoneKey: "phone-b" }),
+        ],
+      }),
+    );
+
     expect(decision.reasons).toContainEqual({
       code: "COMPANY_DISTINCT_NUMBER_LIMIT_24H",
       scope: "COMPANY",
@@ -539,7 +560,7 @@ describe("企业级频控", () => {
     });
   });
 
-  it("企业 distinct cap 在 24 小时窗口滚出后仍固定停呼 7 天", () => {
+  it("企业 distinct cap 只阻止新号码，已有号码不受 7 天 cap 波及", () => {
     const triggerAt = new Date(
       NOW.getTime() - 7 * 86_400_000,
     );
@@ -563,6 +584,7 @@ describe("企业级频控", () => {
       policyInput({
         now: new Date(retryAt.getTime() - 1),
         settings,
+        candidate: candidate({ phoneKey: "phone-a" }),
         attempts,
       }),
     );
@@ -576,8 +598,20 @@ describe("企业级频控", () => {
     expect(
       reasonCodes(
         policyInput({
+          now: new Date(retryAt.getTime() - 1),
+          settings,
+          candidate: candidate({ phoneKey: "phone-b" }),
+          attempts,
+        }),
+      ),
+    ).toEqual({ eligible: true, codes: [] });
+
+    expect(
+      reasonCodes(
+        policyInput({
           now: retryAt,
           settings,
+          candidate: candidate({ phoneKey: "phone-a" }),
           attempts,
         }),
       ),
@@ -826,5 +860,19 @@ describe("通话技术结果", () => {
 
   it("60 秒仍只是接通结果，策略层不执行 PAUSED_WECHAT", () => {
     expect(classifyDialCallResult(60)).toBe("CONNECTED");
+  });
+
+  it.each([
+    ["NaN", Number.NaN],
+    ["正无穷", Number.POSITIVE_INFINITY],
+    ["负无穷", Number.NEGATIVE_INFINITY],
+    ["负数", -1],
+    ["小数", 1.5],
+    [
+      "非安全整数",
+      Number.MAX_SAFE_INTEGER + 1,
+    ],
+  ])("非法 duration：%s 返回 UNKNOWN", (_label, duration) => {
+    expect(classifyDialCallResult(duration)).toBe("UNKNOWN");
   });
 });

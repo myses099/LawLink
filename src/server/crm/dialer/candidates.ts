@@ -2,7 +2,6 @@ import type {
   CrmPhoneRole,
   CrmPhoneType,
   Prisma,
-  PrismaClient,
 } from "@prisma/client";
 import type {
   DialAttemptSnapshot,
@@ -17,12 +16,12 @@ import {
   rankDialCandidates,
 } from "@/lib/crm/dialer/policy";
 import { companyKeyFromClientId } from "@/lib/crm/dialer/company-key";
-import { hasFuzzyCompanyDialConflict } from "./company-conflicts";
+import {
+  findFuzzyCompanyDialConflictClientIds,
+  type FuzzyCompanyConflictSource,
+} from "./company-conflicts";
+import type { DialerDatabase } from "./database";
 import { loadDialPolicySettings } from "./policy";
-
-type DialerDatabase =
-  | Prisma.TransactionClient
-  | PrismaClient;
 
 export type DialCandidatePhoneRecord = {
   id: string;
@@ -42,7 +41,6 @@ export type DialCandidateLeadRecord = {
   salesLeadId: string;
   clientId: string;
   clientName: string;
-  clientType: string;
   companyKey: string;
   fuzzyCompanyConflict: boolean;
   phoneNumbers: DialCandidatePhoneRecord[];
@@ -81,6 +79,73 @@ export type DialCandidateQuerySnapshot = {
   rejected: RejectedDialCandidate[];
 };
 
+export type DialCandidateEvidenceIndex = {
+  blocksByCompanyKey: ReadonlyMap<string, DialBlockSnapshot[]>;
+  blocksByPhoneKey: ReadonlyMap<string, DialBlockSnapshot[]>;
+  attemptsByCompanyKey: ReadonlyMap<string, DialAttemptSnapshot[]>;
+  attemptsByPhoneKey: ReadonlyMap<string, DialAttemptSnapshot[]>;
+  leasesByCompanyKey: ReadonlyMap<string, DialLeaseSnapshot>;
+};
+
+function appendToMap<T>(
+  map: Map<string, T[]>,
+  key: string,
+  value: T,
+) {
+  const rows = map.get(key);
+  if (rows) {
+    rows.push(value);
+  } else {
+    map.set(key, [value]);
+  }
+}
+
+export function indexDialCandidateEvidence(
+  source: DialCandidateSource,
+): DialCandidateEvidenceIndex {
+  const blocksByCompanyKey = new Map<string, DialBlockSnapshot[]>();
+  const blocksByPhoneKey = new Map<string, DialBlockSnapshot[]>();
+  const attemptsByCompanyKey = new Map<string, DialAttemptSnapshot[]>();
+  const attemptsByPhoneKey = new Map<string, DialAttemptSnapshot[]>();
+  const leasesByCompanyKey = new Map<string, DialLeaseSnapshot>();
+
+  for (const block of source.blocks) {
+    appendToMap(
+      block.scope === "COMPANY"
+        ? blocksByCompanyKey
+        : blocksByPhoneKey,
+      block.scopeKey,
+      block,
+    );
+  }
+  for (const attempt of source.attempts) {
+    appendToMap(
+      attemptsByCompanyKey,
+      attempt.companyKey,
+      attempt,
+    );
+    appendToMap(attemptsByPhoneKey, attempt.phoneKey, attempt);
+  }
+  for (const lease of source.leases) {
+    leasesByCompanyKey.set(lease.companyKey, lease);
+  }
+
+  return {
+    blocksByCompanyKey,
+    blocksByPhoneKey,
+    attemptsByCompanyKey,
+    attemptsByPhoneKey,
+    leasesByCompanyKey,
+  };
+}
+
+function uniqueAttempts(
+  companyAttempts: DialAttemptSnapshot[],
+  phoneAttempts: DialAttemptSnapshot[],
+) {
+  return [...new Set([...companyAttempts, ...phoneAttempts])];
+}
+
 function rejectedCandidate(input: {
   lead: DialCandidateLeadRecord;
   phone?: DialCandidatePhoneRecord;
@@ -104,6 +169,7 @@ export function buildDialCandidateSnapshot(input: {
 }): DialCandidateQuerySnapshot {
   const eligible: RankedDialCandidate[] = [];
   const rejected: RejectedDialCandidate[] = [];
+  const evidence = indexDialCandidateEvidence(input.source);
 
   for (const lead of input.source.leads) {
     if (lead.phoneNumbers.length === 0) {
@@ -131,14 +197,17 @@ export function buildDialCandidateSnapshot(input: {
           isPrimary: phone.isPrimary,
           lastSuccessAt: phone.lastConnectedAt,
         },
-        blocks: input.source.blocks,
-        attempts: input.source.attempts,
+        blocks: [
+          ...(evidence.blocksByCompanyKey.get(lead.companyKey) ??
+            []),
+          ...(evidence.blocksByPhoneKey.get(phone.phoneKey) ?? []),
+        ],
+        attempts: uniqueAttempts(
+          evidence.attemptsByCompanyKey.get(lead.companyKey) ?? [],
+          evidence.attemptsByPhoneKey.get(phone.phoneKey) ?? [],
+        ),
         activeLease:
-          input.source.leases.find(
-            (lease) =>
-              lease.companyKey === lead.companyKey &&
-              lease.expiresAt.getTime() > input.now.getTime(),
-          ) ?? null,
+          evidence.leasesByCompanyKey.get(lead.companyKey) ?? null,
         fuzzyCompanyConflict: lead.fuzzyCompanyConflict,
       });
 
@@ -223,6 +292,8 @@ const leadSelect = {
       id: true,
       name: true,
       type: true,
+      idNumberBlind: true,
+      deletedAt: true,
       dialPhoneNumbers: {
         orderBy: { id: "asc" },
         select: {
@@ -406,29 +477,28 @@ export async function queryDialCandidates(
               expiresAt: true,
             },
           }),
-      Promise.all(
-        leads.map(async (lead) => ({
-          clientId: lead.clientId,
-          conflict: await hasFuzzyCompanyDialConflict(
-            lead.clientId,
-            db,
-          ),
-        })),
+      findFuzzyCompanyDialConflictClientIds(
+        leads.map(
+          (lead): FuzzyCompanyConflictSource => ({
+            id: lead.client.id,
+            name: lead.client.name,
+            type: lead.client.type,
+            idNumberBlind: lead.client.idNumberBlind,
+            deletedAt: lead.client.deletedAt,
+          }),
+        ),
+        db,
       ),
     ]);
 
-  const conflictByClient = new Map(
-    conflicts.map((row) => [row.clientId, row.conflict]),
-  );
   const source: DialCandidateSource = {
     leads: leads.map((lead) => ({
       salesLeadId: lead.id,
       clientId: lead.clientId,
       clientName: lead.client.name,
-      clientType: lead.client.type,
       companyKey: companyKeyFromClientId(lead.clientId),
       fuzzyCompanyConflict:
-        conflictByClient.get(lead.clientId) ?? false,
+        conflicts.has(lead.clientId),
       phoneNumbers: lead.client.dialPhoneNumbers,
     })),
     blocks: blockRows,
