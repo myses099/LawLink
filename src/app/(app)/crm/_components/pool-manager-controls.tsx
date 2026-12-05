@@ -14,6 +14,8 @@ type LeadOption = {
 type OwnerOption = {
   id: string;
   name: string;
+  activeLeadCount: number;
+  capacity: number | null;
 };
 
 export function PoolManagerControls({
@@ -30,6 +32,8 @@ export function PoolManagerControls({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState(false);
+  const allSelected =
+    leads.length > 0 && selectedIds.length === leads.length;
 
   function toggle(leadId: string) {
     setSelectedIds((current) =>
@@ -37,6 +41,12 @@ export function PoolManagerControls({
         ? current.filter((id) => id !== leadId)
         : [...current, leadId],
     );
+    setError("");
+    setNotice("");
+  }
+
+  function toggleAll() {
+    setSelectedIds(allSelected ? [] : leads.map((lead) => lead.id));
     setError("");
     setNotice("");
   }
@@ -80,13 +90,27 @@ export function PoolManagerControls({
 
   return (
     <section className="rounded-[14px] border border-[var(--bd-default)] bg-card p-4">
-      <h2 className="text-sm font-semibold text-foreground">主管批量分配</h2>
+      <h2 className="text-sm font-semibold text-foreground">主管分配</h2>
       <p className="mt-1 text-xs text-[var(--t-muted)]">
-        选择一个或多个公海客户，并分配给具备客户经营权限的销售。
+        可选择单个或批量分配。销售名称后显示当前在跟数量和容量上限，满载销售不可继续分配。
       </p>
 
       <fieldset className="mt-3">
         <legend className="sr-only">选择公海客户</legend>
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <label className="flex min-h-11 items-center gap-2 text-xs font-medium text-foreground">
+            <input
+              type="checkbox"
+              checked={allSelected}
+              onChange={toggleAll}
+              aria-label="全选公海客户"
+            />
+            全选
+          </label>
+          <span className="text-xs text-[var(--t-muted)]" aria-live="polite">
+            已选 {selectedIds.length} / {leads.length}
+          </span>
+        </div>
         <div className="grid gap-2 sm:grid-cols-2">
           {leads.map((lead) => (
             <label
@@ -118,8 +142,20 @@ export function PoolManagerControls({
           >
             <option value="">选择销售</option>
             {owners.map((owner) => (
-              <option key={owner.id} value={owner.id}>
-                {owner.name}
+              <option
+                key={owner.id}
+                value={owner.id}
+                disabled={
+                  owner.capacity !== null &&
+                  owner.activeLeadCount >= owner.capacity
+                }
+              >
+                {owner.name} · 在跟 {owner.activeLeadCount}
+                {owner.capacity === null ? "" : ` / ${owner.capacity}`}
+                {owner.capacity !== null &&
+                owner.activeLeadCount >= owner.capacity
+                  ? " · 已满"
+                  : ""}
               </option>
             ))}
           </select>
@@ -149,6 +185,11 @@ export function PoolManagerControls({
           {notice}
         </p>
       ) : null}
+      {owners.length === 0 ? (
+        <p className="mt-3 text-xs text-[var(--amber)]" role="status">
+          当前没有可接收客户且具备客户经营权限的销售账号。
+        </p>
+      ) : null}
 
       <button
         type="button"
@@ -161,7 +202,9 @@ export function PoolManagerControls({
         ) : (
           <Send aria-hidden="true" size={16} />
         )}
-        批量分配
+        {selectedIds.length > 0
+          ? `分配 ${selectedIds.length} 个客户`
+          : "分配客户"}
       </button>
     </section>
   );

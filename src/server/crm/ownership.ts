@@ -79,16 +79,55 @@ async function validateTargetOwner(ownerId: string) {
   assertAssignableOwner({ active: target.active, ...resolved });
 }
 
-async function firstFollowUpDueAt(
+async function assignmentPolicy(
   tx: Prisma.TransactionClient,
   now: Date,
-): Promise<Date> {
+): Promise<{ dueAt: Date; maxActiveLeads: number | null }> {
   const rule = await tx.leadPoolRule.findUnique({
     where: { id: "default" },
-    select: { firstFollowUpHours: true },
+    select: { firstFollowUpHours: true, maxActiveLeads: true },
   });
   if (!rule) throw new ActionError("公海规则尚未初始化");
-  return new Date(now.getTime() + rule.firstFollowUpHours * 3_600_000);
+  return {
+    dueAt: new Date(now.getTime() + rule.firstFollowUpHours * 3_600_000),
+    maxActiveLeads: rule.maxActiveLeads ?? null,
+  };
+}
+
+async function assertOwnerCapacity(
+  tx: Prisma.TransactionClient,
+  ownerId: string,
+  additionalCount: number,
+  maxActiveLeads: number | null,
+) {
+  if (maxActiveLeads === null || additionalCount <= 0) return;
+  const activeCount = await tx.salesLead.count({
+    where: { ownerId, closedAt: null },
+  });
+  if (activeCount + additionalCount > maxActiveLeads) {
+    throw new ActionError(
+      `目标销售当前在跟 ${activeCount} 个客户，单人在跟上限为 ${maxActiveLeads} 个，无法再分配 ${additionalCount} 个客户`,
+    );
+  }
+}
+
+async function notifyAssignedOwner(
+  tx: Prisma.TransactionClient,
+  ownerId: string,
+  count: number,
+) {
+  if (count <= 0) return;
+  await tx.notification.create({
+    data: {
+      userId: ownerId,
+      type: "TASK_ASSIGNED",
+      priority: "HIGH",
+      title: "公海客户已分配",
+      content: `主管为您分配了 ${count} 个公海客户，请及时完成首次有效跟进。`,
+      href: "/crm/leads",
+      refType: "CrmPoolAssignment",
+    },
+  });
 }
 
 export async function assignSalesLead(input: {
@@ -127,7 +166,8 @@ export async function assignSalesLead(input: {
       throw new ActionError("该销售机会已分配给目标负责人");
     }
 
-    const dueAt = await firstFollowUpDueAt(tx, now);
+    const { dueAt, maxActiveLeads } = await assignmentPolicy(tx, now);
+    await assertOwnerCapacity(tx, data.ownerId, 1, maxActiveLeads);
     const changed = await tx.salesLead.updateMany({
       where: { id: data.salesLeadId, revision: lead.revision, closedAt: null },
       data: {
@@ -167,6 +207,7 @@ export async function assignSalesLead(input: {
         firstFollowUpDueAt: dueAt.toISOString(),
       },
     });
+    await notifyAssignedOwner(tx, data.ownerId, 1);
     await finishOperation(tx, session.user.id, data.operationId, {
       id: data.salesLeadId,
       ownerId: data.ownerId,
@@ -212,9 +253,18 @@ export async function bulkAssignSalesLeads(input: {
       }
     }
 
-    const dueAt = await firstFollowUpDueAt(tx, now);
+    const { dueAt, maxActiveLeads } = await assignmentPolicy(tx, now);
+    const assignableLeads = leads.filter(
+      (row) => row.ownerId !== data.ownerId,
+    );
+    await assertOwnerCapacity(
+      tx,
+      data.ownerId,
+      assignableLeads.length,
+      maxActiveLeads,
+    );
     let changedCount = 0;
-    for (const lead of leads.filter((row) => row.ownerId !== data.ownerId)) {
+    for (const lead of assignableLeads) {
       const changed = await tx.salesLead.updateMany({
         where: { id: lead.id, revision: lead.revision, closedAt: null },
         data: {
@@ -254,6 +304,7 @@ export async function bulkAssignSalesLeads(input: {
         changedCount,
       },
     });
+    await notifyAssignedOwner(tx, data.ownerId, changedCount);
     return { count: changedCount };
   });
 

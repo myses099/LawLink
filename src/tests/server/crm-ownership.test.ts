@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => {
       findFirst: vi.fn(),
       findMany: vi.fn(),
       updateMany: vi.fn(),
+      count: vi.fn(),
     },
     salesLeadOwnershipEvent: {
       create: vi.fn(),
@@ -19,6 +20,9 @@ const mocks = vi.hoisted(() => {
       updateMany: vi.fn(),
     },
     auditLog: {
+      create: vi.fn(),
+    },
+    notification: {
       create: vi.fn(),
     },
   };
@@ -137,6 +141,7 @@ describe("销售机会所有权操作", () => {
     mocks.tx.salesLead.findFirst.mockResolvedValue(lead());
     mocks.tx.salesLead.findMany.mockResolvedValue([lead()]);
     mocks.tx.salesLead.updateMany.mockResolvedValue({ count: 1 });
+    mocks.tx.salesLead.count.mockResolvedValue(0);
     mocks.tx.salesLeadOwnershipEvent.create.mockResolvedValue({});
     mocks.tx.leadPoolRule.findUnique.mockResolvedValue({
       version: 3,
@@ -144,6 +149,7 @@ describe("销售机会所有权操作", () => {
     });
     mocks.tx.clientFollowUp.updateMany.mockResolvedValue({ count: 0 });
     mocks.tx.auditLog.create.mockResolvedValue({});
+    mocks.tx.notification.create.mockResolvedValue({});
     mocks.finishOperation.mockResolvedValue(undefined);
   });
 
@@ -187,6 +193,32 @@ describe("销售机会所有权操作", () => {
       OPERATION_ID,
       { id: LEAD_ID, ownerId: OTHER_USER_ID },
     );
+    expect(mocks.tx.notification.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        userId: OTHER_USER_ID,
+        type: "TASK_ASSIGNED",
+        title: "公海客户已分配",
+      }),
+    });
+  });
+
+  it("目标销售达到在跟容量上限时拒绝分配", async () => {
+    mocks.tx.leadPoolRule.findUnique.mockResolvedValue({
+      version: 3,
+      firstFollowUpHours: 24,
+      maxActiveLeads: 1,
+    });
+    mocks.tx.salesLead.count.mockResolvedValue(1);
+
+    await expect(
+      assignSalesLead({
+        salesLeadId: LEAD_ID,
+        ownerId: OTHER_USER_ID,
+        reason: "主管分配",
+        operationId: OPERATION_ID,
+      }),
+    ).rejects.toThrow("单人在跟上限为 1 个");
+    expect(mocks.tx.salesLead.updateMany).not.toHaveBeenCalled();
   });
 
   it("目标账号停用时分配失败且不写销售机会", async () => {

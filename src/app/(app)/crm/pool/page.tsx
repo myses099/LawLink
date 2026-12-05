@@ -30,7 +30,7 @@ export default async function CrmPoolPage() {
     }),
     prisma.leadPoolRule.findUnique({
       where: { id: "default" },
-      select: { firstFollowUpHours: true },
+      select: { firstFollowUpHours: true, maxActiveLeads: true },
     }),
     canManage
       ? prisma.user.findMany({
@@ -60,6 +60,33 @@ export default async function CrmPoolPage() {
         )
       ).filter((owner): owner is { id: string; name: string } => Boolean(owner))
     : [];
+  const activeLeadCounts =
+    canManage && owners.length > 0
+      ? await prisma.salesLead.groupBy({
+          by: ["ownerId"],
+          where: {
+            ownerId: { in: owners.map((owner) => owner.id) },
+            closedAt: null,
+          },
+          _count: { _all: true },
+        })
+      : [];
+  const activeLeadCountByOwner = new Map(
+    activeLeadCounts
+      .filter(
+        (
+          row,
+        ): row is typeof row & {
+          ownerId: string;
+        } => row.ownerId !== null,
+      )
+      .map((row) => [row.ownerId, row._count._all]),
+  );
+  const ownerOptions = owners.map((owner) => ({
+    ...owner,
+    activeLeadCount: activeLeadCountByOwner.get(owner.id) ?? 0,
+    capacity: rule?.maxActiveLeads ?? null,
+  }));
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -82,7 +109,7 @@ export default async function CrmPoolPage() {
             id: lead.id,
             clientName: lead.client.name,
           }))}
-          owners={owners}
+          owners={ownerOptions}
         />
       ) : null}
 
