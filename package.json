@@ -19,6 +19,7 @@
     "test:crm-counter-postgres": "node scripts/test-crm-counter-postgres.mjs",
     "test:crm-customer-entry-postgres": "node scripts/test-crm-counter-postgres.mjs",
     "test:crm-dialer-postgres": "node scripts/test-crm-dialer-postgres.mjs",
+    "test:crm-dialer-e2e": "tsx scripts/verify-crm-dialer-flow.ts",
     "test": "vitest",
     "test:run": "vitest run"
   },
