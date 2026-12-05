@@ -6,7 +6,7 @@ import {
   CrmPhoneType,
   PrismaClient,
 } from "@prisma/client";
-import { afterAll, beforeAll, describe, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const configuredUrl =
   process.env.CRM_DIALER_TEST_DATABASE_URL?.trim() ?? "";
@@ -56,7 +56,8 @@ type Fixtures = {
   clients: { first: string; second: string };
   contacts: { first: string; second: string };
   leads: { first: string; second: string };
-  sessions: { first: string; second: string };
+  devices: { first: string; second: string };
+  sessions: { first: string; second: string; third: string };
   commands: {
     first: string;
     second: string;
@@ -262,11 +263,17 @@ describe.skipIf(!configuredUrl)(
           },
         }),
       ]);
-      const [firstSession, secondSession] = await Promise.all([
+      const [firstSession, secondSession, thirdSession] = await Promise.all([
         prisma.crmDialSession.create({
           data: {
             startedById: firstUser.id,
             deviceId: firstDevice.id,
+          },
+        }),
+        prisma.crmDialSession.create({
+          data: {
+            startedById: secondUser.id,
+            deviceId: secondDevice.id,
           },
         }),
         prisma.crmDialSession.create({
@@ -431,6 +438,10 @@ describe.skipIf(!configuredUrl)(
           eventOperationId: `attempt-a-${runId}`,
         },
       });
+      await prisma.crmDialSession.update({
+        where: { id: secondSession.id },
+        data: { currentCommandId: thirdCommand.id },
+      });
       const [firstLease, secondLease] = await Promise.all([
         prisma.crmCompanyLease.create({
           data: {
@@ -454,7 +465,12 @@ describe.skipIf(!configuredUrl)(
         clients: { first: firstClient.id, second: secondClient.id },
         contacts: { first: firstContact.id, second: secondContact.id },
         leads: { first: firstLead.id, second: secondLead.id },
-        sessions: { first: firstSession.id, second: secondSession.id },
+        devices: { first: firstDevice.id, second: secondDevice.id },
+        sessions: {
+          first: firstSession.id,
+          second: secondSession.id,
+          third: thirdSession.id,
+        },
         commands: {
           first: firstCommand.id,
           second: secondCommand.id,
@@ -631,6 +647,101 @@ describe.skipIf(!configuredUrl)(
           fixtures.attempts.first,
           hash(`invalid-attempt-phone-${randomUUID()}`),
         ],
+      );
+    });
+
+    it("拒绝新 session 的 currentCommandId 指向其他会话", async () => {
+      await expectDatabaseRejection("CrmDialSession", fixtures.sessions.second, {
+        id: randomUUID(),
+        currentCommandId: fixtures.commands.first,
+      });
+    });
+
+    it("拒绝更新 session.currentCommandId 指向其他会话", async () => {
+      await expectDatabaseUpdateRejection(
+        "CrmDialSession",
+        'UPDATE "CrmDialSession" SET "currentCommandId" = $2 WHERE "id" = $1',
+        [fixtures.sessions.second, fixtures.commands.first],
+      );
+    });
+
+    it("拒绝更新 command 的会话和设备破坏 session 当前指针", async () => {
+      await expectDatabaseUpdateRejection(
+        "CrmDialCommand",
+        'UPDATE "CrmDialCommand" SET "sessionId" = $2, "deviceId" = $3 WHERE "id" = $1',
+        [
+          fixtures.commands.third,
+          fixtures.sessions.third,
+          fixtures.devices.second,
+        ],
+      );
+    });
+
+    it("phone companyKey 更新会等待 command 的 FOR SHARE 并在提交后拒绝", async () => {
+      let markLocked: () => void = () => undefined;
+      let releaseLock: () => void = () => undefined;
+      const lockAcquired = new Promise<void>((resolve) => {
+        markLocked = resolve;
+      });
+      const holdLock = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+
+      const firstTransaction = prisma
+        .$transaction(
+          async (tx) => {
+            await tx.$executeRawUnsafe(
+              'UPDATE "CrmDialCommand" SET "companyKey" = "companyKey" WHERE "id" = $1',
+              fixtures.commands.second,
+            );
+            markLocked();
+            await holdLock;
+          },
+          { timeout: 10_000 },
+        )
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+
+      await lockAcquired;
+      let secondSettled = false;
+      const secondTransaction = prisma
+        .$transaction(
+          async (tx) => {
+            await tx.$executeRawUnsafe(
+              'UPDATE "CrmPhoneNumber" SET "companyKey" = $2 WHERE "id" = $1',
+              fixtures.phones.second,
+              fixtures.companyKeys.unrelated,
+            );
+          },
+          { timeout: 10_000 },
+        )
+        .then(
+          () => {
+            secondSettled = true;
+            return null;
+          },
+          (error: unknown) => {
+            secondSettled = true;
+            return error;
+          },
+        );
+
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const blockedBeforeCommit = !secondSettled;
+      releaseLock();
+      const firstError = await firstTransaction;
+      const rejection = await secondTransaction;
+
+      expect(firstError).toBeNull();
+      expect(blockedBeforeCommit).toBe(true);
+      if (!rejection) {
+        throw new Error("CrmPhoneNumber 并发更新未被拒绝");
+      }
+      assertDatabaseConstraintRejection(
+        rejection,
+        "CrmPhoneNumber 并发更新",
       );
     });
   },

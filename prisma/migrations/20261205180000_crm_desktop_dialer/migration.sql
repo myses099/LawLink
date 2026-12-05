@@ -255,6 +255,8 @@ CREATE UNIQUE INDEX "CrmDialCommand_id_sessionId_companyKey_key" ON "CrmDialComm
 CREATE UNIQUE INDEX "CrmDialCommand_id_companyKey_phoneKey_key" ON "CrmDialCommand"("id", "companyKey", "phoneKey");
 CREATE INDEX "CrmDialCommand_deviceId_status_expiresAt_idx" ON "CrmDialCommand"("deviceId", "status", "expiresAt");
 CREATE INDEX "CrmDialCommand_sessionId_status_idx" ON "CrmDialCommand"("sessionId", "status");
+CREATE INDEX "CrmDialCommand_salesLeadId_clientId_idx" ON "CrmDialCommand"("salesLeadId", "clientId");
+CREATE INDEX "CrmDialCommand_phoneNumberId_clientId_idx" ON "CrmDialCommand"("phoneNumberId", "clientId");
 CREATE INDEX "CrmDialCommand_companyKey_status_expiresAt_idx" ON "CrmDialCommand"("companyKey", "status", "expiresAt");
 CREATE INDEX "CrmDialCommand_clientId_status_idx" ON "CrmDialCommand"("clientId", "status");
 CREATE UNIQUE INDEX "CrmDialAttempt_commandId_key" ON "CrmDialAttempt"("commandId");
@@ -322,11 +324,62 @@ BEGIN
     AND "clientId" = NEW."clientId"
     AND "companyKey" = NEW."companyKey"
     AND "phoneKey" = NEW."phoneKey"
-  FOR KEY SHARE;
+  FOR SHARE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'CrmDialCommand phoneNumber client/company/phone mismatch'
       USING ERRCODE = '23503',
             CONSTRAINT = 'CrmDialCommand_phoneNumber_scope_consistency';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_session_current_command()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW."currentCommandId" IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  PERFORM 1
+  FROM "CrmDialCommand"
+  WHERE "id" = NEW."currentCommandId"
+    AND "sessionId" = NEW."id"
+    AND "deviceId" = NEW."deviceId"
+  FOR KEY SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CrmDialSession currentCommandId belongs to another session'
+      USING ERRCODE = '23503',
+            CONSTRAINT = 'CrmDialSession_current_command_consistency';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_command_session_pointer()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW."sessionId" IS DISTINCT FROM OLD."sessionId"
+     OR NEW."deviceId" IS DISTINCT FROM OLD."deviceId" THEN
+    PERFORM 1
+    FROM "CrmDialSession"
+    WHERE "currentCommandId" = OLD."id"
+      AND (
+        "id" <> NEW."sessionId"
+        OR "deviceId" <> NEW."deviceId"
+      )
+    FOR SHARE;
+    IF FOUND THEN
+      RAISE EXCEPTION 'CrmDialCommand session/device change would break current pointer'
+        USING ERRCODE = '23503',
+              CONSTRAINT = 'CrmDialCommand_session_pointer_consistency';
+    END IF;
   END IF;
 
   RETURN NEW;
@@ -559,6 +612,18 @@ BEFORE INSERT OR UPDATE OF
 ON "CrmDialCommand"
 FOR EACH ROW
 EXECUTE FUNCTION lawlink_validate_crm_dial_command_refs();
+
+CREATE TRIGGER "CrmDialSession_current_command_consistency"
+BEFORE INSERT OR UPDATE OF "id", "currentCommandId", "deviceId"
+ON "CrmDialSession"
+FOR EACH ROW
+EXECUTE FUNCTION lawlink_validate_crm_dial_session_current_command();
+
+CREATE TRIGGER "CrmDialCommand_session_pointer_consistency"
+BEFORE UPDATE OF "id", "sessionId", "deviceId"
+ON "CrmDialCommand"
+FOR EACH ROW
+EXECUTE FUNCTION lawlink_validate_crm_dial_command_session_pointer();
 
 CREATE TRIGGER "CrmDialSession_command_consistency"
 BEFORE UPDATE OF "id", "deviceId"

@@ -484,6 +484,16 @@ Run Kotlin unit tests on an Android SDK host and `:app:assembleDebug`.
 - A device token cannot read another user’s command.
 - The returned phone never appears in logs or audit detail.
 
+**Production migration lock preflight:**
+
+The Task 2 migration adds composite unique indexes to existing `Contact` and
+`SalesLead` tables. Plain `CREATE UNIQUE INDEX` can hold write-blocking locks
+for the duration of the build on production-sized tables. Task 10 and the
+release handoff must record row counts and bloat, rehearse the migration on a
+production-sized clone, define the maintenance window and lock timeout, and
+decide whether a separately approved concurrent-index migration is required.
+Do not change the Task 2 migration execution method until that handoff review.
+
 **Step 1: Write failing PostgreSQL/E2E tests**
 
 Use isolated schemas and synthetic data only.
@@ -519,6 +529,8 @@ and production build.
 - Test phone matrix template.
 - Known limits: phone must stay online; no recording; no iPhone; no fixed lines.
 - Rollback: disable setting and revoke devices without schema rollback.
+- Contact/SalesLead composite unique-index lock assessment and approved
+  production maintenance procedure.
 - Production remains untouched until a separate deploy instruction.
 
 **Step 1: Dispatch overall spec reviewer**

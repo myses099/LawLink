@@ -321,6 +321,8 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
     for (const indexName of [
       "CrmDialCommand_deviceId_status_expiresAt_idx",
       "CrmDialCommand_sessionId_status_idx",
+      "CrmDialCommand_salesLeadId_clientId_idx",
+      "CrmDialCommand_phoneNumberId_clientId_idx",
       "CrmDialAttempt_companyKey_startedAt_idx",
       "CrmDialAttempt_phoneKey_startedAt_idx",
       "CrmPhoneNumber_clientId_autoDialAllowed_phoneType_active_idx",
@@ -356,6 +358,8 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
       `CREATE OR REPLACE FUNCTION lawlink_validate_crm_company_lease_refs()`,
       `CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_attempt_refs()`,
       `CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_command_attempts()`,
+      `CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_session_current_command()`,
+      `CREATE OR REPLACE FUNCTION lawlink_validate_crm_dial_command_session_pointer()`,
       `CREATE OR REPLACE FUNCTION lawlink_validate_crm_phone_number_client()`,
       `CREATE OR REPLACE FUNCTION lawlink_validate_crm_contact_phone_clients()`,
       `CREATE TRIGGER "CrmDialCommand_cross_subject_consistency"`,
@@ -366,6 +370,8 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
       `CREATE TRIGGER "CrmCompanyLease_command_scope_consistency"`,
       `CREATE TRIGGER "CrmDialAttempt_command_consistency"`,
       `CREATE TRIGGER "CrmDialCommand_attempt_consistency"`,
+      `CREATE TRIGGER "CrmDialSession_current_command_consistency"`,
+      `CREATE TRIGGER "CrmDialCommand_session_pointer_consistency"`,
       `CREATE TRIGGER "CrmPhoneNumber_contact_client_consistency"`,
       `CREATE TRIGGER "Contact_phone_number_client_consistency"`,
     ]) {
@@ -377,6 +383,8 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
       `BEFORE UPDATE OF "id", "clientId", "companyKey", "phoneKey" ON "CrmPhoneNumber"`,
       `BEFORE INSERT OR UPDATE OF "commandId", "companyKey", "phoneKey" ON "CrmDialAttempt"`,
       `BEFORE UPDATE OF "id", "companyKey", "phoneKey" ON "CrmDialCommand"`,
+      `BEFORE INSERT OR UPDATE OF "id", "currentCommandId", "deviceId" ON "CrmDialSession"`,
+      `BEFORE UPDATE OF "id", "sessionId", "deviceId" ON "CrmDialCommand"`,
       `AND "companyKey" = NEW."companyKey"`,
       `AND "phoneKey" = NEW."phoneKey"`,
       `NEW."companyKey" IS DISTINCT FROM OLD."companyKey"`,
@@ -384,6 +392,9 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
       `"companyKey" <> NEW."companyKey"`,
       `AND "companyKey" = NEW."companyKey" AND "phoneKey" = NEW."phoneKey"`,
       `"companyKey" <> NEW."companyKey" OR "phoneKey" <> NEW."phoneKey"`,
+      `AND "sessionId" = NEW."id" AND "deviceId" = NEW."deviceId"`,
+      `WHERE "currentCommandId" = OLD."id" AND ( "id" <> NEW."sessionId" OR "deviceId" <> NEW."deviceId" )`,
+      `AND "phoneKey" = NEW."phoneKey" FOR SHARE`,
     ]) {
       expect(compact).toContain(coverage);
     }

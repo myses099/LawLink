@@ -1171,6 +1171,8 @@ model CrmDialCommand {
 
   @@index([deviceId, status, expiresAt])
   @@index([sessionId, status])
+  @@index([salesLeadId, clientId])
+  @@index([phoneNumberId, clientId])
   @@index([companyKey, status, expiresAt])
   @@index([clientId, status])
   @@unique([id, clientId])
