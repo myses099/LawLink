@@ -2,7 +2,7 @@
 
 > 更新：2026-12-06  
 > 分支：`feature/crm-desktop-dialer-phase1`  
-> 代码基线：`7e11a3d` 及本验收提交  
+> 代码基线：`9fd85a7`、Android 复核修复 `99bd696`
 > 生产状态：未部署、未迁移、未修改生产数据
 
 ## 1. 交付范围
@@ -40,14 +40,17 @@
 | `16cdd56` | 迟到事件、投诉收口与会话隔离 |
 | `51c6287` | 投诉真实入口和 `CALL_ENDED` 回归 |
 | `7e11a3d` | Kotlin 外呼服务、加密、CallLog 匹配和 APK |
+| `9fd85a7` | PostgreSQL 端到端、迁移预检和一期验收 |
+| `99bd696` | 安卓状态机、后台拨号、暂停恢复和安全复核修复 |
 
 ## 3. 自动验证结果
 
 ### 3.1 桌面端与业务单元/组件
 
-- 外呼相关 Vitest：`68 passed`。
+- 全量 Vitest：`2501 passed`、`91 skipped`；`232` 个测试文件通过、
+  `11` 个测试文件跳过。
 - 覆盖权限、在线门禁、当前/待处理双通话、60 秒四项操作、负责人后补、
-  只读账号、导航、迟到事件、投诉、会话隔离和 Android 契约。
+  只读账号、导航、迟到事件、投诉、会话隔离、暂停会话恢复和 Android 契约。
 - `npx tsc --noEmit`：通过。
 - `npm run lint -- --quiet`：通过。
 
@@ -93,20 +96,30 @@ CRM_DIALER_E2E=PASS
 
 结果：
 
-- Kotlin `CallLogMatcherTest`：7 passed。
-- Android 样板单测：1 passed。
-- Android Lint：通过。
+- Android JUnit：19 passed、0 failed、0 error。
+  - `CallLogMatcherTest`：8 passed。
+  - `CallMonitorPolicyTest`：3 passed。
+  - `CallTimingTest`：3 passed。
+  - `DialerApiTest`：1 passed。
+  - `DialErrorPolicyTest`：3 passed。
+  - Android 样板单测：1 passed。
+- Android Lint：0 error、14 个 Capacitor 模板资源 warning。
 - `assembleDebug`：通过。
+- `assembleDebugAndroidTest`：通过。
 - 调试 APK：
   `D:\LawLinkAndroidBuild\app\outputs\apk\debug\app-debug.apk`
 - APK SHA-256：
-  `A04F4C8266EC155C93509510BC4391C6B93A950DBCBD68DC76285A1135CBE261`
+  `032BF3B71E46F5B79A0FE42F43BB2F5B4492B70648EDDF53FCD77ED1574900AD`
 
 APK 验证：
 
 - applicationId：`cn.hlhlawyer.lawlink.dialer`
 - 前台服务：`OutboundDialService`，`specialUse`，非导出。
-- 应用自声明权限为七项；APK 另含 AndroidX 自动生成的签名级
+- `android:allowBackup="false"`，不备份 Keystore 保护的设备凭证。
+- 状态机严格按 `PENDING → RECEIVED → DIALING → CALL_ENDED → COMPLETED`
+  推进；基础模式不会把振铃猜测为接通。
+- 长通话使用独立心跳线程，电脑端不会因主轮询线程正在通话而误判离线。
+- 应用自声明权限为八项；APK 另含 AndroidX 自动生成的签名级
   `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，不是用户隐私权限。
 - 无通讯录、短信、录音权限。
 
@@ -128,8 +141,9 @@ MDM / Device Owner 或受控安装器加入白名单后，才应授予该权限�
 
 未获得 `READ_CALL_LOG` 时：
 
-- 自动拨号、60 秒暂停和电脑端快捷处理仍可用。
-- 技术结果用系统通话状态和计时估算。
+- 自动拨号、手动暂停、通话结束回调和电脑端快捷处理仍可用。
+- 系统无法区分振铃与真正接通，因此不自动触发 60 秒微信暂停。
+- 技术结果保守回写 `UNKNOWN`，不猜测接通或未接。
 - 页面和部署文档明确提示精度降级。
 - 不申请默认电话应用角色，不接管系统拨号盘。
 
@@ -140,9 +154,11 @@ MDM / Device Owner 或受控安装器加入白名单后，才应授予该权限�
 3. 在电脑端 `/crm/call-console` 生成一次性配对码。
 4. 手机输入 12 位配对码并绑定。
 5. 点击“授予电话与通知权限”。
-6. 精确模式设备由 MDM 预先授权 `READ_CALL_LOG`，然后再授予通话记录权限。
-7. 点击“启动外呼服务”，保持联网和前台服务通知。
-8. 回电脑端选择在线手机并开始自动外呼。
+6. Android 10 及以上点击“开启后台拨号权限”，在系统设置中允许
+   “显示在其他应用上层”；App 不会绘制悬浮内容。
+7. 精确模式设备由 MDM 预先授权 `READ_CALL_LOG`，然后再授予通话记录权限。
+8. 点击“启动外呼服务”，保持联网和前台服务通知。
+9. 回电脑端选择在线手机并开始自动外呼。
 
 ## 6. 真机测试矩阵
 
@@ -151,10 +167,12 @@ MDM / Device Owner 或受控安装器加入白名单后，才应授予该权限�
 | 项目 | 华为/荣耀 | 小米 | OPPO/vivo | 三星 |
 |---|---:|---:|---:|---:|
 | 首次权限引导 | [ ] | [ ] | [ ] | [ ] |
+| 后台拨号设置 | [ ] | [ ] | [ ] | [ ] |
 | 精确 CallLog 模式 | [ ] | [ ] | [ ] | [ ] |
 | 基础模式降级 | [ ] | [ ] | [ ] | [ ] |
 | 锁屏自动拨号 | [ ] | [ ] | [ ] | [ ] |
 | 双卡默认 SIM | [ ] | [ ] | [ ] | [ ] |
+| 长通话保持在线 | [ ] | [ ] | [ ] | [ ] |
 | 60 秒暂停 | [ ] | [ ] | [ ] | [ ] |
 | 撤销设备停止 | [ ] | [ ] | [ ] | [ ] |
 | 断网补传 | [ ] | [ ] | [ ] | [ ] |
@@ -195,8 +213,10 @@ MDM / Device Owner 或受控安装器加入白名单后，才应授予该权限�
 ## 9. 已知限制
 
 - 手机必须保持联网和外呼服务运行。
+- Android 10 及以上必须由销售主动开启“显示在其他应用上层”的后台拨号权限。
 - 精确结果依赖受管设备的 `READ_CALL_LOG` 授权。
 - 基础模式的结果精度低于 CallLog 模式。
+- 后台界面启动仍需在华为/荣耀、小米、OPPO/vivo、三星代表机型上逐项验收。
 - 当前未完成实体手机兼容性验收。
 - 当前仅交付调试 APK；正式分发必须配置公司 release keystore。
 - 生产数据库迁移和生产发布仍需单独授权。
