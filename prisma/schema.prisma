@@ -1031,7 +1031,7 @@ model CrmDialSettings {
   workdayStartMinute            Int      @default(540)
   workdayEndMinute              Int      @default(1080)
   lunchStartMinute              Int      @default(720)
-  lunchEndMinute                Int      @default(810)
+  lunchEndMinute                Int      @default(840)
   companyIntervalMinutes        Int      @default(60)
   companyDistinctNumberLimit24h Int      @default(2)
   companyAttemptLimit24h        Int      @default(3)

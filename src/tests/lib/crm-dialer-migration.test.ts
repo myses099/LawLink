@@ -297,7 +297,7 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
       `CONSTRAINT "CrmDialSettings_singleton" CHECK ("id" = 'default')`,
     );
     expect(compact).toContain(
-      `INSERT INTO "CrmDialSettings" ("id", "enabled", "timezone", "autoDialMobileOnly", "workdayStartMinute", "workdayEndMinute", "lunchStartMinute", "lunchEndMinute", "companyIntervalMinutes", "companyDistinctNumberLimit24h", "companyAttemptLimit24h", "unansweredLimit24h", "unansweredIntervalMinutes", "phoneAttemptLimit72h", "rateLimitCooldownDays", "shortCallThresholdSeconds", "wechatPauseSeconds", "wechatBlockDays", "refusalBlockDays", "temporaryRefusalBlockDays", "connectedCooldownHours", "defaultFollowUpDays", "commandTimeoutSeconds", "companyLeaseSeconds", "sessionIdleTimeoutMinutes") VALUES ('default', true, 'Asia/Shanghai', true, 540, 1080, 720, 810, 60, 2, 3, 2, 240, 3, 7, 10, 60, 14, 90, 30, 24, 3, 30, 180, 30) ON CONFLICT ("id") DO NOTHING;`,
+      `INSERT INTO "CrmDialSettings" ("id", "enabled", "timezone", "autoDialMobileOnly", "workdayStartMinute", "workdayEndMinute", "lunchStartMinute", "lunchEndMinute", "companyIntervalMinutes", "companyDistinctNumberLimit24h", "companyAttemptLimit24h", "unansweredLimit24h", "unansweredIntervalMinutes", "phoneAttemptLimit72h", "rateLimitCooldownDays", "shortCallThresholdSeconds", "wechatPauseSeconds", "wechatBlockDays", "refusalBlockDays", "temporaryRefusalBlockDays", "connectedCooldownHours", "defaultFollowUpDays", "commandTimeoutSeconds", "companyLeaseSeconds", "sessionIdleTimeoutMinutes") VALUES ('default', true, 'Asia/Shanghai', true, 540, 1080, 720, 840, 60, 2, 3, 2, 240, 3, 7, 10, 60, 14, 90, 30, 24, 3, 30, 180, 30) ON CONFLICT ("id") DO NOTHING;`,
     );
   });
 
@@ -309,7 +309,7 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
       ["workdayStartMinute", 540],
       ["workdayEndMinute", 1080],
       ["lunchStartMinute", 720],
-      ["lunchEndMinute", 810],
+      ["lunchEndMinute", 840],
       ["companyIntervalMinutes", 60],
       ["companyDistinctNumberLimit24h", 2],
       ["companyAttemptLimit24h", 3],

@@ -20,7 +20,7 @@ CREATE TABLE "CrmDialSettings" (
   "workdayStartMinute" INTEGER NOT NULL DEFAULT 540,
   "workdayEndMinute" INTEGER NOT NULL DEFAULT 1080,
   "lunchStartMinute" INTEGER NOT NULL DEFAULT 720,
-  "lunchEndMinute" INTEGER NOT NULL DEFAULT 810,
+  "lunchEndMinute" INTEGER NOT NULL DEFAULT 840,
   "companyIntervalMinutes" INTEGER NOT NULL DEFAULT 60,
   "companyDistinctNumberLimit24h" INTEGER NOT NULL DEFAULT 2,
   "companyAttemptLimit24h" INTEGER NOT NULL DEFAULT 3,
@@ -279,7 +279,7 @@ ALTER TABLE "CrmDialBlock" ADD CONSTRAINT "CrmDialBlock_clearedById_fkey" FOREIG
 ALTER TABLE "CrmCompanyLease" ADD CONSTRAINT "CrmCompanyLease_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "CrmDialSession"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 ALTER TABLE "CrmCompanyLease" ADD CONSTRAINT "CrmCompanyLease_commandId_fkey" FOREIGN KEY ("commandId") REFERENCES "CrmDialCommand"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
-INSERT INTO "CrmDialSettings" ("id", "enabled", "timezone", "autoDialMobileOnly", "workdayStartMinute", "workdayEndMinute", "lunchStartMinute", "lunchEndMinute", "companyIntervalMinutes", "companyDistinctNumberLimit24h", "companyAttemptLimit24h", "unansweredLimit24h", "unansweredIntervalMinutes", "phoneAttemptLimit72h", "rateLimitCooldownDays", "shortCallThresholdSeconds", "wechatPauseSeconds", "wechatBlockDays", "refusalBlockDays", "temporaryRefusalBlockDays", "connectedCooldownHours", "defaultFollowUpDays", "commandTimeoutSeconds", "companyLeaseSeconds", "sessionIdleTimeoutMinutes") VALUES ('default', true, 'Asia/Shanghai', true, 540, 1080, 720, 810, 60, 2, 3, 2, 240, 3, 7, 10, 60, 14, 90, 30, 24, 3, 30, 180, 30) ON CONFLICT ("id") DO NOTHING;
+INSERT INTO "CrmDialSettings" ("id", "enabled", "timezone", "autoDialMobileOnly", "workdayStartMinute", "workdayEndMinute", "lunchStartMinute", "lunchEndMinute", "companyIntervalMinutes", "companyDistinctNumberLimit24h", "companyAttemptLimit24h", "unansweredLimit24h", "unansweredIntervalMinutes", "phoneAttemptLimit72h", "rateLimitCooldownDays", "shortCallThresholdSeconds", "wechatPauseSeconds", "wechatBlockDays", "refusalBlockDays", "temporaryRefusalBlockDays", "connectedCooldownHours", "defaultFollowUpDays", "commandTimeoutSeconds", "companyLeaseSeconds", "sessionIdleTimeoutMinutes") VALUES ('default', true, 'Asia/Shanghai', true, 540, 1080, 720, 840, 60, 2, 3, 2, 240, 3, 7, 10, 60, 14, 90, 30, 24, 3, 30, 180, 30) ON CONFLICT ("id") DO NOTHING;
 
 -- 成功路径不泄漏 session 级锁超时；失败时连接关闭会释放。
 RESET lock_timeout;
