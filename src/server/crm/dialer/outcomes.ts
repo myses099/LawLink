@@ -205,6 +205,7 @@ export async function recordDialBusinessResultTx(
           technicalResult: true,
           businessResult: true,
           resultRecordedAt: true,
+          reachedDecisionMaker: true,
         },
       },
     },
@@ -248,8 +249,12 @@ export async function recordDialBusinessResultTx(
     where: { id: command.attempt.id },
     data: {
       businessResult: input.result,
-      reachedDecisionMaker:
-        input.reachedDecisionMaker ?? false,
+      ...(input.reachedDecisionMaker === undefined
+        ? {}
+        : {
+            reachedDecisionMaker:
+              input.reachedDecisionMaker,
+          }),
       resultRecordedAt: now,
     },
   });
@@ -330,7 +335,8 @@ export async function recordDialBusinessResultTx(
       result: input.result,
       blockId,
       reachedDecisionMaker:
-        input.reachedDecisionMaker ?? false,
+        input.reachedDecisionMaker ??
+        command.attempt.reachedDecisionMaker,
     },
   });
   return {

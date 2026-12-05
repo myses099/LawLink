@@ -76,7 +76,6 @@ export async function recordDialBusinessResultAction(input: {
     actorId: session.user.id,
     commandId: z.string().cuid().parse(input.commandId),
     result: businessResultSchema.parse(input.result),
-    reachedDecisionMaker:
-      input.reachedDecisionMaker === true,
+    reachedDecisionMaker: input.reachedDecisionMaker,
   });
 }

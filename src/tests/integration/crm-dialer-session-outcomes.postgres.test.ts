@@ -638,6 +638,7 @@ describe.skipIf(!configuredUrl)(
         actorId: actor.id,
         name: "微信企业",
         phone: "13900001003",
+        role: "DECISION_MAKER",
       });
       const command = await getCommand(actor.id, device);
       await ackDialCommand(prisma, {
@@ -715,6 +716,12 @@ describe.skipIf(!configuredUrl)(
       });
       expect(first.changed).toBe(true);
       expect(duplicate.changed).toBe(false);
+      expect(
+        await prisma.crmDialAttempt.findUnique({
+          where: { commandId: command.id },
+          select: { reachedDecisionMaker: true },
+        }),
+      ).toEqual({ reachedDecisionMaker: true });
       const block = await prisma.crmDialBlock.findUniqueOrThrow({
         where: {
           scope_scopeKey_reason: {
