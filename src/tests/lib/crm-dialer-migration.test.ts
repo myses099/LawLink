@@ -373,12 +373,14 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
     }
     const compact = sql.replace(/\s+/g, " ");
     for (const coverage of [
-      `BEFORE INSERT OR UPDATE OF "sessionId", "deviceId", "clientId", "salesLeadId", "phoneNumberId", "companyKey" ON "CrmDialCommand"`,
-      `BEFORE UPDATE OF "id", "clientId", "companyKey" ON "CrmPhoneNumber"`,
+      `BEFORE INSERT OR UPDATE OF "sessionId", "deviceId", "clientId", "salesLeadId", "phoneNumberId", "companyKey", "phoneKey" ON "CrmDialCommand"`,
+      `BEFORE UPDATE OF "id", "clientId", "companyKey", "phoneKey" ON "CrmPhoneNumber"`,
       `BEFORE INSERT OR UPDATE OF "commandId", "companyKey", "phoneKey" ON "CrmDialAttempt"`,
       `BEFORE UPDATE OF "id", "companyKey", "phoneKey" ON "CrmDialCommand"`,
       `AND "companyKey" = NEW."companyKey"`,
+      `AND "phoneKey" = NEW."phoneKey"`,
       `NEW."companyKey" IS DISTINCT FROM OLD."companyKey"`,
+      `NEW."phoneKey" IS DISTINCT FROM OLD."phoneKey"`,
       `"companyKey" <> NEW."companyKey"`,
       `AND "companyKey" = NEW."companyKey" AND "phoneKey" = NEW."phoneKey"`,
       `"companyKey" <> NEW."companyKey" OR "phoneKey" <> NEW."phoneKey"`,

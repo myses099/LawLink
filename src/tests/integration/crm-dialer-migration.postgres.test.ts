@@ -549,11 +549,30 @@ describe.skipIf(!configuredUrl)(
       });
     });
 
+    it("拒绝新 command 的 phoneKey 与 phone 不一致", async () => {
+      await expectDatabaseRejection("CrmDialCommand", fixtures.commands.third, {
+        id: randomUUID(),
+        operationId: `invalid-phone-key-${randomUUID()}`,
+        phoneKey: hash(`invalid-command-phone-key-${randomUUID()}`),
+      });
+    });
+
     it("拒绝更新 phone.companyKey 破坏已有 command 引用", async () => {
       await expectDatabaseUpdateRejection(
         "CrmPhoneNumber",
         'UPDATE "CrmPhoneNumber" SET "companyKey" = $2 WHERE "id" = $1',
         [fixtures.phones.second, fixtures.companyKeys.unrelated],
+      );
+    });
+
+    it("拒绝更新 phone.phoneKey 破坏已有 command 引用", async () => {
+      await expectDatabaseUpdateRejection(
+        "CrmPhoneNumber",
+        'UPDATE "CrmPhoneNumber" SET "phoneKey" = $2 WHERE "id" = $1',
+        [
+          fixtures.phones.second,
+          hash(`invalid-phone-number-key-${randomUUID()}`),
+        ],
       );
     });
 

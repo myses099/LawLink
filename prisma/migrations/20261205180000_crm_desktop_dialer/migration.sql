@@ -321,9 +321,10 @@ BEGIN
   WHERE "id" = NEW."phoneNumberId"
     AND "clientId" = NEW."clientId"
     AND "companyKey" = NEW."companyKey"
+    AND "phoneKey" = NEW."phoneKey"
   FOR KEY SHARE;
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'CrmDialCommand phoneNumber/client/company mismatch'
+    RAISE EXCEPTION 'CrmDialCommand phoneNumber client/company/phone mismatch'
       USING ERRCODE = '23503',
             CONSTRAINT = 'CrmDialCommand_phoneNumber_scope_consistency';
   END IF;
@@ -382,17 +383,19 @@ LANGUAGE plpgsql
 AS $$
 BEGIN
   IF NEW."clientId" IS DISTINCT FROM OLD."clientId"
-     OR NEW."companyKey" IS DISTINCT FROM OLD."companyKey" THEN
+     OR NEW."companyKey" IS DISTINCT FROM OLD."companyKey"
+     OR NEW."phoneKey" IS DISTINCT FROM OLD."phoneKey" THEN
     PERFORM 1
     FROM "CrmDialCommand"
     WHERE "phoneNumberId" = OLD."id"
       AND (
         "clientId" <> NEW."clientId"
         OR "companyKey" <> NEW."companyKey"
+        OR "phoneKey" <> NEW."phoneKey"
       )
     LIMIT 1;
     IF FOUND THEN
-      RAISE EXCEPTION 'CrmPhoneNumber client/company change would split dial commands'
+      RAISE EXCEPTION 'CrmPhoneNumber client/company/phone change would split dial commands'
         USING ERRCODE = '23503',
               CONSTRAINT = 'CrmPhoneNumber_command_scope_consistency';
     END IF;
@@ -551,7 +554,8 @@ BEFORE INSERT OR UPDATE OF
   "clientId",
   "salesLeadId",
   "phoneNumberId",
-  "companyKey"
+  "companyKey",
+  "phoneKey"
 ON "CrmDialCommand"
 FOR EACH ROW
 EXECUTE FUNCTION lawlink_validate_crm_dial_command_refs();
@@ -569,7 +573,7 @@ FOR EACH ROW
 EXECUTE FUNCTION lawlink_validate_sales_lead_dial_commands();
 
 CREATE TRIGGER "CrmPhoneNumber_command_consistency"
-BEFORE UPDATE OF "id", "clientId", "companyKey"
+BEFORE UPDATE OF "id", "clientId", "companyKey", "phoneKey"
 ON "CrmPhoneNumber"
 FOR EACH ROW
 EXECUTE FUNCTION lawlink_validate_crm_phone_dial_commands();
