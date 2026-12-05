@@ -6,6 +6,7 @@ import { actionErrorMessage } from "@/lib/action-error";
 
 const mocks = vi.hoisted(() => {
   const tx = {
+    $executeRaw: vi.fn(),
     $queryRaw: vi.fn(),
     client: {
       findMany: vi.fn(),
@@ -307,6 +308,7 @@ function installTransactionBoundaryHarness(options?: {
     const staged = emptyMemoryState();
     const txId = `tx-${transactionSequence}`;
     const tx: Record<string, unknown> = {
+      $executeRaw: mocks.tx.$executeRaw,
       $queryRaw: mocks.tx.$queryRaw,
       client: {
         findMany: mocks.tx.client.findMany,

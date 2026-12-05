@@ -10,6 +10,7 @@ import {
   vi,
 } from "vitest";
 import { companyKeyFromClientId } from "@/lib/crm/dialer/company-key";
+import { sealIdNumber } from "@/lib/clients/id-number-crypto";
 import { sealEnterpriseUscc } from "@/lib/enterprise/contact-crypto";
 
 const auth = vi.hoisted(() => ({
@@ -76,7 +77,13 @@ import { mergeClients } from "@/server/clients/dedup";
 import { createSalesCustomerWithLead } from "@/server/crm/customer-entry/create";
 import { createMatter } from "@/server/matters/actions";
 import { commitMatterImportAction } from "@/server/imports/actions";
-import { hasActivePermanentDialBlock } from "@/server/crm/dialer/blocks";
+import {
+  backfillPermanentDialBlocks,
+  hasActivePermanentDialBlock,
+  repairPermanentDialBlock,
+  syncPermanentDialBlocks,
+  syncPermanentDialBlocksForMatter,
+} from "@/server/crm/dialer/blocks";
 import {
   backfillCrmPhoneInventory,
   syncPhoneInventoryForClient,
@@ -739,6 +746,204 @@ describe.skipIf(postgresConfig.mode !== "run")(
       ).toBe(1);
     });
 
+    it("合并临时 block 时忽略过期源并保留更晚的到期时间", async () => {
+      const blockExpiry = (offsetSeconds: number) =>
+        new Date(Date.now() + offsetSeconds * 1_000);
+
+      const laterSourceKeep = await createDirectClient({});
+      const laterSourceMerged = await createDirectClient({});
+      await prisma.crmDialBlock.create({
+        data: {
+          scope: "COMPANY",
+          scopeKey: companyKeyFromClientId(laterSourceKeep.id),
+          type: "TEMPORARY",
+          reason: "WECHAT_ADDED",
+          effectiveFrom: new Date(Date.now() - 1_000),
+          expiresAt: blockExpiry(60),
+        },
+      });
+      const laterSourceExpiry = blockExpiry(3_600);
+      await prisma.crmDialBlock.create({
+        data: {
+          scope: "COMPANY",
+          scopeKey: companyKeyFromClientId(laterSourceMerged.id),
+          type: "TEMPORARY",
+          reason: "WECHAT_ADDED",
+          effectiveFrom: new Date(Date.now() - 2_000),
+          expiresAt: laterSourceExpiry,
+        },
+      });
+      await mergeClients({
+        keepId: laterSourceKeep.id,
+        mergeId: laterSourceMerged.id,
+        basis: "临时 block 取更严格到期时间",
+      });
+      expect(
+        await prisma.crmDialBlock.findUnique({
+          where: {
+            scope_scopeKey_reason: {
+              scope: "COMPANY",
+              scopeKey: companyKeyFromClientId(laterSourceKeep.id),
+              reason: "WECHAT_ADDED",
+            },
+          },
+          select: { expiresAt: true },
+        }),
+      ).toEqual({ expiresAt: laterSourceExpiry });
+
+      const laterTargetKeep = await createDirectClient({});
+      const laterTargetMerged = await createDirectClient({});
+      const laterTargetExpiry = blockExpiry(7_200);
+      await prisma.crmDialBlock.create({
+        data: {
+          scope: "COMPANY",
+          scopeKey: companyKeyFromClientId(laterTargetKeep.id),
+          type: "TEMPORARY",
+          reason: "WECHAT_ADDED",
+          effectiveFrom: new Date(Date.now() - 1_000),
+          expiresAt: laterTargetExpiry,
+        },
+      });
+      await prisma.crmDialBlock.create({
+        data: {
+          scope: "COMPANY",
+          scopeKey: companyKeyFromClientId(laterTargetMerged.id),
+          type: "TEMPORARY",
+          reason: "WECHAT_ADDED",
+          effectiveFrom: new Date(Date.now() - 2_000),
+          expiresAt: blockExpiry(60),
+        },
+      });
+      await mergeClients({
+        keepId: laterTargetKeep.id,
+        mergeId: laterTargetMerged.id,
+        basis: "保留目标更长临时 block",
+      });
+      expect(
+        await prisma.crmDialBlock.findUnique({
+          where: {
+            scope_scopeKey_reason: {
+              scope: "COMPANY",
+              scopeKey: companyKeyFromClientId(laterTargetKeep.id),
+              reason: "WECHAT_ADDED",
+            },
+          },
+          select: { expiresAt: true },
+        }),
+      ).toEqual({ expiresAt: laterTargetExpiry });
+
+      const expiredKeep = await createDirectClient({});
+      const expiredMerged = await createDirectClient({});
+      await prisma.crmDialBlock.create({
+        data: {
+          scope: "COMPANY",
+          scopeKey: companyKeyFromClientId(expiredMerged.id),
+          type: "TEMPORARY",
+          reason: "EXPLICIT_REFUSAL",
+          effectiveFrom: new Date(Date.now() - 3_600_000),
+          expiresAt: new Date(Date.now() - 1_000),
+        },
+      });
+      await mergeClients({
+        keepId: expiredKeep.id,
+        mergeId: expiredMerged.id,
+        basis: "过期临时 block 不迁移",
+      });
+      expect(
+        await prisma.crmDialBlock.findUnique({
+          where: {
+            scope_scopeKey_reason: {
+              scope: "COMPANY",
+              scopeKey: companyKeyFromClientId(expiredKeep.id),
+              reason: "EXPLICIT_REFUSAL",
+            },
+          },
+          select: { id: true },
+        }),
+      ).toBeNull();
+    });
+
+    it(
+      "较大客户关联集合的合并不会触发默认 5 秒事务超时",
+      async () => {
+        const keep = await createDirectClient({});
+        const merged = await createDirectClient({});
+        const matterIds = Array.from(
+          { length: 600 },
+          () => cuid(),
+        );
+        const marker = suffix();
+        await prisma.matter.createMany({
+          data: matterIds.map((id, index) => ({
+            id,
+            internalCode: `BULK-${marker}-${index}`,
+            title: `批量合并案件${index}`,
+            ownerId: auth.userId,
+            primaryClientId: merged.id,
+          })),
+        });
+        await prisma.matterClient.createMany({
+          data: matterIds.map((matterId) => ({
+            matterId,
+            clientId: merged.id,
+            isPrimary: true,
+          })),
+        });
+
+        const functionName = `crm_dialer_slow_merge_${marker}`;
+        const triggerName = `${functionName}_trigger`;
+        await prisma.$executeRawUnsafe(`
+          CREATE OR REPLACE FUNCTION "${functionName}"()
+          RETURNS trigger
+          LANGUAGE plpgsql
+          AS $$
+          BEGIN
+            PERFORM pg_sleep(0.02);
+            RETURN NEW;
+          END;
+          $$
+        `);
+        await prisma.$executeRawUnsafe(`
+          CREATE TRIGGER "${triggerName}"
+          BEFORE UPDATE ON "MatterClient"
+          FOR EACH ROW
+          EXECUTE FUNCTION "${functionName}"()
+        `);
+        try {
+          await mergeClients({
+            keepId: keep.id,
+            mergeId: merged.id,
+            basis: "大批量客户关联合并",
+          });
+        } finally {
+          await prisma.$executeRawUnsafe(
+            `DROP TRIGGER IF EXISTS "${triggerName}" ON "MatterClient"`,
+          );
+          await prisma.$executeRawUnsafe(
+            `DROP FUNCTION IF EXISTS "${functionName}"()`,
+          );
+        }
+
+        expect(
+          await prisma.matterClient.count({
+            where: {
+              clientId: keep.id,
+              matterId: { in: matterIds },
+            },
+          }),
+        ).toBe(matterIds.length);
+        expect(
+          await prisma.matterClient.count({
+            where: {
+              clientId: merged.id,
+              matterId: { in: matterIds },
+            },
+          }),
+        ).toBe(0);
+      },
+      60_000,
+    );
+
     it("reconcile 先提交永久 block，再允许写入 inventory", async () => {
       const client = await createDirectClient({
         phone: "13800007551",
@@ -816,6 +1021,102 @@ describe.skipIf(postgresConfig.mode !== "run")(
       ).toBeGreaterThan(0);
     });
 
+    it("同来源的 cleared 永久 block 在 reconcile 和 backfill 中保持 cleared", async () => {
+      const admin = await createUser();
+      const client = await createDirectClient({});
+      await prisma.intake.create({
+        data: {
+          title: `保持解除收案${suffix()}`,
+          clientId: client.id,
+          contactPhone: "13600007571",
+          createdById: auth.userId,
+          ownerUserId: auth.userId,
+          status: "NEEDS_REVISION",
+        },
+        select: { id: true },
+      });
+      await prisma.$transaction((tx) =>
+        reconcileClientDialState(tx, {
+          clientId: client.id,
+          createdById: auth.userId,
+        }),
+      );
+      const block = await prisma.crmDialBlock.findUniqueOrThrow({
+        where: {
+          scope_scopeKey_reason: {
+            scope: "COMPANY",
+            scopeKey: companyKeyFromClientId(client.id),
+            reason: "INTAKE_EXISTS",
+          },
+        },
+        select: { id: true },
+      });
+      await repairPermanentDialBlock(prisma, {
+        blockId: block.id,
+        actorId: admin.id,
+        reason: "同来源重跑保持解除",
+      });
+      await prisma.$transaction((tx) =>
+        reconcileClientDialState(tx, {
+          clientId: client.id,
+          createdById: auth.userId,
+        }),
+      );
+      expect(
+        (
+          await prisma.crmDialBlock.findUniqueOrThrow({
+            where: { id: block.id },
+            select: { clearedAt: true, sourceId: true },
+          })
+        ).clearedAt,
+      ).not.toBeNull();
+
+      const backfillClient = await createDirectClient({});
+      await prisma.intake.create({
+        data: {
+          title: `保持解除回填收案${suffix()}`,
+          clientId: backfillClient.id,
+          contactPhone: "13600007572",
+          createdById: auth.userId,
+          ownerUserId: auth.userId,
+          status: "INTAKE",
+        },
+      });
+      await backfillPermanentDialBlocks(prisma, {
+        dryRun: false,
+        batchSize: 100,
+        actorId: admin.id,
+      });
+      const backfillBlock = await prisma.crmDialBlock.findUniqueOrThrow({
+        where: {
+          scope_scopeKey_reason: {
+            scope: "COMPANY",
+            scopeKey: companyKeyFromClientId(backfillClient.id),
+            reason: "INTAKE_EXISTS",
+          },
+        },
+        select: { id: true },
+      });
+      await repairPermanentDialBlock(prisma, {
+        blockId: backfillBlock.id,
+        actorId: admin.id,
+        reason: "回填同来源保持解除",
+      });
+      await backfillPermanentDialBlocks(prisma, {
+        dryRun: false,
+        batchSize: 100,
+        actorId: admin.id,
+      });
+      expect(
+        (
+          await prisma.crmDialBlock.findUniqueOrThrow({
+            where: { id: backfillBlock.id },
+            select: { clearedAt: true, sourceId: true },
+          })
+        ).clearedAt,
+      ).not.toBeNull();
+    }, 30_000);
+
     it("库存同步等待客户行锁，并发新增联系人不会互相停用", async () => {
       const client = await createDirectClient({
         phone: "13800007501",
@@ -875,6 +1176,190 @@ describe.skipIf(postgresConfig.mode !== "run")(
       ).toEqual(
         ["13600007503", "13800007501", "13900007502"].sort(),
       );
+    });
+
+    it("deleteContact 与客户合并并发时按最新 clientId 清理库存", async () => {
+      const keep = await createDirectClient({});
+      const merged = await createDirectClient({});
+      const phone = "13700007504";
+      const contact = await prisma.contact.create({
+        data: {
+          clientId: merged.id,
+          name: "并发合并联系人",
+          phone,
+        },
+        select: { id: true },
+      });
+      await syncPhoneInventoryForClient(prisma, merged.id);
+
+      let markLocked: () => void = () => undefined;
+      let releaseLock: () => void = () => undefined;
+      const lockAcquired = new Promise<void>((resolve) => {
+        markLocked = resolve;
+      });
+      const holdLock = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+      const contactHolder = prisma.$transaction(async (tx) => {
+        await tx.$queryRawUnsafe(
+          'SELECT "id" FROM "Contact" WHERE "id" = $1 FOR UPDATE',
+          contact.id,
+        );
+        markLocked();
+        await holdLock;
+      });
+      await lockAcquired;
+
+      const mergePromise = mergeClients({
+        keepId: keep.id,
+        mergeId: merged.id,
+        basis: "联系人删除与客户合并并发",
+      });
+      await sleep(100);
+      const deletePromise = deleteContact(contact.id);
+      releaseLock();
+
+      const [holderResult, mergeResult, deleteResult] =
+        await Promise.allSettled([
+          contactHolder,
+          mergePromise,
+          deletePromise,
+        ]);
+      expect(holderResult.status).toBe("fulfilled");
+      expect(mergeResult.status).toBe("fulfilled");
+      if (deleteResult.status === "rejected") {
+        throw deleteResult.reason;
+      }
+      expect(
+        await prisma.crmPhoneNumber.count({
+          where: {
+            normalizedPhone: phone,
+            active: true,
+          },
+        }),
+      ).toBe(0);
+    });
+
+    it("reconcile 与 matter 路径交叉并发不产生 40P01", async () => {
+      const client = await createDirectClient({
+        phone: "13800007561",
+      });
+      const matter = await prisma.matter.create({
+        data: {
+          internalCode: `LOCK-MATTER-${suffix()}`,
+          title: `交叉锁顺序案件${suffix()}`,
+          primaryClientId: client.id,
+          ownerId: auth.userId,
+          clientLinks: {
+            create: {
+              clientId: client.id,
+              isPrimary: true,
+            },
+          },
+          parties: {
+            create: {
+              role: "CLIENT_PARTY",
+              name: client.name,
+              phone: "13900007562",
+              partyType: "COMPANY",
+            },
+          },
+        },
+        select: { id: true },
+      });
+
+      const results = await Promise.allSettled([
+        prisma.$transaction(
+          (tx) =>
+            reconcileClientDialState(tx, {
+              clientId: client.id,
+              createdById: auth.userId,
+            }),
+          { timeout: 20_000 },
+        ),
+        prisma.$transaction(
+          async (tx) => {
+            await syncPermanentDialBlocksForMatter(tx, {
+              matterId: matter.id,
+              createdById: auth.userId,
+            });
+            await syncPhoneInventoryForClient(tx, client.id);
+          },
+          { timeout: 20_000 },
+        ),
+      ]);
+
+      expect(results.map((result) => result.status)).toEqual([
+        "fulfilled",
+        "fulfilled",
+      ]);
+      expect(
+        await prisma.crmDialBlock.count({
+          where: {
+            scope: "COMPANY",
+            scopeKey: companyKeyFromClientId(client.id),
+            reason: {
+              in: ["INTAKE_EXISTS", "CASE_EXISTS"],
+            },
+            type: "PERMANENT",
+            clearedAt: null,
+          },
+        }),
+      ).toBe(1);
+    });
+
+    it("先永久 block 后补改 USCC，新 alias 客户仍被阻塞", async () => {
+      const primary = await createDirectClient({});
+      const uscc = `91440300MA5${suffix().toUpperCase()}`.slice(0, 18);
+      const sealed = sealIdNumber(uscc);
+      await prisma.client.update({
+        where: { id: primary.id },
+        data: {
+          idType: "USCC",
+          idNumber: sealed.idNumber,
+          idNumberBlind: sealed.idNumberBlind,
+        },
+      });
+      const alias = await createDirectClient({});
+      const old = sealIdNumber(
+        `91440300OL${suffix().toUpperCase()}`.slice(0, 18),
+      );
+      await prisma.client.update({
+        where: { id: alias.id },
+        data: {
+          idType: null,
+          idNumber: old.idNumber,
+          idNumberBlind: old.idNumberBlind,
+        },
+      });
+
+      await syncPermanentDialBlocks(prisma, {
+        clientIds: [primary.id],
+        reason: "COMPLAINT",
+        sourceType: "Complaint",
+        sourceId: `complaint-${suffix()}`,
+        createdById: auth.userId,
+      });
+      await prisma.client.update({
+        where: { id: alias.id },
+        data: {
+          idType: null,
+          idNumber: sealed.idNumber,
+          idNumberBlind: sealed.idNumberBlind,
+        },
+      });
+      await prisma.$transaction((tx) =>
+        reconcileClientDialState(tx, {
+          clientId: alias.id,
+          createdById: auth.userId,
+        }),
+      );
+
+      expect(
+        await hasActivePermanentDialBlock(prisma, {
+          companyKey: companyKeyFromClientId(alias.id),
+        }),
+      ).toBe(true);
     });
 
     it("101 客户回填中途失败后保留已提交库存，修复触发器后可续跑", async () => {

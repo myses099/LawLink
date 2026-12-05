@@ -48,6 +48,7 @@ import { PERSON_ID_TYPES, personIdError } from "@/lib/clients/person-id";
 import { ActionError } from "@/lib/action-error";
 import { syncPermanentDialBlocksForMatter } from "@/server/crm/dialer/blocks";
 import { syncPhoneInventoryForClient } from "@/server/crm/dialer/phone-inventory";
+import { lockDialerStateTx } from "@/server/crm/dialer/locks";
 
 function emptyToNull<T extends Record<string, unknown>>(obj: T): T {
   const out: Record<string, unknown> = {};
@@ -859,6 +860,7 @@ export async function createMatter(input: MatterCreateInput) {
 
   const created = await prisma.$transaction(async (tx) => {
     await checkRoleMutation(tx, session.user, "intakes.create");
+    await lockDialerStateTx(tx);
     const matter = await tx.matter.create({
       data: {
         internalCode,

@@ -34,6 +34,7 @@ import {
   syncPermanentDialBlocksForSalesLeadWon,
 } from "@/server/crm/dialer/blocks";
 import { syncPhoneInventoryForClient } from "@/server/crm/dialer/phone-inventory";
+import { lockDialerStateTx } from "@/server/crm/dialer/locks";
 import {
   intakeCreateSchema,
   intakeListQuerySchema,
@@ -383,6 +384,7 @@ export async function createIntake(input: IntakeCreateInput) {
       }
     }
     const newClient = await roleMutation(session.user, "intakes.create", async roleDb => {
+      await lockDialerStateTx(roleDb);
       const client = await roleDb.client.create({
         data: {
           name,
@@ -439,6 +441,7 @@ export async function createIntake(input: IntakeCreateInput) {
       if (!existing) {
     const contactClientId = resolvedClientId;
         await roleMutation(session.user, "intakes.create", async roleDb => {
+          await lockDialerStateTx(roleDb);
           await roleDb.contact.create({
             data: {
               clientId: contactClientId,
@@ -474,6 +477,7 @@ export async function createIntake(input: IntakeCreateInput) {
 
   const workflowEnabled=await intakeWorkflowReady(prisma);
   const created = await approvalTransaction(async roleDb => {
+    await lockDialerStateTx(roleDb);
     if(workflowEnabled){await currentActor(roleDb,session.user.id,"intakes.create");await assertLiveAssignees(roleDb,[data.ownerUserId||session.user.id,...data.coUserIds]);}
     await assertIntakeAttributionAssignees(
       roleDb,
@@ -815,6 +819,7 @@ export async function convertIntakeToMatter(intakeId: string, note?: string) {
   });
 
   const matter = await approvalTransaction(async (tx) => {
+    await lockDialerStateTx(tx);
     await assertApprovalItem(session.user.id, "INTAKE_APPROVE", intakeId, tx);
     await assertIntakeConvertible(tx,intakeId);
     await tx.intake.update({ where: { id: intakeId, status: "PENDING_CONFIRMATION", updatedAt: intake.updatedAt }, data: { status: "CONVERTED" } });

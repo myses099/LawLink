@@ -7,6 +7,7 @@ import { auditTx } from "@/server/audit";
 import { isConvertedSalesLeadStage } from "./conversion";
 import { syncPermanentDialBlocksForSalesLeadWon } from "./dialer/blocks";
 import { syncPhoneInventoryForClient } from "./dialer/phone-inventory";
+import { lockDialerStateTx } from "./dialer/locks";
 
 export type CreateSalesLeadCoreInput = {
   clientId: string;
@@ -31,6 +32,7 @@ export async function createSalesLeadCore(
   tx: Prisma.TransactionClient,
   input: CreateSalesLeadCoreInput,
 ) {
+  await lockDialerStateTx(tx);
   const lead = await tx.salesLead.create({
     data: {
       clientId: input.clientId,

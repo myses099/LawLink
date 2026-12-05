@@ -19,7 +19,7 @@ import {
   nameWhereInput,
   type ClientDuplicateCheck
 } from "@/lib/clients/identity";
-import type { ClientIdType } from "@prisma/client";
+import { Prisma, type ClientIdType } from "@prisma/client";
 import { z } from "zod/v3";
 import { ActionError } from "@/lib/action-error";
 import {
@@ -27,6 +27,7 @@ import {
   reconcileClientDialState,
 } from "@/server/crm/dialer/reconciliation";
 import { syncPhoneInventoryForClientTx } from "@/server/crm/dialer/phone-inventory";
+import { lockDialerStateTx } from "@/server/crm/dialer/locks";
 
 const candidateSelect = {
   id: true,
@@ -97,6 +98,7 @@ export async function mergeClients(input: z.infer<typeof mergeSchema>) {
   const data = mergeSchema.parse(input);
 
   const result = await prisma.$transaction(async tx => {
+    await lockDialerStateTx(tx);
     const [keep, merge] = await Promise.all([
       tx.client.findUnique({ where: { id: data.keepId }, select: { id: true, name: true, deletedAt: true } }),
       tx.client.findUnique({ where: { id: data.mergeId }, select: { id: true, name: true, deletedAt: true, internalCode: true } })
@@ -121,19 +123,19 @@ export async function mergeClients(input: z.infer<typeof mergeSchema>) {
     // 3. 收案归属迁移
     await tx.intake.updateMany({ where: { clientId: merge.id }, data: { clientId: keep.id } });
 
-    // 4. 案件-客户关联：跳过已存在关联（matterId+clientId 复合主键），其余迁移
-    const links = await tx.matterClient.findMany({ where: { clientId: merge.id }, select: { matterId: true } });
-    for (const link of links) {
-      const exists = await tx.matterClient.findUnique({
-        where: { matterId_clientId: { matterId: link.matterId, clientId: keep.id } }
-      });
-      if (!exists) {
-        await tx.matterClient.update({
-          where: { matterId_clientId: { matterId: link.matterId, clientId: merge.id } },
-          data: { clientId: keep.id }
-        });
-      }
-    }
+    // 4. 案件-客户关联：单条集合迁移，避免逐关联 N+1 查询/更新。
+    await tx.$executeRaw(Prisma.sql`
+      INSERT INTO "MatterClient" (
+        "matterId", "clientId", "label", "isPrimary", "addedAt"
+      )
+      SELECT "matterId", ${keep.id}, "label", "isPrimary", "addedAt"
+      FROM "MatterClient"
+      WHERE "clientId" = ${merge.id}
+      ON CONFLICT ("matterId", "clientId") DO NOTHING
+    `);
+    await tx.matterClient.deleteMany({
+      where: { clientId: merge.id },
+    });
 
     // 5. 主办客户指向迁移
     await tx.matter.updateMany({ where: { primaryClientId: merge.id }, data: { primaryClientId: keep.id } });
@@ -179,7 +181,7 @@ export async function mergeClients(input: z.infer<typeof mergeSchema>) {
     });
 
     return { keptId: keep.id, mergedId: merge.id };
-  });
+  }, { timeout: 60_000 });
 
   const { revalidatePath } = await import("next/cache");
   revalidatePath("/clients");

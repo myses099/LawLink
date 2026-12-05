@@ -10,6 +10,12 @@ import { companyKeyFromClientId } from "@/lib/crm/dialer/company-key";
 import { deriveDialPhoneKey } from "@/lib/crm/dialer/phone";
 import { auditTx } from "@/server/audit";
 import { isConvertedSalesLeadStage } from "@/server/crm/conversion";
+import {
+  dialBlockLockKey,
+  lockDialBlocksTx,
+  lockDialClientsTx,
+  lockDialerStateTx,
+} from "./locks";
 
 export { hasFuzzyCompanyDialConflict } from "./company-conflicts";
 
@@ -159,12 +165,6 @@ async function upsertPermanentBlock(
   definition: BlockDefinition,
   effectiveFrom: Date,
 ) {
-  const lockKey =
-    `${definition.scope}:${definition.scopeKey}:${definition.reason}`;
-  await tx.$queryRaw`
-    SELECT 1 AS locked
-    FROM pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))
-  `;
   const current = await tx.crmDialBlock.findUnique({
     where: {
       scope_scopeKey_reason: {
@@ -178,6 +178,9 @@ async function upsertPermanentBlock(
       type: true,
       effectiveFrom: true,
       clearedAt: true,
+      sourceType: true,
+      sourceId: true,
+      createdById: true,
     },
   });
   if (!current) {
@@ -191,6 +194,32 @@ async function upsertPermanentBlock(
     });
     return {
       created: 1,
+      updated: 0,
+      upgraded: 0,
+      revived: 0,
+    };
+  }
+
+  const sameSource = current.sourceId === definition.sourceId;
+  if (
+    current.clearedAt &&
+    current.type === "PERMANENT" &&
+    sameSource
+  ) {
+    return {
+      created: 0,
+      updated: 0,
+      upgraded: 0,
+      revived: 0,
+    };
+  }
+  if (
+    !current.clearedAt &&
+    current.type === "PERMANENT" &&
+    sameSource
+  ) {
+    return {
+      created: 0,
       updated: 0,
       upgraded: 0,
       revived: 0,
@@ -270,6 +299,9 @@ async function syncPermanentDialBlocksTx(
     throw new ActionError("不支持的永久禁呼原因");
   }
 
+  if (!input.dryRun) {
+    await lockDialerStateTx(db);
+  }
   const clients = await loadClientsByIdentity(
     db,
     uniqueNonEmpty(input.clientIds ?? []),
@@ -311,6 +343,16 @@ async function syncPermanentDialBlocksTx(
     })),
   ];
 
+  if (!input.dryRun) {
+    await lockDialBlocksTx(
+      db,
+      definitions.map(dialBlockLockKey),
+    );
+    await lockDialClientsTx(
+      db,
+      clients.map((client) => client.id),
+    );
+  }
   const written = input.dryRun
     ? {
         created: 0,
@@ -558,6 +600,7 @@ export async function repairPermanentDialBlock(
   }
 
   return db.$transaction(async (tx) => {
+    await lockDialerStateTx(tx);
     const actor = await tx.user.findUnique({
       where: { id: input.actorId },
       select: { active: true, systemRole: true },
@@ -654,12 +697,19 @@ export async function backfillPermanentDialBlocks(
     companyBlocksPlanned: 0,
     phoneBlocksPlanned: 0,
   };
+  const plannedCompanyKeys = new Set<string>();
+  const plannedPhoneKeys = new Set<string>();
 
   const addResult = (
     synced: SyncPermanentDialBlocksResult,
+    reason: PermanentDialBlockReason,
   ) => {
-    result.companyBlocksPlanned += synced.companyKeys.length;
-    result.phoneBlocksPlanned += synced.phoneKeys.length;
+    for (const key of synced.companyKeys) {
+      plannedCompanyKeys.add(`COMPANY:${key}:${reason}`);
+    }
+    for (const key of synced.phoneKeys) {
+      plannedPhoneKeys.add(`PHONE:${key}:${reason}`);
+    }
   };
 
   let cursor: string | undefined;
@@ -683,9 +733,10 @@ export async function backfillPermanentDialBlocks(
               intakeId: intake.id,
               createdById: input.actorId,
             }),
+            { timeout: 20_000 },
           ));
       result.intakesScanned += 1;
-      addResult(synced);
+      addResult(synced, "INTAKE_EXISTS");
     }
     if (intakes.length < batchSize) break;
     cursor = intakes.at(-1)?.id;
@@ -714,9 +765,10 @@ export async function backfillPermanentDialBlocks(
               matterId: matter.id,
               createdById: input.actorId,
             }),
+            { timeout: 20_000 },
           ));
       result.mattersScanned += 1;
-      addResult(synced);
+      addResult(synced, "CASE_EXISTS");
     }
     if (matters.length < batchSize) break;
     cursor = matters.at(-1)?.id;
@@ -745,14 +797,17 @@ export async function backfillPermanentDialBlocks(
               salesLeadId: lead.id,
               createdById: input.actorId,
             }),
+            { timeout: 20_000 },
           ));
       result.wonLeadsScanned += 1;
-      addResult(synced);
+      addResult(synced, "DEAL_WON");
     }
     if (leads.length < batchSize) break;
     cursor = leads.at(-1)?.id;
     if (!cursor) break;
   }
 
+  result.companyBlocksPlanned = plannedCompanyKeys.size;
+  result.phoneBlocksPlanned = plannedPhoneKeys.size;
   return result;
 }

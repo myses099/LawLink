@@ -10,6 +10,8 @@ import { requireSystemAdmin } from "@/lib/auth/session";
 import { audit } from "@/server/audit";
 import { sealIdNumber, isEncryptedIdNumber } from "@/lib/clients/id-number-crypto";
 import { normalizeIdNumber } from "@/lib/clients/identity";
+import { lockDialerStateTx } from "@/server/crm/dialer/locks";
+import { syncCompanyDialBlocksForIdentityAliasesTx } from "@/server/crm/dialer/reconciliation";
 
 const BATCH = 50;
 
@@ -35,10 +37,20 @@ export async function backfillClientIdEncryption(): Promise<{
     if (plain) {
       try {
         const sealedFields = sealIdNumber(plain);
-        await prisma.client.update({
-          where: { id: row.id },
-          data: { idNumber: sealedFields.idNumber, idNumberBlind: sealedFields.idNumberBlind }
-        });
+        await prisma.$transaction(async tx => {
+          await lockDialerStateTx(tx);
+          await tx.client.update({
+            where: { id: row.id },
+            data: {
+              idNumber: sealedFields.idNumber,
+              idNumberBlind: sealedFields.idNumberBlind,
+            },
+          });
+          await syncCompanyDialBlocksForIdentityAliasesTx(tx, {
+            clientId: row.id,
+            createdById: session.user.id,
+          });
+        }, { timeout: 20_000 });
         sealed++;
       } catch {
         skippedDuplicate++; // 唯一索引冲突 = 存量重复主体，走合并流程

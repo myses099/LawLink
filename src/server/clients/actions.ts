@@ -30,7 +30,13 @@ import { ActionError } from "@/lib/action-error";
 import {
   lockClientForPhoneInventoryTx,
   syncPhoneInventoryForClient,
+  syncPhoneInventoryForClientTx,
 } from "@/server/crm/dialer/phone-inventory";
+import {
+  lockDialClientsTx,
+  lockDialerStateTx,
+} from "@/server/crm/dialer/locks";
+import { syncCompanyDialBlocksForIdentityAliasesTx } from "@/server/crm/dialer/reconciliation";
 
 // 空字符串归 null（Prisma 不接受 "" 给可空字段）
 function emptyToNull<T extends Record<string, unknown>>(obj: T): T {
@@ -215,6 +221,7 @@ export async function createClient(input: ClientCreateInput) {
 
   const internalCode = await generateClientCode();
   const created = await roleTransaction(session.user, "clients.write", async roleDb => {
+    await lockDialerStateTx(roleDb);
     const client = await roleDb.client.create({
       data: {
         ...emptyToNull({
@@ -248,6 +255,10 @@ export async function createClient(input: ClientCreateInput) {
           )
         }
       }
+    });
+    await syncCompanyDialBlocksForIdentityAliasesTx(roleDb, {
+      clientId: client.id,
+      createdById: session.user.id,
     });
     await syncPhoneInventoryForClient(roleDb, client.id);
     return client;
@@ -290,6 +301,7 @@ export async function updateClient(input: ClientUpdateInput) {
   // 简单策略：删除所有联系人 + 重新创建。后续可优化为 diff
   await prisma.$transaction(async db => {
     await checkRoleMutation(db, session.user, "clients.write");
+    await lockDialerStateTx(db);
     await db.contact.deleteMany({ where: { clientId: id } });
     await db.client.update({
       where: { id },
@@ -314,6 +326,10 @@ export async function updateClient(input: ClientUpdateInput) {
         }
       }
     });
+    await syncCompanyDialBlocksForIdentityAliasesTx(db, {
+      clientId: id,
+      createdById: session.user.id,
+    });
     await syncPhoneInventoryForClient(db, id);
   });
 
@@ -337,6 +353,7 @@ export async function softDeleteClient(id: string) {
 
   await assertCustomClientWrite(session.user, id);
   await roleTransaction(session.user, "clients.write", async roleDb => {
+    await lockDialerStateTx(roleDb);
     await roleDb.client.update({
       where: { id },
       data: { deletedAt: new Date() }
@@ -364,6 +381,7 @@ export async function addContact(clientId: string, input: ContactInput) {
   await assertCustomClientWrite(session.user, clientId);
   const data = contactInputSchema.parse(input);
   const created = await roleTransaction(session.user, "clients.write", async roleDb => {
+    await lockDialerStateTx(roleDb);
     await lockClientForPhoneInventoryTx(roleDb, clientId);
     const contact = await roleDb.contact.create({
       data: { clientId, ...emptyToNull(data) }
@@ -390,25 +408,60 @@ export async function deleteContact(id: string) {
   const contact = await prisma.contact.findUnique({ where: { id } });
   if (!contact) return { ok: false };
   await assertCustomClientWrite(session.user, contact.clientId);
-  await roleTransaction(session.user, "clients.write", async roleDb => {
-    await lockClientForPhoneInventoryTx(roleDb, contact.clientId);
-    await roleDb.contact.delete({ where: { id } });
-    await syncPhoneInventoryForClient(roleDb, contact.clientId);
-  });
+  const deleted = await roleTransaction(
+    session.user,
+    "clients.write",
+    async roleDb => {
+      await lockDialerStateTx(roleDb);
+      const [latest] = await roleDb.$queryRaw<
+        Array<{ id: string; clientId: string }>
+      >`
+        SELECT "id", "clientId"
+        FROM "Contact"
+        WHERE "id" = ${id}
+        FOR UPDATE
+      `;
+      if (!latest) return null;
+
+      await assertCustomClientWriteTx(
+        roleDb,
+        session.user,
+        latest.clientId,
+      );
+      const clientIds = [
+        ...new Set([contact.clientId, latest.clientId]),
+      ].sort();
+      await lockDialClientsTx(roleDb, clientIds);
+      await roleDb.contact.delete({ where: { id } });
+      for (const clientId of clientIds) {
+        await syncPhoneInventoryForClientTx(roleDb, clientId);
+      }
+      return latest.clientId;
+    },
+  );
+  if (!deleted) return { ok: false };
   await audit({
     userId: session.user.id,
     action: "CONTACT_DELETE",
     targetType: "Contact",
     targetId: id,
-    detail: { clientId: contact.clientId }
+    detail: { clientId: deleted }
   });
-  revalidatePath(`/clients/${contact.clientId}`);
+  revalidatePath(`/clients/${deleted}`);
   return { ok: true };
 }
 
 async function assertCustomClientWrite(user: RoleUser & { id: string }, id: string) {
+  await assertCustomClientWriteTx(prisma, user, id);
+}
+
+async function assertCustomClientWriteTx(
+  db: Prisma.TransactionClient,
+  user: RoleUser & { id: string },
+  id: string,
+) {
   if (user.role !== "CUSTOM") return;
   const scope = scopeFor(user, "clients.write");
   const grants = scope ? [{ permissionKey: "clients.read" as const, scope }] : [];
-  if (!scope || !await prisma.client.count({ where: { id, deletedAt: null, ...clientVisibilityFilter(user.id, user.role, grants) } })) throw new ActionError("客户不存在或无权维护");
+  if (!scope || !await db.client.count({ where: { id, deletedAt: null, ...clientVisibilityFilter(user.id, user.role, grants) } })) throw new ActionError("客户不存在或无权维护");
 }

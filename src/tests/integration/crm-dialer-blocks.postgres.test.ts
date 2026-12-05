@@ -233,6 +233,36 @@ describe.skipIf(postgresConfig.mode !== "run")(
       });
 
       await syncPhoneInventoryForClient(prisma, client.id);
+      const inventoryUpdatedAtBefore = new Map(
+        (
+          await prisma.crmPhoneNumber.findMany({
+            where: { clientId: client.id },
+            select: { phoneKey: true, updatedAt: true },
+          })
+        ).map((row) => [row.phoneKey, row.updatedAt.getTime()]),
+      );
+      const repeatedInventory = await syncPhoneInventoryForClient(
+        prisma,
+        client.id,
+      );
+      expect(repeatedInventory).toMatchObject({
+        created: 0,
+        updated: 0,
+        deactivated: 0,
+      });
+      expect(
+        new Map(
+          (
+            await prisma.crmPhoneNumber.findMany({
+              where: { clientId: client.id },
+              select: { phoneKey: true, updatedAt: true },
+            })
+          ).map((row) => [
+            row.phoneKey,
+            row.updatedAt.getTime(),
+          ]),
+        ),
+      ).toEqual(inventoryUpdatedAtBefore);
       const rows = await prisma.crmPhoneNumber.findMany({
         where: { clientId: client.id },
         orderBy: { normalizedPhone: "asc" },
@@ -458,6 +488,48 @@ describe.skipIf(postgresConfig.mode !== "run")(
           createdById: actor.id,
         });
       });
+      const matterBlockBeforeRepeat =
+        await prisma.crmDialBlock.findUniqueOrThrow({
+          where: {
+            scope_scopeKey_reason: {
+              scope: "COMPANY",
+              scopeKey: companyKeyFromClientId(matterClient.id),
+              reason: "CASE_EXISTS",
+            },
+          },
+          select: {
+            sourceId: true,
+            updatedAt: true,
+          },
+        });
+      const repeatedMatter = await syncPermanentDialBlocksForMatter(
+        prisma,
+        {
+          matterId: matter.id,
+          createdById: actor.id,
+        },
+      );
+      expect(repeatedMatter).toMatchObject({
+        created: 0,
+        updated: 0,
+        upgraded: 0,
+        revived: 0,
+      });
+      expect(
+        await prisma.crmDialBlock.findUniqueOrThrow({
+          where: {
+            scope_scopeKey_reason: {
+              scope: "COMPANY",
+              scopeKey: companyKeyFromClientId(matterClient.id),
+              reason: "CASE_EXISTS",
+            },
+          },
+          select: {
+            sourceId: true,
+            updatedAt: true,
+          },
+        }),
+      ).toEqual(matterBlockBeforeRepeat);
 
       expect(
         await prisma.crmDialBlock.count({
@@ -574,6 +646,35 @@ describe.skipIf(postgresConfig.mode !== "run")(
         reason: "误判纠正",
       });
       await new Promise((resolve) => setTimeout(resolve, 5));
+      const sameSource = await syncPermanentDialBlocks(prisma, {
+        clientIds: [client.id],
+        reason: "INTAKE_EXISTS",
+        sourceType: "Intake",
+        sourceId: "intake-first",
+        createdById: firstActor.id,
+      });
+      expect(sameSource).toMatchObject({
+        created: 0,
+        updated: 0,
+        upgraded: 0,
+        revived: 0,
+      });
+      expect(
+        await prisma.crmDialBlock.findUniqueOrThrow({
+          where: { id: block.id },
+          select: { clearedAt: true, sourceId: true },
+        }),
+      ).toMatchObject({
+        sourceId: "intake-first",
+      });
+      expect(
+        (
+          await prisma.crmDialBlock.findUniqueOrThrow({
+            where: { id: block.id },
+            select: { clearedAt: true },
+          })
+        ).clearedAt,
+      ).not.toBeNull();
 
       const revived = await syncPermanentDialBlocks(prisma, {
         clientIds: [client.id],
@@ -867,6 +968,39 @@ describe.skipIf(postgresConfig.mode !== "run")(
             type: "PERMANENT",
           },
         }),
+      ).toBe(1);
+    });
+
+    it("回填统计按唯一 block 数量而不是来源扫描次数", async () => {
+      const before = await backfillPermanentDialBlocks(prisma, {
+        dryRun: true,
+        batchSize: 100,
+      });
+      const client = await createClient({
+        label: "唯一 block 统计企业",
+      });
+      const actor = await createUser({});
+      for (const index of [1, 2]) {
+        await prisma.intake.create({
+          data: {
+            title: `唯一统计收案${index}-${suffix()}`,
+            clientId: client.id,
+            contactPhone: "13700006102",
+            createdById: actor.id,
+            ownerUserId: actor.id,
+            status: "INTAKE",
+          },
+        });
+      }
+      const after = await backfillPermanentDialBlocks(prisma, {
+        dryRun: true,
+        batchSize: 100,
+      });
+      expect(
+        after.companyBlocksPlanned - before.companyBlocksPlanned,
+      ).toBe(1);
+      expect(
+        after.phoneBlocksPlanned - before.phoneBlocksPlanned,
       ).toBe(1);
     });
 

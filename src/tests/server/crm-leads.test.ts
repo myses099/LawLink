@@ -7,6 +7,8 @@ import {
 
 const mocks = vi.hoisted(() => {
   const tx = {
+    $executeRaw: vi.fn(),
+    $queryRaw: vi.fn(),
     salesLead: {
       findFirst: vi.fn(),
       create: vi.fn(),

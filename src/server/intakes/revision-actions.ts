@@ -18,6 +18,7 @@ import {intakeWorkflowReady,assertIntakeEditor,assertLiveAssignees,intakeFields,
 import {assertIntakeAttributionAssignees} from './attribution';
 import { ActionError } from "@/lib/action-error";
 import { reconcileClientDialState } from "@/server/crm/dialer/reconciliation";
+import { lockDialerStateTx } from "@/server/crm/dialer/locks";
 export async function getIntakeEditForm(id:string){
  const session=await requireSession('intakes.create');
  return approvalTransaction(async db=>{
@@ -39,6 +40,7 @@ export async function saveIntakeRevision(id:string,revision:number,input:IntakeC
  assertAgencyAllowedForProcedure(data.firstAgency,data.firstProcedureType);
  await assertCauseAllowedForSelection({causeId:data.causeId,category:data.category,procedureType:data.firstProcedureType});
  await approvalTransaction(async db=>{
+  await lockDialerStateTx(db);
   if(!await intakeWorkflowReady(db))throw new ActionError('补正表单尚未启用');
   await assertIntakeEditor(db,session.user.id,id,undefined,'intakes.create');
   const [version]=await db.$queryRaw<{revision:number}[]>`SELECT "workflowRevision" AS revision FROM "Intake" WHERE id=${id}`;

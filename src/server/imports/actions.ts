@@ -28,6 +28,7 @@ import {
 import { ActionError } from "@/lib/action-error";
 import { syncPermanentDialBlocksForMatter } from "@/server/crm/dialer/blocks";
 import { syncPhoneInventoryForClient } from "@/server/crm/dialer/phone-inventory";
+import { lockDialerStateTx } from "@/server/crm/dialer/locks";
 
 async function requireManager() {
   const session = await requireSession();
@@ -240,6 +241,7 @@ async function createOneMatter(n: NormalizedRow, currentUserId: string) {
   };
 
   const result = await prisma.$transaction(async (tx) => {
+    await lockDialerStateTx(tx);
     const clientId =
       existingClient?.id ??
       (

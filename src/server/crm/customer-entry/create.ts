@@ -18,6 +18,7 @@ import {
 import { ensureClientSource } from "@/server/crm/sources";
 import { createSalesLeadCore } from "@/server/crm/leads-core";
 import { syncPhoneInventoryForClient } from "@/server/crm/dialer/phone-inventory";
+import { lockDialerStateTx } from "@/server/crm/dialer/locks";
 import {
   salesCustomerCreateSchema,
   type SalesCustomerCreateInput,
@@ -397,6 +398,7 @@ export async function createEnterpriseInTransaction(
   if (operation.replay) {
     return parseOperationResult(operation.result);
   }
+  await lockDialerStateTx(tx);
 
   const enterprises = await tx.$queryRaw<LockedEnterprise[]>(Prisma.sql`
     SELECT "id", "name", "unifiedSocialCreditCodeEncrypted",
@@ -583,6 +585,7 @@ export async function createIndividualInTransaction(
   if (operation.replay) {
     return parseOperationResult(operation.result);
   }
+  await lockDialerStateTx(tx);
 
   const customerName = data.name.trim();
   const phoneAliases = individualPhoneAliases(normalizedPhone);
@@ -765,7 +768,7 @@ export async function createSalesCustomerWithLead(
   let result: SalesCustomerCreationResult | undefined;
   for (let attempt = 0; attempt < MAX_TRANSACTION_ATTEMPTS; attempt += 1) {
     try {
-      result = await prisma.$transaction((tx) => {
+      result = await prisma.$transaction(async (tx) => {
         if (data.kind === "ENTERPRISE") {
           return createEnterpriseInTransaction(
             tx,

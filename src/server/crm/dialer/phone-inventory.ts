@@ -11,6 +11,10 @@ import {
   deriveDialPhoneKey,
 } from "@/lib/crm/dialer/phone";
 import { normalizeDialableContactPhone } from "@/lib/enterprise/contact-phone";
+import {
+  lockDialClientsTx,
+  lockDialerStateTx,
+} from "./locks";
 
 const MANAGED_PHONE_SOURCES = [
   "CLIENT",
@@ -88,13 +92,9 @@ export async function lockClientForPhoneInventoryTx(
   tx: Prisma.TransactionClient,
   clientId: string,
 ) {
-  const locked = await tx.$queryRaw<Array<{ id: string }>>`
-    SELECT "id"
-    FROM "Client"
-    WHERE "id" = ${clientId}
-    FOR UPDATE
-  `;
-  if (locked.length === 0) {
+  await lockDialerStateTx(tx);
+  const locked = await lockDialClientsTx(tx, [clientId]);
+  if (!locked.some((row) => row.id === clientId)) {
     throw new ActionError("客户不存在，无法同步外呼号码库存");
   }
 }
@@ -230,6 +230,7 @@ export async function syncPhoneInventoryForClientTx(
   tx: Prisma.TransactionClient,
   clientId: string,
 ): Promise<PhoneInventorySyncResult> {
+  await lockDialerStateTx(tx);
   await lockClientForPhoneInventoryTx(tx, clientId);
   const client = await tx.client.findUnique({
     where: { id: clientId },
@@ -261,40 +262,76 @@ export async function syncPhoneInventoryForClientTx(
   const rows = client.deletedAt ? [] : planPhoneInventory(client);
   const existing = await tx.crmPhoneNumber.findMany({
     where: { clientId },
-    select: { phoneKey: true },
+    select: {
+      phoneKey: true,
+      contactId: true,
+      companyKey: true,
+      normalizedPhone: true,
+      phoneLast4: true,
+      phoneType: true,
+      role: true,
+      source: true,
+      sourceConfidence: true,
+      isPrimary: true,
+      autoDialAllowed: true,
+      active: true,
+    },
   });
-  const existingKeys = new Set(existing.map((row) => row.phoneKey));
+  const existingByKey = new Map(
+    existing.map((row) => [row.phoneKey, row]),
+  );
   let created = 0;
   let updated = 0;
 
   for (const row of rows) {
-    await tx.crmPhoneNumber.upsert({
-      where: {
-        clientId_phoneKey: {
+    const current = existingByKey.get(row.phoneKey);
+    if (!current) {
+      await tx.crmPhoneNumber.create({
+        data: {
           clientId,
-          phoneKey: row.phoneKey,
+          ...row,
         },
-      },
-      create: {
-        clientId,
-        ...row,
-      },
-      update: {
-        contactId: row.contactId,
-        companyKey: row.companyKey,
-        normalizedPhone: row.normalizedPhone,
-        phoneLast4: row.phoneLast4,
-        phoneType: row.phoneType,
-        role: row.role,
-        source: row.source,
-        sourceConfidence: row.sourceConfidence,
-        isPrimary: row.isPrimary,
-        autoDialAllowed: row.autoDialAllowed,
-        active: true,
-      },
-    });
-    if (existingKeys.has(row.phoneKey)) updated += 1;
-    else created += 1;
+      });
+      created += 1;
+      continue;
+    }
+
+    if (
+      current.contactId !== row.contactId ||
+      current.companyKey !== row.companyKey ||
+      current.normalizedPhone !== row.normalizedPhone ||
+      current.phoneLast4 !== row.phoneLast4 ||
+      current.phoneType !== row.phoneType ||
+      current.role !== row.role ||
+      current.source !== row.source ||
+      current.sourceConfidence !== row.sourceConfidence ||
+      current.isPrimary !== row.isPrimary ||
+      current.autoDialAllowed !== row.autoDialAllowed ||
+      !current.active
+    ) {
+      await tx.crmPhoneNumber.update({
+        where: {
+          clientId_phoneKey: {
+            clientId,
+            phoneKey: row.phoneKey,
+          },
+        },
+        data: {
+          contactId: row.contactId,
+          companyKey: row.companyKey,
+          normalizedPhone: row.normalizedPhone,
+          phoneLast4: row.phoneLast4,
+          phoneType: row.phoneType,
+          role: row.role,
+          source: row.source,
+          sourceConfidence: row.sourceConfidence,
+          isPrimary: row.isPrimary,
+          autoDialAllowed: row.autoDialAllowed,
+          active: true,
+        },
+      });
+      updated += 1;
+    }
   }
 
   const activeKeys = rows.map((row) => row.phoneKey);

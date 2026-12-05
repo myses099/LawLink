@@ -25,6 +25,7 @@ const {
     systemSetting: { findUnique: vi.fn() },
     approvalPermissionRule: { findMany: vi.fn() },
     auditLog: { create: vi.fn() },
+    $executeRaw: vi.fn(),
     $queryRaw: vi.fn(),
     timelineEvent: { create: vi.fn() }
   };

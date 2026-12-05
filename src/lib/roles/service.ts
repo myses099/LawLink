@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { builtinRoleName } from "./presentation";
 import { CASE_CONSULTANT_GRANTS, MANAGER_GRANTS, caseConsultantScopeFor, supportsManagerAuthorization, validGrants, scopeFor, type PermissionKey, type RoleUser } from "./catalog";
@@ -60,6 +60,17 @@ export async function roleMutation<T>(user: RoleUser & { id: string }, key: Perm
   }, { isolationLevel: "Serializable", timeout: 20000 });
 }
 
+function retryableRoleTransactionError(error: unknown) {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    (error.code === "P2034" ||
+      (error.code === "P2010" &&
+        ["40001", "40P01"].includes(
+          String(error.meta?.code ?? ""),
+        )))
+  );
+}
+
 export async function roleTransaction<T>(
   user: RoleUser & { id: string },
   key: PermissionKey,
@@ -73,11 +84,24 @@ export async function roleTransaction<T>(
       "当前角色无权执行此操作，请联系管理员调整角色权限",
     );
   }
-  return prisma.$transaction(
-    async (db) => {
-      await checkRoleMutation(db, user, key);
-      return write(db);
-    },
-    { isolationLevel: "Serializable", timeout: 20000 },
-  );
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await prisma.$transaction(
+        async (db) => {
+          await checkRoleMutation(db, user, key);
+          return write(db);
+        },
+        { isolationLevel: "Serializable", timeout: 20000 },
+      );
+    } catch (error) {
+      if (
+        attempt < 2 &&
+        retryableRoleTransactionError(error)
+      ) {
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new ActionError("客户写入冲突，请刷新后重试");
 }
