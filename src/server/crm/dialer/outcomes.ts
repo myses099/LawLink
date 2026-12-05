@@ -1,6 +1,7 @@
 import {
   Prisma,
   type CrmDialBusinessResult,
+  type CrmDialSessionStatus,
   type PrismaClient,
 } from "@prisma/client";
 import { ActionError } from "@/lib/action-error";
@@ -14,8 +15,8 @@ import {
 
 export type DialBusinessResultEffect =
   | { kind: "NONE" }
-  | { kind: "TEMPORARY_COMPANY"; days: number; pause: true }
-  | { kind: "PERMANENT_COMPANY"; endSession: true };
+  | { kind: "TEMPORARY_COMPANY"; days: number }
+  | { kind: "PERMANENT_COMPANY" };
 
 export function dialBusinessResultEffect(
   result: CrmDialBusinessResult,
@@ -28,20 +29,17 @@ export function dialBusinessResultEffect(
     return {
       kind: "TEMPORARY_COMPANY",
       days: settings.wechatBlockDays,
-      pause: true,
     };
   }
   if (result === "EXPLICIT_REFUSAL") {
     return {
       kind: "TEMPORARY_COMPANY",
       days: settings.refusalBlockDays,
-      pause: true,
     };
   }
   if (result === "COMPLAINT") {
     return {
       kind: "PERMANENT_COMPANY",
-      endSession: true,
     };
   }
   return { kind: "NONE" };
@@ -229,6 +227,12 @@ export async function recordDialBusinessResultTx(
   if (command.attempt.businessResult) {
     throw new ActionError("该通话已经标记过业务结果");
   }
+  if (command.attempt.technicalResult !== "CONNECTED") {
+    throw new ActionError("仅已接通的通话可以标记业务结果");
+  }
+  if (command.session.status === "ENDED") {
+    throw new ActionError("外呼会话已结束，不能再补记业务结果");
+  }
 
   const settings = await tx.crmDialSettings.findUnique({
     where: { id: "default" },
@@ -251,7 +255,8 @@ export async function recordDialBusinessResultTx(
   });
 
   let blockId: string | null = null;
-  let sessionStatus = command.session.status;
+  let sessionStatus: CrmDialSessionStatus =
+    command.session.status;
   if (effect.kind === "TEMPORARY_COMPANY") {
     blockId = await upsertTemporaryCompanyBlockTx(tx, {
       companyKey: command.companyKey,

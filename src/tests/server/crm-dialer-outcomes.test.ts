@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   isConnectedDialResult,
-  isUnansweredDialResult,
 } from "@/server/crm/dialer/attempts";
 import {
   dialBusinessResultEffect,
@@ -19,7 +18,6 @@ describe("外呼结果映射", () => {
     ).toEqual({
       kind: "TEMPORARY_COMPANY",
       days: 14,
-      pause: true,
     });
     expect(
       dialBusinessResultEffect(
@@ -29,7 +27,6 @@ describe("外呼结果映射", () => {
     ).toEqual({
       kind: "TEMPORARY_COMPANY",
       days: 90,
-      pause: true,
     });
   });
 
@@ -38,7 +35,6 @@ describe("外呼结果映射", () => {
       dialBusinessResultEffect("COMPLAINT", settings),
     ).toEqual({
       kind: "PERMANENT_COMPANY",
-      endSession: true,
     });
     expect(
       dialBusinessResultEffect("FOLLOW_UP", settings),
@@ -48,8 +44,5 @@ describe("外呼结果映射", () => {
   it("只有接通结果触发客户领取，未接和短通话保持公海", () => {
     expect(isConnectedDialResult("CONNECTED")).toBe(true);
     expect(isConnectedDialResult("SHORT_CALL")).toBe(false);
-    expect(isUnansweredDialResult("NO_ANSWER")).toBe(true);
-    expect(isUnansweredDialResult("SHORT_CALL")).toBe(true);
-    expect(isUnansweredDialResult("CONNECTED")).toBe(false);
   });
 });

@@ -16,6 +16,7 @@ import {
   dialerServiceBusyError,
   illegalCommandTransitionError,
 } from "./errors";
+import { lockDialerStateTx } from "./locks";
 
 export const DIALER_COMMAND_TTL_MS = 30_000;
 export const DIALER_COMMAND_LEASE_SAFETY_MS = 30_000;
@@ -252,6 +253,15 @@ async function cleanupExpiredPendingCommandsGlobalTx(
       FROM expired
       WHERE command."id" = expired."id"
       RETURNING command."id"
+    ),
+    clearedSessions AS (
+      UPDATE "CrmDialSession" AS session
+      SET
+        "currentCommandId" = NULL,
+        "updatedAt" = ${databaseNow}
+      FROM updated
+      WHERE session."currentCommandId" = updated."id"
+      RETURNING session."id"
     )
     DELETE FROM "CrmCompanyLease"
     WHERE "commandId" IN (SELECT "id" FROM updated)
@@ -275,6 +285,15 @@ async function expireExpiredPendingCommandsForDeviceTx(
         AND "expiresAt" <= ${databaseNow}
         AND "deviceId" = ${deviceId}
       RETURNING "id"
+    ),
+    clearedSessions AS (
+      UPDATE "CrmDialSession" AS session
+      SET
+        "currentCommandId" = NULL,
+        "updatedAt" = ${databaseNow}
+      FROM expired
+      WHERE session."currentCommandId" = expired."id"
+      RETURNING session."id"
     )
     DELETE FROM "CrmCompanyLease"
     WHERE "commandId" IN (SELECT "id" FROM expired)
@@ -473,6 +492,7 @@ export async function getNextDialCommand(
     try {
       attempt = await prisma.$transaction(
         async (tx) => {
+          await lockDialerStateTx(tx);
           const device = await authenticateDialDevice(tx, {
             deviceId: input.deviceId,
             token: input.token,
@@ -594,6 +614,10 @@ export async function getNextDialCommand(
               expiresAt: leaseExpiresAt,
             },
           });
+          await tx.crmDialSession.update({
+            where: { id: session.id },
+            data: { currentCommandId: created.id },
+          });
           return {
             kind: "command" as const,
             command: commandDto(created, {
@@ -678,6 +702,7 @@ async function withLockedCommand(
 ) {
   const now = input.now ?? new Date();
   const result = await prisma.$transaction(async (tx) => {
+    await lockDialerStateTx(tx);
     const device = await authenticateDialDevice(tx, {
       deviceId: input.deviceId,
       token: input.token,
@@ -824,7 +849,7 @@ export async function progressDialCommand(
           data.dialingAt = now;
         }
         if (status === "CALL_ENDED") {
-          data.callEndedAt = input.endedAt ?? now;
+          data.callEndedAt = now;
         }
       }
       const updated =

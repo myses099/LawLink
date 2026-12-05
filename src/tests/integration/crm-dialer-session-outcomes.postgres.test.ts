@@ -4,7 +4,7 @@ import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { companyKeyFromClientId } from "@/lib/crm/dialer/company-key";
 import { deriveDialPhoneKey } from "@/lib/crm/dialer/phone";
-import { dialerCommandHooks } from "@/server/crm/dialer/actions";
+import { createDialerCommandHooks } from "@/server/crm/dialer/hooks";
 import {
   ackDialCommand,
   completeDialCommand,
@@ -19,6 +19,7 @@ import {
   resumeDialSession,
   startDialSession,
 } from "@/server/crm/dialer/sessions";
+import { syncPermanentDialBlocks } from "@/server/crm/dialer/blocks";
 
 const configuredUrl =
   process.env.CRM_DIALER_TEST_DATABASE_URL?.trim() ?? "";
@@ -82,6 +83,7 @@ async function createCandidate(input: {
   actorId: string;
   name: string;
   phone: string;
+  role?: "DECISION_MAKER" | "CONTACT";
 }) {
   const marker = randomUUID();
   const client = await prisma.client.create({
@@ -116,7 +118,7 @@ async function createCandidate(input: {
       normalizedPhone: input.phone,
       phoneLast4: input.phone.slice(-4),
       phoneType: "MOBILE",
-      role: "CONTACT",
+      role: input.role ?? "CONTACT",
       source: "INTEGRATION_TEST",
       sourceConfidence: 70,
       autoDialAllowed: true,
@@ -228,6 +230,75 @@ describe.skipIf(!configuredUrl)(
       ).resolves.toMatchObject({ status: "ENDED" });
     });
 
+    it("通话进行中禁止结束会话，避免遗留活动指令和提前释放企业锁", async () => {
+      const actor = await createActor();
+      const device = await createDevice(actor.id, "通话中结束手机");
+      await createCandidate({
+        actorId: actor.id,
+        name: "通话中企业",
+        phone: "13900001006",
+      });
+      const command = await getCommand(actor.id, device);
+      await ackDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        now: NOW,
+      });
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        event: "DIALING",
+        now: NOW,
+        hooks: createDialerCommandHooks(),
+      });
+
+      await expect(
+        endDialSession(prisma, {
+          actorId: actor.id,
+          sessionId: command.sessionId,
+          now: NOW,
+        }),
+      ).rejects.toThrow("当前通话尚未结束");
+      expect(
+        await prisma.crmDialCommand.findUniqueOrThrow({
+          where: { id: command.id },
+          select: { status: true },
+        }),
+      ).toEqual({ status: "DIALING" });
+      expect(
+        await prisma.crmCompanyLease.count({
+          where: { commandId: command.id },
+        }),
+      ).toBe(1);
+
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        event: "CALL_ENDED",
+        now: NOW,
+        hooks: createDialerCommandHooks(),
+      });
+      await completeDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        technicalResult: "FAILED",
+        failureCode: "DEVICE_CALL_FAILED",
+        now: NOW,
+        hooks: createDialerCommandHooks(),
+      });
+      await expect(
+        endDialSession(prisma, {
+          actorId: actor.id,
+          sessionId: command.sessionId,
+          now: NOW,
+        }),
+      ).resolves.toMatchObject({ status: "ENDED" });
+    }, 30_000);
+
     it("未接释放企业锁并保留公海机会，接通后领取客户并创建三天跟进", async () => {
       const actor = await createActor();
       const device = await createDevice(actor.id, "结果状态手机");
@@ -237,6 +308,12 @@ describe.skipIf(!configuredUrl)(
         phone: "13900001001",
       });
       const missedCommand = await getCommand(actor.id, device);
+      expect(
+        await prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: missedCommand.sessionId },
+          select: { currentCommandId: true },
+        }),
+      ).toEqual({ currentCommandId: missedCommand.id });
       await ackDialCommand(prisma, {
         deviceId: device.id,
         token: device.token,
@@ -249,7 +326,7 @@ describe.skipIf(!configuredUrl)(
         commandId: missedCommand.id,
         event: "DIALING",
         now: NOW,
-        hooks: await dialerCommandHooks(),
+        hooks: createDialerCommandHooks(),
       });
       await progressDialCommand(prisma, {
         deviceId: device.id,
@@ -258,7 +335,7 @@ describe.skipIf(!configuredUrl)(
         event: "CALL_ENDED",
         endedAt: NOW,
         now: NOW,
-        hooks: await dialerCommandHooks(),
+        hooks: createDialerCommandHooks(),
       });
       await completeDialCommand(prisma, {
         deviceId: device.id,
@@ -269,7 +346,7 @@ describe.skipIf(!configuredUrl)(
         endedAt: NOW,
         durationSeconds: 0,
         now: NOW,
-        hooks: await dialerCommandHooks(),
+        hooks: createDialerCommandHooks(),
       });
       expect(
         await prisma.crmDialAttempt.findUnique({
@@ -288,6 +365,20 @@ describe.skipIf(!configuredUrl)(
           where: { commandId: missedCommand.id },
         }),
       ).toBeNull();
+      expect(
+        await prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: missedCommand.sessionId },
+          select: { currentCommandId: true },
+        }),
+      ).toEqual({ currentCommandId: null });
+      await expect(
+        recordDialBusinessResult(prisma, {
+          actorId: actor.id,
+          commandId: missedCommand.id,
+          result: "WECHAT_ADDED",
+          now: NOW,
+        }),
+      ).rejects.toThrow("仅已接通的通话可以标记业务结果");
 
       await endDialSession(prisma, {
         actorId: actor.id,
@@ -298,6 +389,7 @@ describe.skipIf(!configuredUrl)(
         actorId: actor.id,
         name: "接通企业",
         phone: "13900001002",
+        role: "DECISION_MAKER",
       });
       const connectedCommand = await getCommand(actor.id, device);
       await ackDialCommand(prisma, {
@@ -312,7 +404,7 @@ describe.skipIf(!configuredUrl)(
         commandId: connectedCommand.id,
         event: "DIALING",
         now: NOW,
-        hooks: await dialerCommandHooks(),
+        hooks: createDialerCommandHooks(),
       });
       await progressDialCommand(prisma, {
         deviceId: device.id,
@@ -321,18 +413,18 @@ describe.skipIf(!configuredUrl)(
         event: "CALL_ENDED",
         endedAt: new Date(NOW.getTime() + 20_000),
         now: new Date(NOW.getTime() + 20_000),
-        hooks: await dialerCommandHooks(),
+        hooks: createDialerCommandHooks(),
       });
       await completeDialCommand(prisma, {
         deviceId: device.id,
         token: device.token,
         commandId: connectedCommand.id,
         technicalResult: "CONNECTED",
-        startedAt: NOW,
-        endedAt: new Date(NOW.getTime() + 20_000),
-        durationSeconds: 20,
+        startedAt: new Date(NOW.getTime() + 86_400_000),
+        endedAt: new Date(NOW.getTime() + 86_400_000),
+        durationSeconds: 86_400,
         now: new Date(NOW.getTime() + 20_000),
-        hooks: await dialerCommandHooks(),
+        hooks: createDialerCommandHooks(),
       });
 
       const lead = await prisma.salesLead.findUniqueOrThrow({
@@ -360,6 +452,183 @@ describe.skipIf(!configuredUrl)(
           where: { salesLeadId: connected.lead.id },
         }),
       ).toBe(1);
+      expect(
+        await prisma.crmDialAttempt.findUnique({
+          where: { commandId: connectedCommand.id },
+          select: { reachedDecisionMaker: true },
+        }),
+      ).toEqual({ reachedDecisionMaker: true });
+      expect(
+        await prisma.crmDialAttempt.findUnique({
+          where: { commandId: connectedCommand.id },
+          select: { endedAt: true, durationSeconds: true },
+        }),
+      ).toEqual({
+        endedAt: new Date(NOW.getTime() + 20_000),
+        durationSeconds: 20,
+      });
+      expect(
+        await prisma.clientActivity.findFirst({
+          where: { salesLeadId: connected.lead.id },
+          select: { summary: true },
+        }),
+      ).toEqual({
+        summary: "已联系负责人号码（尾号 1002）",
+      });
+    }, 30_000);
+
+    it("通话期间被他人领取不会阻断完成，同销售提前领取仍补接通记录", async () => {
+      const actor = await createActor();
+      const other = await createActor();
+      const device = await createDevice(actor.id, "领取冲突手机");
+
+      const taken = await createCandidate({
+        actorId: actor.id,
+        name: "他人已领取企业",
+        phone: "13900001007",
+      });
+      const takenCommand = await getCommand(actor.id, device);
+      await ackDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: takenCommand.id,
+        now: NOW,
+      });
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: takenCommand.id,
+        event: "DIALING",
+        now: NOW,
+        hooks: createDialerCommandHooks(),
+      });
+      await prisma.salesLead.update({
+        where: { id: taken.lead.id },
+        data: {
+          ownerId: other.id,
+          ownerAssignedAt: NOW,
+          poolStatus: "OWNED",
+          poolEnteredAt: null,
+          revision: { increment: 1 },
+        },
+      });
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: takenCommand.id,
+        event: "CALL_ENDED",
+        now: new Date(NOW.getTime() + 20_000),
+        hooks: createDialerCommandHooks(),
+      });
+      await expect(
+        completeDialCommand(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          commandId: takenCommand.id,
+          technicalResult: "CONNECTED",
+          now: new Date(NOW.getTime() + 20_000),
+          hooks: createDialerCommandHooks(),
+        }),
+      ).resolves.toMatchObject({
+        command: { status: "COMPLETED" },
+      });
+      expect(
+        await prisma.crmDialAttempt.findUnique({
+          where: { commandId: takenCommand.id },
+          select: { technicalResult: true },
+        }),
+      ).toEqual({ technicalResult: "CONNECTED" });
+      expect(
+        await prisma.salesLead.findUniqueOrThrow({
+          where: { id: taken.lead.id },
+          select: { ownerId: true },
+        }),
+      ).toEqual({ ownerId: other.id });
+      expect(
+        await prisma.clientFollowUp.count({
+          where: { salesLeadId: taken.lead.id },
+        }),
+      ).toBe(0);
+      expect(
+        await prisma.clientActivity.count({
+          where: { salesLeadId: taken.lead.id },
+        }),
+      ).toBe(0);
+
+      await endDialSession(prisma, {
+        actorId: actor.id,
+        sessionId: takenCommand.sessionId,
+        now: new Date(NOW.getTime() + 21_000),
+      });
+      const preowned = await createCandidate({
+        actorId: actor.id,
+        name: "同销售提前领取企业",
+        phone: "13900001008",
+      });
+      const preownedCommand = await getCommand(actor.id, device);
+      await ackDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: preownedCommand.id,
+        now: NOW,
+      });
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: preownedCommand.id,
+        event: "DIALING",
+        now: NOW,
+        hooks: createDialerCommandHooks(),
+      });
+      await prisma.salesLead.update({
+        where: { id: preowned.lead.id },
+        data: {
+          ownerId: actor.id,
+          ownerAssignedAt: NOW,
+          poolStatus: "OWNED",
+          poolEnteredAt: null,
+          revision: { increment: 1 },
+        },
+      });
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: preownedCommand.id,
+        event: "CALL_ENDED",
+        now: new Date(NOW.getTime() + 20_000),
+        hooks: createDialerCommandHooks(),
+      });
+      await completeDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: preownedCommand.id,
+        technicalResult: "CONNECTED",
+        now: new Date(NOW.getTime() + 20_000),
+        hooks: createDialerCommandHooks(),
+      });
+      expect(
+        await prisma.clientFollowUp.count({
+          where: { salesLeadId: preowned.lead.id },
+        }),
+      ).toBe(1);
+      expect(
+        await prisma.clientActivity.count({
+          where: { salesLeadId: preowned.lead.id },
+        }),
+      ).toBe(1);
+      await endDialSession(prisma, {
+        actorId: actor.id,
+        sessionId: preownedCommand.sessionId,
+        now: new Date(NOW.getTime() + 21_000),
+      });
+      await expect(
+        recordDialBusinessResult(prisma, {
+          actorId: actor.id,
+          commandId: preownedCommand.id,
+          result: "OTHER",
+          now: new Date(NOW.getTime() + 22_000),
+        }),
+      ).rejects.toThrow("外呼会话已结束");
     }, 30_000);
 
     it("60 秒暂停幂等，已加微信企业停呼 14 天", async () => {
@@ -383,7 +652,7 @@ describe.skipIf(!configuredUrl)(
         commandId: command.id,
         event: "DIALING",
         now: NOW,
-        hooks: await dialerCommandHooks(),
+        hooks: createDialerCommandHooks(),
       });
       for (let index = 0; index < 2; index += 1) {
         await progressDialCommand(prisma, {
@@ -393,7 +662,7 @@ describe.skipIf(!configuredUrl)(
           event: "PROGRESS",
           progressSeconds: 60,
           now: new Date(NOW.getTime() + 60_000),
-          hooks: await dialerCommandHooks(),
+          hooks: createDialerCommandHooks(),
         });
       }
       expect(
@@ -410,7 +679,7 @@ describe.skipIf(!configuredUrl)(
         event: "CALL_ENDED",
         endedAt: new Date(NOW.getTime() + 60_000),
         now: new Date(NOW.getTime() + 60_000),
-        hooks: await dialerCommandHooks(),
+        hooks: createDialerCommandHooks(),
       });
       await completeDialCommand(prisma, {
         deviceId: device.id,
@@ -421,7 +690,7 @@ describe.skipIf(!configuredUrl)(
         endedAt: new Date(NOW.getTime() + 60_000),
         durationSeconds: 60,
         now: new Date(NOW.getTime() + 60_000),
-        hooks: await dialerCommandHooks(),
+        hooks: createDialerCommandHooks(),
       });
       const otherActor = await createActor();
       await expect(
@@ -483,7 +752,7 @@ describe.skipIf(!configuredUrl)(
         commandId: command.id,
         event: "DIALING",
         now: NOW,
-        hooks: await dialerCommandHooks(),
+        hooks: createDialerCommandHooks(),
       });
       await progressDialCommand(prisma, {
         deviceId: device.id,
@@ -492,7 +761,7 @@ describe.skipIf(!configuredUrl)(
         event: "CALL_ENDED",
         endedAt: new Date(NOW.getTime() + 20_000),
         now: new Date(NOW.getTime() + 20_000),
-        hooks: await dialerCommandHooks(),
+        hooks: createDialerCommandHooks(),
       });
       await completeDialCommand(prisma, {
         deviceId: device.id,
@@ -503,7 +772,7 @@ describe.skipIf(!configuredUrl)(
         endedAt: new Date(NOW.getTime() + 20_000),
         durationSeconds: 20,
         now: new Date(NOW.getTime() + 20_000),
-        hooks: await dialerCommandHooks(),
+        hooks: createDialerCommandHooks(),
       });
 
       await recordDialBusinessResult(prisma, {
@@ -541,6 +810,140 @@ describe.skipIf(!configuredUrl)(
             block.scopeKey.length === 64,
         ),
       ).toBe(true);
+    }, 30_000);
+
+    it("永久号码禁呼会取消其他企业的待拨指令并暂停其会话", async () => {
+      const actorA = await createActor();
+      const actorB = await createActor();
+      const deviceA = await createDevice(actorA.id, "永久禁呼设备甲");
+      const deviceB = await createDevice(actorB.id, "永久禁呼设备乙");
+      const sharedPhone = "13900001005";
+      await createCandidate({
+        actorId: actorA.id,
+        name: "共享号码企业甲",
+        phone: sharedPhone,
+      });
+      await createCandidate({
+        actorId: actorB.id,
+        name: "共享号码企业乙",
+        phone: sharedPhone,
+      });
+      const commandA = await getCommand(actorA.id, deviceA);
+      const commandB = await getCommand(actorB.id, deviceB);
+      expect(commandA.phone).toBe(sharedPhone);
+      expect(commandB.phone).toBe(sharedPhone);
+
+      await syncPermanentDialBlocks(prisma, {
+        phoneValues: [sharedPhone],
+        reason: "COMPLAINT",
+        sourceType: "INTEGRATION_TEST",
+        sourceId: `shared-phone-${randomUUID()}`,
+        createdById: actorA.id,
+      });
+
+      const canceled = await prisma.crmDialCommand.findMany({
+        where: { id: { in: [commandA.id, commandB.id] } },
+        select: { status: true },
+      });
+      expect(canceled).toHaveLength(2);
+      expect(
+        canceled.every((command) => command.status === "CANCELED"),
+      ).toBe(true);
+      expect(
+        await prisma.crmCompanyLease.count({
+          where: {
+            commandId: { in: [commandA.id, commandB.id] },
+          },
+        }),
+      ).toBe(0);
+      const paused = await prisma.crmDialSession.findMany({
+        where: {
+          id: {
+            in: [commandA.sessionId, commandB.sessionId],
+          },
+        },
+        select: { status: true },
+      });
+      expect(paused).toHaveLength(2);
+      expect(
+        paused.every((session) => session.status === "PAUSED"),
+      ).toBe(true);
+    }, 30_000);
+
+    it("完成通话与会话结束并发时不死锁且指令最终收口", async () => {
+      const actor = await createActor();
+      const device = await createDevice(actor.id, "并发收口手机");
+      await createCandidate({
+        actorId: actor.id,
+        name: "并发收口企业",
+        phone: "13900001009",
+      });
+      const command = await getCommand(actor.id, device);
+      await ackDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        now: NOW,
+      });
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        event: "DIALING",
+        now: NOW,
+        hooks: createDialerCommandHooks(),
+      });
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        event: "CALL_ENDED",
+        now: new Date(NOW.getTime() + 20_000),
+        hooks: createDialerCommandHooks(),
+      });
+
+      const results = await Promise.allSettled([
+        completeDialCommand(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          commandId: command.id,
+          technicalResult: "CONNECTED",
+          now: new Date(NOW.getTime() + 20_000),
+          hooks: createDialerCommandHooks(),
+        }),
+        endDialSession(prisma, {
+          actorId: actor.id,
+          sessionId: command.sessionId,
+          now: new Date(NOW.getTime() + 20_000),
+        }),
+      ]);
+      const [completion, end] = results;
+      expect(completion.status).toBe("fulfilled");
+      if (end.status === "rejected") {
+        expect(String(end.reason)).toContain(
+          "当前通话尚未结束",
+        );
+        expect(String(end.reason)).not.toMatch(
+          /deadlock|P2034|serialization/i,
+        );
+      }
+      expect(
+        await prisma.crmDialCommand.findUniqueOrThrow({
+          where: { id: command.id },
+          select: { status: true },
+        }),
+      ).toEqual({ status: "COMPLETED" });
+      expect(
+        await prisma.crmDialAttempt.findUnique({
+          where: { commandId: command.id },
+          select: { technicalResult: true },
+        }),
+      ).toEqual({ technicalResult: "CONNECTED" });
+      expect(
+        await prisma.crmCompanyLease.count({
+          where: { commandId: command.id },
+        }),
+      ).toBe(0);
     }, 30_000);
   },
   90_000,

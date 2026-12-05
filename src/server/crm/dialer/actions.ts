@@ -3,12 +3,7 @@
 import { z } from "zod/v3";
 import { requireCrmSession } from "@/lib/crm/session";
 import { prisma } from "@/lib/prisma";
-import type { DialerCommandHooks } from "./commands";
-import { applyDialCompletionTx } from "./attempts";
-import {
-  markDialSessionWechatPausedTx,
-  recordDialBusinessResult,
-} from "./outcomes";
+import { recordDialBusinessResult } from "./outcomes";
 import {
   endDialSession,
   pauseDialSession,
@@ -84,35 +79,4 @@ export async function recordDialBusinessResultAction(input: {
     reachedDecisionMaker:
       input.reachedDecisionMaker === true,
   });
-}
-
-export async function dialerCommandHooks(): Promise<DialerCommandHooks> {
-  return {
-    onProgress: async ({
-      tx,
-      command,
-      now,
-    }) => {
-      await markDialSessionWechatPausedTx(tx, {
-        commandId: command.id,
-        now,
-      });
-    },
-    onCompleted: async ({
-      tx,
-      command,
-      completion,
-      now,
-    }) => {
-      await applyDialCompletionTx(tx, {
-        commandId: command.id,
-        technicalResult: completion.technicalResult,
-        startedAt: completion.startedAt,
-        endedAt: completion.endedAt,
-        durationSeconds: completion.durationSeconds,
-        failureCode: completion.failureCode,
-        now,
-      });
-    },
-  };
 }

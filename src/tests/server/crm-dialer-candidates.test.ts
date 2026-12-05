@@ -82,6 +82,7 @@ describe("外呼候选快照", () => {
     expect(text).toContain(`"successSort" DESC`);
     expect(text).toContain(`"companyKey" ASC`);
     expect(text).toContain(`"phoneId" ASC`);
+    expect(text).not.toContain("AT TIME ZONE 'UTC'");
     expect(sql?.values).toContain(75);
   });
 

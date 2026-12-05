@@ -479,7 +479,7 @@ export async function queryDialCandidates(
             AS "primarySort",
           COALESCE(
             to_char(
-              phone."lastConnectedAt" AT TIME ZONE 'UTC',
+              phone."lastConnectedAt",
               'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
             ),
             ''

@@ -288,6 +288,79 @@ async function upsertPermanentBlocks(
   return result;
 }
 
+async function containPermanentDialBlocksTx(
+  tx: Prisma.TransactionClient,
+  input: {
+    companyKeys: string[];
+    phoneKeys: string[];
+    reason: CrmDialBlockReason;
+    now: Date;
+  },
+) {
+  if (
+    input.companyKeys.length === 0 &&
+    input.phoneKeys.length === 0
+  ) {
+    return;
+  }
+  const commands = await tx.crmDialCommand.findMany({
+    where: {
+      status: {
+        in: ["PENDING", "RECEIVED", "DIALING", "CALL_ENDED"],
+      },
+      OR: [
+        ...(input.companyKeys.length > 0
+          ? [{ companyKey: { in: input.companyKeys } }]
+          : []),
+        ...(input.phoneKeys.length > 0
+          ? [{ phoneKey: { in: input.phoneKeys } }]
+          : []),
+      ],
+    },
+    select: {
+      id: true,
+      status: true,
+      sessionId: true,
+    },
+  });
+  if (commands.length === 0) return;
+
+  const pendingIds = commands
+    .filter((command) => command.status === "PENDING")
+    .map((command) => command.id);
+  if (pendingIds.length > 0) {
+    await tx.crmDialCommand.updateMany({
+      where: {
+        id: { in: pendingIds },
+        status: "PENDING",
+      },
+      data: { status: "CANCELED" },
+    });
+    await tx.crmDialSession.updateMany({
+      where: { currentCommandId: { in: pendingIds } },
+      data: { currentCommandId: null },
+    });
+    await tx.crmCompanyLease.deleteMany({
+      where: { commandId: { in: pendingIds } },
+    });
+  }
+  const sessionIds = [
+    ...new Set(commands.map((command) => command.sessionId)),
+  ];
+  await tx.crmDialSession.updateMany({
+    where: {
+      id: { in: sessionIds },
+      status: "ACTIVE",
+    },
+    data: {
+      status: "PAUSED",
+      pauseReason: `PERMANENT_DIAL_BLOCK:${input.reason}`,
+      pausedAt: input.now,
+      lastActivityAt: input.now,
+    },
+  });
+}
+
 async function syncPermanentDialBlocksTx(
   db: Prisma.TransactionClient,
   input: SyncPermanentDialBlocksInput,
@@ -358,6 +431,15 @@ async function syncPermanentDialBlocksTx(
         revived: 0,
       }
     : await upsertPermanentBlocks(db, definitions);
+
+  if (!input.dryRun) {
+    await containPermanentDialBlocksTx(db, {
+      companyKeys,
+      phoneKeys,
+      reason: input.reason,
+      now: new Date(),
+    });
+  }
 
   return {
     companyKeys,

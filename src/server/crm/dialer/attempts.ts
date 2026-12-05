@@ -16,7 +16,10 @@ const completionCommandSelect = {
   companyKey: true,
   phoneKey: true,
   phoneLast4: true,
+  phoneRoleSnapshot: true,
   operationId: true,
+  dialingAt: true,
+  callEndedAt: true,
   session: {
     select: {
       id: true,
@@ -44,18 +47,13 @@ export type DialCompletionResult = {
   technicalResult: CrmDialTechnicalResult;
   claimed: boolean;
   followUpAt: Date | null;
+  conflict: "CLOSED" | "OTHER_OWNER" | null;
 };
 
 export function isConnectedDialResult(
   result: CrmDialTechnicalResult,
 ) {
   return result === "CONNECTED";
-}
-
-export function isUnansweredDialResult(
-  result: CrmDialTechnicalResult,
-) {
-  return result === "NO_ANSWER" || result === "SHORT_CALL";
 }
 
 async function loadCompletionCommandTx(
@@ -80,61 +78,87 @@ async function claimConnectedLeadTx(
 ) {
   await lockDialerStateTx(tx);
   await lockDialClientsTx(tx, [input.command.clientId]);
-  const lead = input.command.salesLead;
-  if (
-    lead.poolStatus !== "POOL" ||
-    lead.ownerId !== null ||
-    lead.closedAt !== null
-  ) {
-    if (
-      lead.ownerId === input.command.requestedById &&
-      lead.closedAt === null
-    ) {
-      return {
-        claimed: false,
-        followUpAt: null as Date | null,
-      };
-    }
-    throw new ActionError("客户刚刚已被其他销售领取，请刷新后重试");
-  }
-
   const followUpAt = new Date(
     input.now.getTime() +
       input.defaultFollowUpDays * 86_400_000,
   );
-  const changed = await tx.salesLead.updateMany({
+  let lead = input.command.salesLead;
+  let claimed = false;
+  if (
+    lead.poolStatus === "POOL" &&
+    lead.ownerId === null &&
+    lead.closedAt === null
+  ) {
+    const changed = await tx.salesLead.updateMany({
+      where: {
+        id: input.command.salesLeadId,
+        revision: lead.revision,
+        poolStatus: "POOL",
+        ownerId: null,
+        closedAt: null,
+      },
+      data: {
+        ownerId: input.command.requestedById,
+        ownerAssignedAt: input.now,
+        poolStatus: "OWNED",
+        poolEnteredAt: null,
+        nextFollowUpAt: followUpAt,
+        lastEffectiveFollowUpAt: input.now,
+        revision: { increment: 1 },
+        ...(lead.stage === "NEW"
+          ? { stage: "CONTACTED" as const }
+          : {}),
+      },
+    });
+    if (changed.count === 1) {
+      claimed = true;
+      await tx.salesLeadOwnershipEvent.create({
+        data: {
+          salesLeadId: input.command.salesLeadId,
+          action: "CLAIM",
+          fromOwnerId: null,
+          toOwnerId: input.command.requestedById,
+          actorId: input.command.requestedById,
+          reason: "自动外呼接通后归当前销售",
+        },
+      });
+    }
+    lead =
+      (await tx.salesLead.findUnique({
+        where: { id: input.command.salesLeadId },
+        select: {
+          id: true,
+          revision: true,
+          poolStatus: true,
+          ownerId: true,
+          closedAt: true,
+          stage: true,
+        },
+      })) ?? lead;
+  }
+  if (
+    lead.closedAt !== null ||
+    lead.ownerId !== input.command.requestedById
+  ) {
+    return {
+      claimed,
+      followUpAt: null as Date | null,
+      conflict:
+        lead.closedAt !== null
+          ? ("CLOSED" as const)
+          : ("OTHER_OWNER" as const),
+    };
+  }
+
+  await tx.salesLead.updateMany({
     where: {
       id: input.command.salesLeadId,
-      revision: lead.revision,
-      poolStatus: "POOL",
-      ownerId: null,
+      ownerId: input.command.requestedById,
       closedAt: null,
     },
     data: {
-      ownerId: input.command.requestedById,
-      ownerAssignedAt: input.now,
-      poolStatus: "OWNED",
-      poolEnteredAt: null,
       nextFollowUpAt: followUpAt,
       lastEffectiveFollowUpAt: input.now,
-      revision: { increment: 1 },
-      ...(lead.stage === "NEW"
-        ? { stage: "CONTACTED" as const }
-        : {}),
-    },
-  });
-  if (changed.count !== 1) {
-    throw new ActionError("客户刚刚已被其他销售领取，请刷新后重试");
-  }
-
-  await tx.salesLeadOwnershipEvent.create({
-    data: {
-      salesLeadId: input.command.salesLeadId,
-      action: "CLAIM",
-      fromOwnerId: null,
-      toOwnerId: input.command.requestedById,
-      actorId: input.command.requestedById,
-      reason: "自动外呼接通后归当前销售",
     },
   });
   const followUp = await tx.clientFollowUp.create({
@@ -149,36 +173,53 @@ async function claimConnectedLeadTx(
     },
     select: { id: true },
   });
-  await tx.clientActivity.create({
-    data: {
-      salesLeadId: input.command.salesLeadId,
-      clientId: input.command.clientId,
-      channel: "PHONE",
-      direction: "OUTBOUND",
-      outcome: "CONNECTED",
-      summary: `自动外呼接通（尾号 ${input.command.phoneLast4}）`,
-      intentLevel: null,
-      occurredAt: input.now,
-      nextAction: "电话跟进",
-      nextFollowUpAt: followUpAt,
-      operationId: `dial-connected:${input.command.id}`,
-      createdById: input.command.requestedById,
-    },
-  });
-  await auditTx(tx, {
-    userId: input.command.requestedById,
-    action: "CRM_DIAL_LEAD_CLAIMED",
-    targetType: "SalesLead",
-    targetId: input.command.salesLeadId,
-    detail: {
-      commandId: input.command.id,
-      followUpId: followUp.id,
-      followUpAt: followUpAt.toISOString(),
-    },
-  });
+  const activityOperationId = `dial-connected:${input.command.id}`;
+  const activity =
+    await tx.clientActivity.findFirst({
+      where: {
+        salesLeadId: input.command.salesLeadId,
+        operationId: activityOperationId,
+      },
+      select: { id: true },
+    });
+  if (!activity) {
+    await tx.clientActivity.create({
+      data: {
+        salesLeadId: input.command.salesLeadId,
+        clientId: input.command.clientId,
+        channel: "PHONE",
+        direction: "OUTBOUND",
+        outcome: "CONNECTED",
+        summary:
+          input.command.phoneRoleSnapshot === "DECISION_MAKER"
+            ? `已联系负责人号码（尾号 ${input.command.phoneLast4}）`
+            : `自动外呼接通（尾号 ${input.command.phoneLast4}）`,
+        intentLevel: null,
+        occurredAt: input.now,
+        nextAction: "电话跟进",
+        nextFollowUpAt: followUpAt,
+        operationId: activityOperationId,
+        createdById: input.command.requestedById,
+      },
+    });
+  }
+  if (claimed) {
+    await auditTx(tx, {
+      userId: input.command.requestedById,
+      action: "CRM_DIAL_LEAD_CLAIMED",
+      targetType: "SalesLead",
+      targetId: input.command.salesLeadId,
+      detail: {
+        commandId: input.command.id,
+        followUpId: followUp.id,
+        followUpAt: followUpAt.toISOString(),
+      },
+    });
+  }
   return {
-    claimed: true,
+    claimed,
     followUpAt,
+    conflict: null,
   };
 }
 
@@ -187,9 +228,6 @@ export async function applyDialCompletionTx(
   input: {
     commandId: string;
     technicalResult: CrmDialTechnicalResult;
-    startedAt?: Date | null;
-    endedAt?: Date | null;
-    durationSeconds?: number;
     failureCode?: string | null;
     now?: Date;
   },
@@ -214,21 +252,28 @@ export async function applyDialCompletionTx(
         existing.technicalResult ?? input.technicalResult,
       claimed: false,
       followUpAt: null,
+      conflict: null,
     };
   }
 
-  const durationSeconds = Math.max(
-    0,
-    input.durationSeconds ?? 0,
-  );
+  const startedAt = command.dialingAt;
+  const endedAt = command.callEndedAt ?? now;
+  const durationSeconds =
+    startedAt && endedAt.getTime() >= startedAt.getTime()
+      ? Math.floor((endedAt.getTime() - startedAt.getTime()) / 1_000)
+      : 0;
+  const reachedDecisionMaker =
+    isConnectedDialResult(input.technicalResult) &&
+    command.phoneRoleSnapshot === "DECISION_MAKER";
   const attempt = existing
     ? await tx.crmDialAttempt.update({
         where: { id: existing.id },
         data: {
           technicalResult: input.technicalResult,
-          startedAt: input.startedAt ?? null,
-          endedAt: input.endedAt ?? input.now ?? now,
+          startedAt,
+          endedAt,
           durationSeconds,
+          reachedDecisionMaker,
           resultRecordedAt: now,
         },
         select: { id: true },
@@ -239,9 +284,10 @@ export async function applyDialCompletionTx(
           companyKey: command.companyKey,
           phoneKey: command.phoneKey,
           technicalResult: input.technicalResult,
-          startedAt: input.startedAt ?? null,
-          endedAt: input.endedAt ?? now,
+          startedAt,
+          endedAt,
           durationSeconds,
+          reachedDecisionMaker,
           operatorId: command.requestedById,
           eventOperationId: `complete:${command.operationId}`,
           resultRecordedAt: now,
@@ -276,7 +322,7 @@ export async function applyDialCompletionTx(
         now,
         defaultFollowUpDays: settings.defaultFollowUpDays,
       })
-    : { claimed: false, followUpAt: null };
+    : { claimed: false, followUpAt: null, conflict: null };
 
   const pauseForWechat =
     durationSeconds >= settings.wechatPauseSeconds;
@@ -288,6 +334,7 @@ export async function applyDialCompletionTx(
         ? { connectedCount: { increment: 1 } }
         : {}),
       lastActivityAt: now,
+      currentCommandId: null,
       ...(pauseForWechat
         ? {
             status: "PAUSED_WECHAT",
@@ -310,6 +357,7 @@ export async function applyDialCompletionTx(
       durationSeconds,
       failureCode: input.failureCode ?? null,
       attemptId: attempt.id,
+      conflict: claimed.conflict,
     },
   });
   return {
@@ -317,5 +365,6 @@ export async function applyDialCompletionTx(
     technicalResult: input.technicalResult,
     claimed: claimed.claimed,
     followUpAt: claimed.followUpAt,
+    conflict: claimed.conflict,
   };
 }

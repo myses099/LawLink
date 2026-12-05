@@ -277,6 +277,22 @@ export async function changeDialSessionTx(
       throw new ActionError("外呼手机当前离线，暂时不能继续");
     }
   }
+  if (input.action === "END" && current.status !== "ENDED") {
+    const activeCommand = await tx.crmDialCommand.findFirst({
+      where: {
+        sessionId: current.id,
+        status: {
+          in: ["RECEIVED", "DIALING", "CALL_ENDED"],
+        },
+      },
+      select: { id: true, status: true },
+    });
+    if (activeCommand) {
+      throw new ActionError(
+        "当前通话尚未结束，请先完成通话结果再结束外呼会话",
+      );
+    }
+  }
   const next = transitionDialSessionStatus(
     current.status,
     input.action,

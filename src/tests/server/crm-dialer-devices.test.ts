@@ -515,6 +515,7 @@ describe("外呼长轮询", () => {
     const findActiveCommand = vi.fn().mockResolvedValue(null);
     const tx = {
       $queryRaw: queryRaw,
+      $executeRaw: vi.fn().mockResolvedValue(1),
       crmDialDevice: {
         findUnique: vi.fn().mockResolvedValue(deviceRow()),
       },
