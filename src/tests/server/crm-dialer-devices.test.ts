@@ -561,6 +561,9 @@ describe("外呼长轮询", () => {
       `ORDER BY "expiresAt" ASC, "id" ASC`,
     );
     expect(cleanupText).toContain("LIMIT");
+    expect(cleanupText).toContain(
+      "AT TIME ZONE 'UTC'",
+    );
     expect(cleanupSql?.values).toContain(
       DIALER_EXPIRED_CLEANUP_BATCH_SIZE,
     );
@@ -687,6 +690,35 @@ describe("外呼长轮询", () => {
 
     expect(transaction).toHaveBeenCalledTimes(5);
     expect(timestamp).toBe(30_000);
+  });
+
+  it("maxWait 为 0 时仍连续消费 keyset 页但不进入等待", async () => {
+    let pages = 0;
+    const transaction = vi.fn(async () => {
+      pages += 1;
+      return {
+        kind: "empty" as const,
+        nextCursor:
+          pages < 3 ? `cursor-${pages}` : null,
+      };
+    });
+    const sleep = vi.fn(async () => undefined);
+
+    await expect(
+      getNextDialCommand(
+        { $transaction: transaction } as never,
+        {
+          deviceId: "device-a",
+          token: TOKEN,
+          maxWaitMs: 0,
+          now: () => NOW,
+          sleep,
+        },
+      ),
+    ).resolves.toBeNull();
+
+    expect(transaction).toHaveBeenCalledTimes(3);
+    expect(sleep).not.toHaveBeenCalled();
   });
 
   it("P2024 重试三次后返回可重试 503，而不是伪装成无指令", async () => {

@@ -676,16 +676,18 @@ describe.skipIf(!configuredUrl)(
     });
 
     it("拒绝 lease 截止时间早于关联 command", async () => {
-      const command = await prisma.crmDialCommand.findUniqueOrThrow({
-        where: { id: fixtures.commands.second },
-        select: { expiresAt: true },
-      });
       await expectDatabaseUpdateRejection(
         "CrmCompanyLease.expiresAt",
-        'UPDATE "CrmCompanyLease" SET "expiresAt" = $2 WHERE "id" = $1',
+        `UPDATE "CrmCompanyLease"
+         SET "expiresAt" = (
+           SELECT "expiresAt" - INTERVAL '1 second'
+           FROM "CrmDialCommand"
+           WHERE "id" = $2
+         )
+         WHERE "id" = $1`,
         [
           fixtures.leases.second,
-          new Date(command.expiresAt.getTime() - 1_000),
+          fixtures.commands.second,
         ],
         "23514",
       );
@@ -701,29 +703,37 @@ describe.skipIf(!configuredUrl)(
         `INSERT INTO "CrmCompanyLease" (
           "id", "companyKey", "sessionId", "commandId",
           "expiresAt", "createdAt", "updatedAt"
-        ) VALUES ($1, $2, $3, $4, $5, NOW(), NOW())`,
+        ) VALUES (
+          $1, $2, $3, $4,
+          (
+            SELECT "expiresAt" - INTERVAL '1 second'
+            FROM "CrmDialCommand"
+            WHERE "id" = $4
+          ),
+          NOW(), NOW()
+        )`,
         [
           randomUUID(),
           command.companyKey,
           command.sessionId,
           fixtures.commands.third,
-          new Date(command.expiresAt.getTime() - 1_000),
         ],
         "23514",
       );
     });
 
     it("拒绝把 command 截止时间延长到 lease 之后", async () => {
-      const lease = await prisma.crmCompanyLease.findUniqueOrThrow({
-        where: { id: fixtures.leases.second },
-        select: { expiresAt: true },
-      });
       await expectDatabaseUpdateRejection(
         "CrmDialCommand.expiresAt",
-        'UPDATE "CrmDialCommand" SET "expiresAt" = $2 WHERE "id" = $1',
+        `UPDATE "CrmDialCommand"
+         SET "expiresAt" = (
+           SELECT "expiresAt" + INTERVAL '1 second'
+           FROM "CrmCompanyLease"
+           WHERE "commandId" = $1
+         )
+         WHERE "id" = $1`,
         [
           fixtures.commands.second,
-          new Date(lease.expiresAt.getTime() + 1_000),
         ],
         "23514",
       );

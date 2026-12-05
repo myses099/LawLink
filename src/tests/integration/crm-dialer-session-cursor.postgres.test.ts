@@ -121,9 +121,13 @@ async function createCursorWindow(actorId: string) {
         normalizedPhone: record.phone,
         phoneLast4: record.phone.slice(-4),
         phoneType: record.phoneType,
-        role: "CONTACT" as const,
+        role:
+          record.index < 2_600
+            ? ("DECISION_MAKER" as const)
+            : ("CONTACT" as const),
         source: "INTEGRATION_TEST",
-        sourceConfidence: 70,
+        sourceConfidence:
+          record.index < 2_600 ? 90 : 70,
         autoDialAllowed: record.phoneType === "MOBILE",
         active: true,
       };

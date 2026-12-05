@@ -66,6 +66,10 @@ const ACTIVE_COMMAND_STATUSES: CrmDialCommandStatus[] = [
   "CALL_ENDED",
 ];
 
+function databaseTimestamp(now: Date) {
+  return Prisma.sql`(${now}::timestamptz AT TIME ZONE 'UTC')`;
+}
+
 type NextDialAttempt =
   | { kind: "command"; command: DialerCommandDto }
   | { kind: "empty"; nextCursor: string | null }
@@ -228,13 +232,14 @@ async function cleanupExpiredPendingCommandsGlobalTx(
   tx: Prisma.TransactionClient,
   now: Date,
 ) {
+  const databaseNow = databaseTimestamp(now);
   await tx.$queryRaw(Prisma.sql`
     WITH expired AS (
       SELECT "id"
       FROM "CrmDialCommand"
       WHERE
         "status" = 'PENDING'
-        AND "expiresAt" <= ${now}
+        AND "expiresAt" <= ${databaseNow}
       ORDER BY "expiresAt" ASC, "id" ASC
       LIMIT ${DIALER_EXPIRED_CLEANUP_BATCH_SIZE}
       FOR UPDATE SKIP LOCKED
@@ -243,7 +248,7 @@ async function cleanupExpiredPendingCommandsGlobalTx(
       UPDATE "CrmDialCommand" AS command
       SET
         "status" = 'EXPIRED',
-        "updatedAt" = ${now}
+        "updatedAt" = ${databaseNow}
       FROM expired
       WHERE command."id" = expired."id"
       RETURNING command."id"
@@ -258,15 +263,16 @@ async function expireExpiredPendingCommandsForDeviceTx(
   deviceId: string,
   now: Date,
 ) {
+  const databaseNow = databaseTimestamp(now);
   await tx.$queryRaw(Prisma.sql`
     WITH expired AS (
       UPDATE "CrmDialCommand"
       SET
         "status" = 'EXPIRED',
-        "updatedAt" = ${now}
+        "updatedAt" = ${databaseNow}
       WHERE
         "status" = 'PENDING'
-        AND "expiresAt" <= ${now}
+        AND "expiresAt" <= ${databaseNow}
         AND "deviceId" = ${deviceId}
       RETURNING "id"
     )
@@ -433,6 +439,8 @@ export async function getNextDialCommand(
       DIALER_LONG_POLL_MAX_MS,
     ),
   );
+  const paginationDeadlineMs =
+    maxWaitMs > 0 ? maxWaitMs : DIALER_LONG_POLL_MAX_MS;
   const pollIntervalMs = Math.max(
     100,
     input.pollIntervalMs ?? DIALER_LONG_POLL_RETRY_MS,
@@ -636,7 +644,7 @@ export async function getNextDialCommand(
       attempt.nextCursor !== null
     ) {
       const elapsed = clock().getTime() - startedAt;
-      if (elapsed >= maxWaitMs) return null;
+      if (elapsed >= paginationDeadlineMs) return null;
       continue;
     }
 
