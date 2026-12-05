@@ -32,6 +32,7 @@ import {
   advanceDialCommandStatus,
   DIALER_COMMAND_TTL_MS,
   DIALER_COMMAND_LEASE_SAFETY_MS,
+  DIALER_EXPIRED_CLEANUP_BATCH_SIZE,
   DIALER_LONG_POLL_MAX_MS,
   getNextDialCommand,
   resolveDialCommandTiming,
@@ -509,7 +510,7 @@ describe("外呼指令状态机", () => {
 });
 
 describe("外呼长轮询", () => {
-  it("每轮只清理当前设备的过期 PENDING，不执行全局写清理", async () => {
+  it("每轮候选前执行一次全局有界过期清理", async () => {
     const queryRaw = vi.fn().mockResolvedValue([]);
     const tx = {
       $queryRaw: queryRaw,
@@ -541,13 +542,28 @@ describe("外呼长轮询", () => {
     const cleanupSql = queryRaw.mock.calls
       .map((call) => {
         const sql = call[0] as
-          | { strings?: readonly string[] }
+          | {
+              strings?: readonly string[];
+              values?: readonly unknown[];
+            }
           | undefined;
-        return sql?.strings?.join("") ?? "";
+        return sql ?? null;
       })
-      .find((sql) => sql.includes('UPDATE "CrmDialCommand"'));
-    expect(cleanupSql).toContain('"deviceId" =');
-    expect(cleanupSql).not.toContain('"companyKey" =');
+      .find((sql) =>
+        (sql?.strings?.join("") ?? "").includes(
+          'UPDATE "CrmDialCommand"',
+        ),
+      );
+    const cleanupText = cleanupSql?.strings?.join("") ?? "";
+    expect(cleanupText).toContain(
+      `ORDER BY "expiresAt" ASC, "id" ASC`,
+    );
+    expect(cleanupText).toContain("LIMIT");
+    expect(cleanupSql?.values).toContain(
+      DIALER_EXPIRED_CLEANUP_BATCH_SIZE,
+    );
+    expect(cleanupText).not.toContain('"deviceId" =');
+    expect(cleanupText).not.toContain('"companyKey" =');
   });
 
   it("使用注入时钟验证 25 秒上限、2 秒退避和最大轮次", async () => {
@@ -556,7 +572,10 @@ describe("外呼长轮询", () => {
     const sleep = vi.fn(async (milliseconds: number) => {
       timestamp += milliseconds;
     });
-    const transaction = vi.fn().mockResolvedValue(null);
+    const transaction = vi.fn().mockResolvedValue({
+      kind: "empty",
+      nextLeadOffset: null,
+    });
 
     await expect(
       getNextDialCommand(
@@ -602,7 +621,10 @@ describe("外呼长轮询", () => {
 
   it("退避等待期间中断会立即结束长轮询", async () => {
     const controller = new AbortController();
-    const transaction = vi.fn().mockResolvedValue(null);
+    const transaction = vi.fn().mockResolvedValue({
+      kind: "empty",
+      nextLeadOffset: null,
+    });
     const sleep = vi.fn(async () => {
       controller.abort();
       await new Promise((resolve) => setTimeout(resolve, 100));

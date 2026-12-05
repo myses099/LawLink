@@ -79,6 +79,8 @@ export type DialCandidateQuerySnapshot = {
   evaluatedAt: Date;
   candidates: RankedDialCandidate[];
   rejected: RejectedDialCandidate[];
+  batchLeadCount: number;
+  nextLeadOffset: number | null;
 };
 
 export type DialCandidateEvidenceIndex = {
@@ -168,6 +170,7 @@ export function buildDialCandidateSnapshot(input: {
   now: Date;
   settings: DialPolicySettings;
   source: DialCandidateSource;
+  nextLeadOffset?: number | null;
 }): DialCandidateQuerySnapshot {
   const eligible: RankedDialCandidate[] = [];
   const rejected: RejectedDialCandidate[] = [];
@@ -283,6 +286,8 @@ export function buildDialCandidateSnapshot(input: {
     evaluatedAt: input.now,
     candidates,
     rejected,
+    batchLeadCount: input.source.leads.length,
+    nextLeadOffset: input.nextLeadOffset ?? null,
   };
 }
 
@@ -325,6 +330,7 @@ export async function queryDialCandidates(
   input: {
     now?: Date;
     leadLimit?: number;
+    leadOffset?: number;
   } = {},
 ): Promise<DialCandidateQuerySnapshot> {
   const now = input.now ?? new Date();
@@ -338,6 +344,14 @@ export async function queryDialCandidates(
     leadLimit > 500
   ) {
     throw new Error("外呼候选批量必须介于 1 到 500");
+  }
+  const leadOffset = input.leadOffset ?? 0;
+  if (
+    !Number.isSafeInteger(leadOffset) ||
+    leadOffset < 0 ||
+    leadOffset > 1_000_000
+  ) {
+    throw new Error("外呼候选偏移量无效");
   }
   const settings = await loadDialPolicySettings(db);
   const capCooldownMs =
@@ -358,6 +372,7 @@ export async function queryDialCandidates(
       { poolEnteredAt: "asc" },
       { id: "asc" },
     ],
+    skip: leadOffset,
     take: leadLimit,
     select: leadSelect,
   });
@@ -533,5 +548,9 @@ export async function queryDialCandidates(
     now,
     settings,
     source,
+    nextLeadOffset:
+      rows.length === leadLimit
+        ? leadOffset + rows.length
+        : null,
   });
 }
