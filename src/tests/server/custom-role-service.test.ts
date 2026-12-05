@@ -2,7 +2,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const { db } = vi.hoisted(() => ({ db: { systemSetting: { findUnique: vi.fn() }, user: { findUnique: vi.fn() }, $queryRaw: vi.fn(), $transaction: vi.fn(), invoiceRequest: { count: vi.fn() } } }));
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
-import { resolveRoleUser, roleMutation } from "@/lib/roles/service";
+import {
+  resolveRoleUser,
+  roleMutation,
+  roleTransaction,
+} from "@/lib/roles/service";
 import { canExecuteInvoice } from "@/lib/approvals/service";
 const enabled = { active: true, role: "CUSTOM", roleDefinition: { active: true, name: "行政", permissions: [{ permissionKey: "announcements.manage", scope: "ALL" }] } };
 beforeEach(() => { vi.resetAllMocks(); db.user.findUnique.mockResolvedValue(enabled); db.$transaction.mockImplementation(async fn => fn(db)); db.$queryRaw.mockResolvedValue([]); db.invoiceRequest.count.mockResolvedValue(1); });
@@ -26,6 +30,21 @@ describe("角色实时状态及撤权事务", () => {
     expect(write).not.toHaveBeenCalled();
   });
   it("内置角色沿用原写入事务路径", async () => { const write = vi.fn(async () => 1); await roleMutation({ id: "u", role: "LAWYER" }, "announcements.manage", write); expect(db.$transaction).not.toHaveBeenCalled(); });
+  it("需要原子回滚的业务写入对内置角色也强制开启事务", async () => {
+    const write = vi.fn(async (tx: typeof db) => {
+      expect(tx).toBe(db);
+      return "saved";
+    });
+
+    await expect(
+      roleTransaction(
+        { id: "u", role: "LAWYER" },
+        "clients.write",
+        write,
+      ),
+    ).resolves.toBe("saved");
+    expect(db.$transaction).toHaveBeenCalledOnce();
+  });
   it("客户顾问不能走内置角色 legacy 写入路径", async () => {
     const write = vi.fn(async () => 1);
     await expect(

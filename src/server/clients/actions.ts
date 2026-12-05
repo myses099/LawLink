@@ -1,6 +1,9 @@
 "use server";
 import { getFinanceFacts } from "@/server/finance/facts";
-import { roleMutation, checkRoleMutation } from "@/lib/roles/service";
+import {
+  roleTransaction,
+  checkRoleMutation,
+} from "@/lib/roles/service";
 
 import { revalidatePath } from "next/cache";
 import { Prisma, type ClientIdType } from "@prisma/client";
@@ -24,7 +27,10 @@ import {
   type ClientListQuery
 } from "./schemas";
 import { ActionError } from "@/lib/action-error";
-import { syncPhoneInventoryForClient } from "@/server/crm/dialer/phone-inventory";
+import {
+  lockClientForPhoneInventoryTx,
+  syncPhoneInventoryForClient,
+} from "@/server/crm/dialer/phone-inventory";
 
 // 空字符串归 null（Prisma 不接受 "" 给可空字段）
 function emptyToNull<T extends Record<string, unknown>>(obj: T): T {
@@ -208,7 +214,7 @@ export async function createClient(input: ClientCreateInput) {
   }
 
   const internalCode = await generateClientCode();
-  const created = await roleMutation(session.user, "clients.write", async roleDb => {
+  const created = await roleTransaction(session.user, "clients.write", async roleDb => {
     const client = await roleDb.client.create({
       data: {
         ...emptyToNull({
@@ -330,7 +336,7 @@ export async function softDeleteClient(id: string) {
   }
 
   await assertCustomClientWrite(session.user, id);
-  await roleMutation(session.user, "clients.write", async roleDb => {
+  await roleTransaction(session.user, "clients.write", async roleDb => {
     await roleDb.client.update({
       where: { id },
       data: { deletedAt: new Date() }
@@ -357,7 +363,8 @@ export async function addContact(clientId: string, input: ContactInput) {
   }
   await assertCustomClientWrite(session.user, clientId);
   const data = contactInputSchema.parse(input);
-  const created = await roleMutation(session.user, "clients.write", async roleDb => {
+  const created = await roleTransaction(session.user, "clients.write", async roleDb => {
+    await lockClientForPhoneInventoryTx(roleDb, clientId);
     const contact = await roleDb.contact.create({
       data: { clientId, ...emptyToNull(data) }
     });
@@ -383,7 +390,8 @@ export async function deleteContact(id: string) {
   const contact = await prisma.contact.findUnique({ where: { id } });
   if (!contact) return { ok: false };
   await assertCustomClientWrite(session.user, contact.clientId);
-  await roleMutation(session.user, "clients.write", async roleDb => {
+  await roleTransaction(session.user, "clients.write", async roleDb => {
+    await lockClientForPhoneInventoryTx(roleDb, contact.clientId);
     await roleDb.contact.delete({ where: { id } });
     await syncPhoneInventoryForClient(roleDb, contact.clientId);
   });

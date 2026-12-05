@@ -59,3 +59,25 @@ export async function roleMutation<T>(user: RoleUser & { id: string }, key: Perm
     return write(db);
   }, { isolationLevel: "Serializable", timeout: 20000 });
 }
+
+export async function roleTransaction<T>(
+  user: RoleUser & { id: string },
+  key: PermissionKey,
+  write: (db: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  if (user.role === "CLIENT_ADVISOR") {
+    throw new ActionError("客户顾问权限尚未启用");
+  }
+  if (user.role === "CASE_CONSULTANT" && !caseConsultantScopeFor(key)) {
+    throw new ActionError(
+      "当前角色无权执行此操作，请联系管理员调整角色权限",
+    );
+  }
+  return prisma.$transaction(
+    async (db) => {
+      await checkRoleMutation(db, user, key);
+      return write(db);
+    },
+    { isolationLevel: "Serializable", timeout: 20000 },
+  );
+}

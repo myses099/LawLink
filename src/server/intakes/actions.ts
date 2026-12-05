@@ -405,7 +405,6 @@ export async function createIntake(input: IntakeCreateInput) {
               : undefined
         }
       });
-      await syncPhoneInventoryForClient(roleDb, client.id);
       return client;
     });
     resolvedClientId = newClient.id;
@@ -448,7 +447,6 @@ export async function createIntake(input: IntakeCreateInput) {
               isPrimary: false
             }
           });
-          await syncPhoneInventoryForClient(roleDb, contactClientId);
         });
       }
     }
@@ -592,6 +590,9 @@ export async function createIntake(input: IntakeCreateInput) {
       intakeId: intake.id,
       createdById: session.user.id,
     });
+    if (resolvedClientId) {
+      await syncPhoneInventoryForClient(roleDb, resolvedClientId);
+    }
     if (handoffLead && data.salesLeadId) {
       await auditTx(roleDb, {
         userId: session.user.id,

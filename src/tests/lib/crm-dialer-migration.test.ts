@@ -9,6 +9,10 @@ const migrationPath = path.join(
   process.cwd(),
   "prisma/migrations/20261205180000_crm_desktop_dialer/migration.sql",
 );
+const qualityMigrationPath = path.join(
+  process.cwd(),
+  "prisma/migrations/20261205203000_crm_dialer_quality/migration.sql",
+);
 
 const readOptional = async (filePath: string) => {
   try {
@@ -523,6 +527,18 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
     expect(schema).toContain("model Intake {");
     expect(sql).toContain("SET lock_timeout = '5s';");
     expect(sql.trimEnd()).toMatch(/RESET lock_timeout;$/);
+  });
+
+  it("USCC alias 查询具有 idNumberBlind 前导复合索引", async () => {
+    const [schema, migration] = await Promise.all([
+      readOptional(schemaPath),
+      readOptional(qualityMigrationPath),
+    ]);
+
+    expect(schema).toContain("@@index([idNumberBlind, type])");
+    expect(migration.replace(/\s+/g, " ")).toContain(
+      `CREATE INDEX "Client_idNumberBlind_type_idx" ON "Client"("idNumberBlind", "type");`,
+    );
   });
 
   it("SQL 契约跳过注释后再断言", () => {

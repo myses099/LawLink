@@ -10,7 +10,6 @@ import { companyKeyFromClientId } from "@/lib/crm/dialer/company-key";
 import { deriveDialPhoneKey } from "@/lib/crm/dialer/phone";
 import { auditTx } from "@/server/audit";
 import { isConvertedSalesLeadStage } from "@/server/crm/conversion";
-import { syncPhoneInventoryForClient } from "./phone-inventory";
 
 export { hasFuzzyCompanyDialConflict } from "./company-conflicts";
 
@@ -69,7 +68,9 @@ export type SyncPermanentDialBlocksResult = {
   phoneKeys: string[];
   matchedClientIds: string[];
   created: number;
+  updated: number;
   upgraded: number;
+  revived: number;
 };
 
 export type PermanentDialBlockBackfillResult = {
@@ -111,8 +112,8 @@ function usccBlindIndex(value: string | null | undefined) {
 
 function normalizeBatchSize(value: number | undefined) {
   const batchSize = value ?? 100;
-  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 500) {
-    throw new ActionError("batchSize 必须是 1 到 500 的整数");
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100) {
+    throw new ActionError("batchSize 必须是 1 到 100 的整数");
   }
   return batchSize;
 }
@@ -153,8 +154,75 @@ async function loadClientsByIdentity(
   ).values()];
 }
 
+async function upsertPermanentBlock(
+  tx: Prisma.TransactionClient,
+  definition: BlockDefinition,
+  effectiveFrom: Date,
+) {
+  const lockKey =
+    `${definition.scope}:${definition.scopeKey}:${definition.reason}`;
+  await tx.$queryRaw`
+    SELECT 1 AS locked
+    FROM pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))
+  `;
+  const current = await tx.crmDialBlock.findUnique({
+    where: {
+      scope_scopeKey_reason: {
+        scope: definition.scope,
+        scopeKey: definition.scopeKey,
+        reason: definition.reason,
+      },
+    },
+    select: {
+      id: true,
+      type: true,
+      effectiveFrom: true,
+      clearedAt: true,
+    },
+  });
+  if (!current) {
+    await tx.crmDialBlock.create({
+      data: {
+        ...definition,
+        type: "PERMANENT",
+        effectiveFrom,
+        expiresAt: null,
+      },
+    });
+    return {
+      created: 1,
+      updated: 0,
+      upgraded: 0,
+      revived: 0,
+    };
+  }
+
+  const revived = Boolean(current.clearedAt);
+  const upgraded = current.type === "TEMPORARY";
+  await tx.crmDialBlock.update({
+    where: { id: current.id },
+    data: {
+      type: "PERMANENT",
+      effectiveFrom: revived ? effectiveFrom : current.effectiveFrom,
+      expiresAt: null,
+      sourceType: definition.sourceType,
+      sourceId: definition.sourceId,
+      createdById: definition.createdById,
+      clearedAt: null,
+      clearedById: null,
+      clearReason: null,
+    },
+  });
+  return {
+    created: 0,
+    updated: 1,
+    upgraded: upgraded ? 1 : 0,
+    revived: revived ? 1 : 0,
+  };
+}
+
 async function upsertPermanentBlocks(
-  db: DialerDatabase,
+  tx: Prisma.TransactionClient,
   definitions: BlockDefinition[],
 ) {
   const uniqueDefinitions = [
@@ -166,71 +234,36 @@ async function upsertPermanentBlocks(
     ).values(),
   ];
   if (uniqueDefinitions.length === 0) {
-    return { created: 0, upgraded: 0 };
+    return {
+      created: 0,
+      updated: 0,
+      upgraded: 0,
+      revived: 0,
+    };
   }
-
-  const existing = await db.crmDialBlock.findMany({
-    where: {
-      OR: uniqueDefinitions.map((definition) => ({
-        scope: definition.scope,
-        scopeKey: definition.scopeKey,
-        reason: definition.reason,
-      })),
-    },
-    select: {
-      id: true,
-      scope: true,
-      scopeKey: true,
-      reason: true,
-      type: true,
-    },
-  });
-  const existingKeys = new Set(
-    existing.map(
-      (row) => `${row.scope}:${row.scopeKey}:${row.reason}`,
-    ),
-  );
-  const missing = uniqueDefinitions.filter(
-    (definition) =>
-      !existingKeys.has(
-        `${definition.scope}:${definition.scopeKey}:${definition.reason}`,
-      ),
-  );
-
-  if (missing.length > 0) {
-    const effectiveFrom = new Date();
-    await db.crmDialBlock.createMany({
-      data: missing.map((definition) => ({
-        ...definition,
-        type: "PERMANENT",
-        effectiveFrom,
-        expiresAt: null,
-      })),
-      skipDuplicates: true,
-    });
-  }
-
-  const temporaryIds = existing
-    .filter((row) => row.type === "TEMPORARY")
-    .map((row) => row.id);
-  if (temporaryIds.length > 0) {
-    await db.crmDialBlock.updateMany({
-      where: { id: { in: temporaryIds } },
-      data: {
-        type: "PERMANENT",
-        expiresAt: null,
-      },
-    });
-  }
-
-  return {
-    created: missing.length,
-    upgraded: temporaryIds.length,
+  const result = {
+    created: 0,
+    updated: 0,
+    upgraded: 0,
+    revived: 0,
   };
+  const effectiveFrom = new Date();
+  for (const definition of uniqueDefinitions) {
+    const written = await upsertPermanentBlock(
+      tx,
+      definition,
+      effectiveFrom,
+    );
+    result.created += written.created;
+    result.updated += written.updated;
+    result.upgraded += written.upgraded;
+    result.revived += written.revived;
+  }
+  return result;
 }
 
-export async function syncPermanentDialBlocks(
-  db: DialerDatabase,
+async function syncPermanentDialBlocksTx(
+  db: Prisma.TransactionClient,
   input: SyncPermanentDialBlocksInput,
 ): Promise<SyncPermanentDialBlocksResult> {
   if (!PERMANENT_DIAL_BLOCK_REASONS.includes(input.reason)) {
@@ -242,12 +275,6 @@ export async function syncPermanentDialBlocks(
     uniqueNonEmpty(input.clientIds ?? []),
     uniqueNonEmpty(input.usccBlindIndexes ?? []),
   );
-
-  if (!input.dryRun) {
-    for (const client of clients) {
-      await syncPhoneInventoryForClient(db, client.id);
-    }
-  }
 
   const phoneValues = [
     ...(input.phoneValues ?? []),
@@ -285,7 +312,12 @@ export async function syncPermanentDialBlocks(
   ];
 
   const written = input.dryRun
-    ? { created: 0, upgraded: 0 }
+    ? {
+        created: 0,
+        updated: 0,
+        upgraded: 0,
+        revived: 0,
+      }
     : await upsertPermanentBlocks(db, definitions);
 
   return {
@@ -296,11 +328,28 @@ export async function syncPermanentDialBlocks(
   };
 }
 
+export async function syncPermanentDialBlocks(
+  db: DialerDatabase,
+  input: SyncPermanentDialBlocksInput,
+): Promise<SyncPermanentDialBlocksResult> {
+  if (input.dryRun || !("$transaction" in db)) {
+    return syncPermanentDialBlocksTx(
+      db as Prisma.TransactionClient,
+      input,
+    );
+  }
+  return db.$transaction(
+    (tx) => syncPermanentDialBlocksTx(tx, input),
+    { timeout: 20_000 },
+  );
+}
+
 export async function syncPermanentDialBlocksForIntake(
   db: DialerDatabase,
   input: {
     intakeId: string;
     createdById?: string | null;
+    includeClientIds?: string[];
     dryRun?: boolean;
   },
 ) {
@@ -332,6 +381,7 @@ export async function syncPermanentDialBlocksForIntake(
     clientIds: uniqueNonEmpty([
       intake.clientId,
       intake.client?.id,
+      ...(input.includeClientIds ?? []),
     ]),
     usccBlindIndexes: uniqueNonEmpty([
       intake.client?.idNumberBlind,
@@ -356,6 +406,7 @@ export async function syncPermanentDialBlocksForMatter(
   input: {
     matterId: string;
     createdById?: string | null;
+    includeClientIds?: string[];
     dryRun?: boolean;
   },
 ) {
@@ -383,6 +434,7 @@ export async function syncPermanentDialBlocksForMatter(
     clientIds: uniqueNonEmpty([
       matter.primaryClientId,
       ...matter.clientLinks.map((link) => link.clientId),
+      ...(input.includeClientIds ?? []),
     ]),
     usccBlindIndexes: uniqueNonEmpty(
       matter.parties.map((party) =>
@@ -403,6 +455,7 @@ export async function syncPermanentDialBlocksForSalesLeadWon(
   input: {
     salesLeadId: string;
     createdById?: string | null;
+    includeClientIds?: string[];
     dryRun?: boolean;
   },
 ) {
@@ -423,7 +476,10 @@ export async function syncPermanentDialBlocksForSalesLeadWon(
   }
 
   return syncPermanentDialBlocks(db, {
-    clientIds: [lead.clientId],
+    clientIds: uniqueNonEmpty([
+      lead.clientId,
+      ...(input.includeClientIds ?? []),
+    ]),
     phoneValues: [lead.contactPhone],
     reason: "DEAL_WON",
     sourceType: "SalesLead",
@@ -534,14 +590,23 @@ export async function repairPermanentDialBlock(
     const now = new Date(
       Math.max(Date.now(), block.effectiveFrom.getTime() + 1),
     );
-    await tx.crmDialBlock.update({
-      where: { id: block.id },
+    const repaired = await tx.crmDialBlock.updateMany({
+      where: {
+        id: block.id,
+        type: "PERMANENT",
+        clearedAt: null,
+      },
       data: {
         clearedAt: now,
         clearedById: input.actorId,
         clearReason: reason,
       },
     });
+    if (repaired.count !== 1) {
+      throw new ActionError(
+        "永久禁呼记录已被其他管理员纠正，请刷新后重试",
+      );
+    }
     await auditTx(tx, {
       userId: input.actorId,
       action: "CRM_DIAL_BLOCK_REPAIR",

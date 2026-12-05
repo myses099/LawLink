@@ -1,7 +1,11 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { db, session, syncPhoneInventoryForClient } = vi.hoisted(() => {
+const {
+  db,
+  session,
+  reconcileClientDialState,
+} = vi.hoisted(() => {
   const db = {
     $queryRaw: vi.fn(),
     $executeRaw: vi.fn(),
@@ -25,7 +29,7 @@ const { db, session, syncPhoneInventoryForClient } = vi.hoisted(() => {
 
   return {
     db,
-    syncPhoneInventoryForClient: vi.fn(),
+    reconcileClientDialState: vi.fn(),
     session: {
       user: {
         id: "cmcrmuser0000000000000001",
@@ -61,8 +65,8 @@ vi.mock("@/server/causes/validation", () => ({
   assertCauseAllowedForSelection: vi.fn(),
 }));
 vi.mock("@/server/audit", () => ({ auditTx: vi.fn() }));
-vi.mock("@/server/crm/dialer/phone-inventory", () => ({
-  syncPhoneInventoryForClient,
+vi.mock("@/server/crm/dialer/reconciliation", () => ({
+  reconcileClientDialState,
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/permissions", () => ({
@@ -170,10 +174,10 @@ describe("收案补正保存业绩归属", () => {
       intakeAdvisorId: null,
       caseConsultantId: null,
     });
-    expect(syncPhoneInventoryForClient).toHaveBeenCalledWith(
-      db,
-      CLIENT_ID,
-    );
+    expect(reconcileClientDialState).toHaveBeenCalledWith(db, {
+      clientId: CLIENT_ID,
+      createdById: session.user.id,
+    });
   });
 
   it("同一谈案助理同时承担两项职责时保留其用户 ID", async () => {

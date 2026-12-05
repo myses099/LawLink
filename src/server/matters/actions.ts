@@ -934,13 +934,13 @@ export async function createMatter(input: MatterCreateInput) {
       }
     });
 
-    for (const clientId of data.clientIds) {
-      await syncPhoneInventoryForClient(tx, clientId);
-    }
     await syncPermanentDialBlocksForMatter(tx, {
       matterId: matter.id,
       createdById: session.user.id
     });
+    for (const clientId of data.clientIds) {
+      await syncPhoneInventoryForClient(tx, clientId);
+    }
 
     // TimelineEvent: 案件创建
     await recordTimelineEvent(tx, {

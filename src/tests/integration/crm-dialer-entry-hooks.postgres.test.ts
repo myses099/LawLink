@@ -77,6 +77,13 @@ import { createSalesCustomerWithLead } from "@/server/crm/customer-entry/create"
 import { createMatter } from "@/server/matters/actions";
 import { commitMatterImportAction } from "@/server/imports/actions";
 import { hasActivePermanentDialBlock } from "@/server/crm/dialer/blocks";
+import {
+  backfillCrmPhoneInventory,
+  syncPhoneInventoryForClient,
+} from "@/server/crm/dialer/phone-inventory";
+import {
+  reconcileClientDialState,
+} from "@/server/crm/dialer/reconciliation";
 
 type PostgresConfig =
   | { mode: "run"; url: string; schema: string }
@@ -148,6 +155,10 @@ function cuid() {
   return `c${randomBytes(12).toString("hex")}`;
 }
 
+function sleep(milliseconds: number) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
 async function createUser() {
   const marker = suffix();
   return prisma.user.create({
@@ -196,6 +207,76 @@ async function createEnterpriseArchive() {
     },
     select: { id: true, name: true },
   });
+}
+
+async function createInventoryInsertFailure(
+  marker: string,
+  phoneLast4: string,
+) {
+  const functionName = `crm_dialer_fail_insert_${marker}`;
+  const triggerName = `${functionName}_trigger`;
+  await prisma.$executeRawUnsafe(`
+    CREATE OR REPLACE FUNCTION "${functionName}"()
+    RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    BEGIN
+      IF NEW."phoneLast4" = '${phoneLast4}' THEN
+        RAISE EXCEPTION 'synthetic insert inventory failure';
+      END IF;
+      RETURN NEW;
+    END;
+    $$
+  `);
+  await prisma.$executeRawUnsafe(`
+    CREATE TRIGGER "${triggerName}"
+    BEFORE INSERT ON "CrmPhoneNumber"
+    FOR EACH ROW
+    EXECUTE FUNCTION "${functionName}"()
+  `);
+  return async () => {
+    await prisma.$executeRawUnsafe(
+      `DROP TRIGGER IF EXISTS "${triggerName}" ON "CrmPhoneNumber"`,
+    );
+    await prisma.$executeRawUnsafe(
+      `DROP FUNCTION IF EXISTS "${functionName}"()`,
+    );
+  };
+}
+
+async function createInventoryUpdateFailure(
+  marker: string,
+  clientId: string,
+) {
+  const functionName = `crm_dialer_fail_update_${marker}`;
+  const triggerName = `${functionName}_trigger`;
+  await prisma.$executeRawUnsafe(`
+    CREATE OR REPLACE FUNCTION "${functionName}"()
+    RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    BEGIN
+      IF NEW."clientId" = '${clientId}' THEN
+        RAISE EXCEPTION 'synthetic update inventory failure';
+      END IF;
+      RETURN NEW;
+    END;
+    $$
+  `);
+  await prisma.$executeRawUnsafe(`
+    CREATE TRIGGER "${triggerName}"
+    BEFORE UPDATE ON "CrmPhoneNumber"
+    FOR EACH ROW
+    EXECUTE FUNCTION "${functionName}"()
+  `);
+  return async () => {
+    await prisma.$executeRawUnsafe(
+      `DROP TRIGGER IF EXISTS "${triggerName}" ON "CrmPhoneNumber"`,
+    );
+    await prisma.$executeRawUnsafe(
+      `DROP FUNCTION IF EXISTS "${functionName}"()`,
+    );
+  };
 }
 
 beforeAll(async () => {
@@ -361,6 +442,106 @@ describe.skipIf(postgresConfig.mode !== "run")(
       ).toBe(0);
     });
 
+    it("客户及联系人写入口在库存失败时完整回滚", async () => {
+      const createName = `回滚客户${suffix()}`;
+      const cleanupInsert = await createInventoryInsertFailure(
+        suffix(),
+        "7601",
+      );
+      try {
+        await expect(
+          createClient({
+            name: createName,
+            type: "COMPANY",
+            phone: "13800007601",
+            cooperationStatus: "POTENTIAL",
+            tags: [],
+            contacts: [],
+          }),
+        ).rejects.toThrow("synthetic insert inventory failure");
+      } finally {
+        await cleanupInsert();
+      }
+      expect(
+        await prisma.client.count({ where: { name: createName } }),
+      ).toBe(0);
+
+      const client = await createClient({
+        name: `联系人回滚客户${suffix()}`,
+        type: "COMPANY",
+        phone: "13800007600",
+        cooperationStatus: "POTENTIAL",
+        tags: [],
+        contacts: [],
+      });
+
+      const contact = await prisma.contact.create({
+        data: {
+          clientId: client.id,
+          name: "回滚联系人",
+          phone: "13900007602",
+        },
+        select: { id: true },
+      });
+      await syncPhoneInventoryForClient(prisma, client.id);
+      const cleanupUpdate = await createInventoryUpdateFailure(
+        suffix(),
+        client.id,
+      );
+      try {
+        await expect(deleteContact(contact.id)).rejects.toThrow(
+          "synthetic update inventory failure",
+        );
+      } finally {
+        await cleanupUpdate();
+      }
+      expect(
+        await prisma.contact.count({ where: { id: contact.id } }),
+      ).toBe(1);
+
+      const cleanupAdd = await createInventoryInsertFailure(
+        suffix(),
+        "7603",
+      );
+      try {
+        await expect(
+          addContact(client.id, {
+            name: "失败新增联系人",
+            phone: "13600007603",
+            isPrimary: false,
+          }),
+        ).rejects.toThrow("synthetic insert inventory failure");
+      } finally {
+        await cleanupAdd();
+      }
+      expect(
+        await prisma.contact.count({
+          where: {
+            clientId: client.id,
+            name: "失败新增联系人",
+          },
+        }),
+      ).toBe(0);
+
+      const cleanupDelete = await createInventoryUpdateFailure(
+        suffix(),
+        client.id,
+      );
+      try {
+        await expect(softDeleteClient(client.id)).rejects.toThrow(
+          "synthetic update inventory failure",
+        );
+      } finally {
+        await cleanupDelete();
+      }
+      expect(
+        await prisma.client.findUniqueOrThrow({
+          where: { id: client.id },
+          select: { deletedAt: true },
+        }),
+      ).toEqual({ deletedAt: null });
+    });
+
     it("customer-entry 创建 NEW Lead 并更新 OWNED 联系人快照时刷新库存", async () => {
       const enterprise = await createEnterpriseArchive();
       const first = await createSalesCustomerWithLead({
@@ -449,6 +630,38 @@ describe.skipIf(postgresConfig.mode !== "run")(
           },
         ],
       });
+      const mergedCompanyKey = companyKeyFromClientId(merged.id);
+      await prisma.crmDialBlock.create({
+        data: {
+          scope: "COMPANY",
+          scopeKey: mergedCompanyKey,
+          type: "PERMANENT",
+          reason: "COMPLAINT",
+          sourceType: "SalesLead",
+          sourceId: `legacy-${suffix()}`,
+        },
+      });
+      await prisma.intake.create({
+        data: {
+          title: `合并前收案${suffix()}`,
+          clientId: merged.id,
+          createdById: auth.userId,
+          ownerUserId: auth.userId,
+          status: "INTAKE",
+        },
+      });
+      await prisma.salesLead.create({
+        data: {
+          clientId: merged.id,
+          title: `合并前成交机会${suffix()}`,
+          createdById: auth.userId,
+          ownerId: auth.userId,
+          contactPhone: "13500007404",
+          stage: "CONVERTED",
+          poolStatus: "CLOSED",
+          closedAt: new Date(),
+        },
+      });
 
       await mergeClients({
         keepId: keep.id,
@@ -477,6 +690,260 @@ describe.skipIf(postgresConfig.mode !== "run")(
           where: { clientId: merged.id, active: true },
         }),
       ).toBe(0);
+      const keepCompanyKey = companyKeyFromClientId(keep.id);
+      expect(
+        await prisma.crmDialBlock.findUnique({
+          where: {
+            scope_scopeKey_reason: {
+              scope: "COMPANY",
+              scopeKey: keepCompanyKey,
+              reason: "COMPLAINT",
+            },
+          },
+          select: { type: true, clearedAt: true },
+        }),
+      ).toEqual({ type: "PERMANENT", clearedAt: null });
+      expect(
+        await prisma.crmDialBlock.count({
+          where: {
+            scope: "COMPANY",
+            scopeKey: keepCompanyKey,
+            reason: "DEAL_WON",
+            type: "PERMANENT",
+            clearedAt: null,
+          },
+        }),
+      ).toBe(1);
+      expect(
+        await prisma.crmDialBlock.findUnique({
+          where: {
+            scope_scopeKey_reason: {
+              scope: "COMPANY",
+              scopeKey: mergedCompanyKey,
+              reason: "COMPLAINT",
+            },
+          },
+          select: { clearedAt: true },
+        }),
+      ).not.toEqual({ clearedAt: null });
+      expect(
+        await prisma.crmDialBlock.count({
+          where: {
+            scope: "COMPANY",
+            scopeKey: keepCompanyKey,
+            reason: "INTAKE_EXISTS",
+            type: "PERMANENT",
+            clearedAt: null,
+          },
+        }),
+      ).toBe(1);
+    });
+
+    it("reconcile 先提交永久 block，再允许写入 inventory", async () => {
+      const client = await createDirectClient({
+        phone: "13800007551",
+      });
+      await prisma.intake.create({
+        data: {
+          title: `补正前收案${suffix()}`,
+          clientId: client.id,
+          contactPhone: "13900007552",
+          createdById: auth.userId,
+          ownerUserId: auth.userId,
+          status: "NEEDS_REVISION",
+        },
+      });
+      const companyKey = companyKeyFromClientId(client.id);
+      const marker = suffix();
+      const functionName = `crm_dialer_require_block_${marker}`;
+      const triggerName = `${functionName}_trigger`;
+      await prisma.$executeRawUnsafe(`
+        CREATE OR REPLACE FUNCTION "${functionName}"()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1
+            FROM "CrmDialBlock"
+            WHERE "scope" = 'COMPANY'
+              AND "scopeKey" = '${companyKey}'
+              AND "reason" = 'INTAKE_EXISTS'
+              AND "clearedAt" IS NULL
+          ) THEN
+            RAISE EXCEPTION 'inventory opened before permanent block';
+          END IF;
+          RETURN NEW;
+        END;
+        $$
+      `);
+      await prisma.$executeRawUnsafe(`
+        CREATE TRIGGER "${triggerName}"
+        BEFORE INSERT ON "CrmPhoneNumber"
+        FOR EACH ROW
+        EXECUTE FUNCTION "${functionName}"()
+      `);
+      try {
+        await prisma.$transaction((tx) =>
+          reconcileClientDialState(tx, {
+            clientId: client.id,
+            createdById: auth.userId,
+          }),
+        );
+      } finally {
+        await prisma.$executeRawUnsafe(
+          `DROP TRIGGER IF EXISTS "${triggerName}" ON "CrmPhoneNumber"`,
+        );
+        await prisma.$executeRawUnsafe(
+          `DROP FUNCTION IF EXISTS "${functionName}"()`,
+        );
+      }
+
+      expect(
+        await prisma.crmDialBlock.count({
+          where: {
+            scope: "COMPANY",
+            scopeKey: companyKey,
+            reason: "INTAKE_EXISTS",
+            clearedAt: null,
+          },
+        }),
+      ).toBe(1);
+      expect(
+        await prisma.crmPhoneNumber.count({
+          where: { clientId: client.id, active: true },
+        }),
+      ).toBeGreaterThan(0);
+    });
+
+    it("库存同步等待客户行锁，并发新增联系人不会互相停用", async () => {
+      const client = await createDirectClient({
+        phone: "13800007501",
+      });
+      await syncPhoneInventoryForClient(prisma, client.id);
+
+      let markLocked: () => void = () => undefined;
+      let releaseLock: () => void = () => undefined;
+      const lockAcquired = new Promise<void>((resolve) => {
+        markLocked = resolve;
+      });
+      const holdLock = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+      const holder = prisma.$transaction(async (tx) => {
+        await tx.$queryRawUnsafe(
+          'SELECT "id" FROM "Client" WHERE "id" = $1 FOR UPDATE',
+          client.id,
+        );
+        markLocked();
+        await holdLock;
+      });
+
+      await lockAcquired;
+      let syncSettled = false;
+      const waitingSync = prisma
+        .$transaction((tx) =>
+          syncPhoneInventoryForClient(tx, client.id),
+        )
+        .then(() => {
+          syncSettled = true;
+        });
+      await sleep(150);
+      expect(syncSettled).toBe(false);
+      releaseLock();
+      await Promise.all([holder, waitingSync]);
+
+      await Promise.all([
+        addContact(client.id, {
+          name: "并发联系人甲",
+          phone: "13900007502",
+          isPrimary: false,
+        }),
+        addContact(client.id, {
+          name: "并发联系人乙",
+          phone: "13600007503",
+          isPrimary: false,
+        }),
+      ]);
+
+      const activePhones = await prisma.crmPhoneNumber.findMany({
+        where: { clientId: client.id, active: true },
+        select: { normalizedPhone: true },
+      });
+      expect(
+        activePhones.map((row) => row.normalizedPhone).sort(),
+      ).toEqual(
+        ["13600007503", "13800007501", "13900007502"].sort(),
+      );
+    });
+
+    it("101 客户回填中途失败后保留已提交库存，修复触发器后可续跑", async () => {
+      const prefix = `cbackfill${suffix()}`;
+      const ids = Array.from(
+        { length: 101 },
+        (_, index) => `${prefix}${String(index).padStart(3, "0")}`,
+      );
+      await prisma.client.createMany({
+        data: ids.map((id, index) => ({
+          id,
+          name: `回填批次客户${index}`,
+          type: "COMPANY",
+          phone: `138${String(index).padStart(8, "0")}`,
+          cooperationStatus: "POTENTIAL",
+        })),
+      });
+
+      await prisma.$executeRawUnsafe(`
+        CREATE OR REPLACE FUNCTION "crm_dialer_fail_inventory"()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $$
+        BEGIN
+          IF NEW."phoneLast4" = '0099' THEN
+            RAISE EXCEPTION 'synthetic inventory failure';
+          END IF;
+          RETURN NEW;
+        END;
+        $$
+      `);
+      await prisma.$executeRawUnsafe(`
+        CREATE TRIGGER "crm_dialer_fail_inventory_trigger"
+        BEFORE INSERT ON "CrmPhoneNumber"
+        FOR EACH ROW
+        EXECUTE FUNCTION "crm_dialer_fail_inventory"()
+      `);
+
+      try {
+        await expect(
+          backfillCrmPhoneInventory(prisma, {
+            dryRun: false,
+            batchSize: 100,
+          }),
+        ).rejects.toThrow("synthetic inventory failure");
+      } finally {
+        await prisma.$executeRawUnsafe(
+          'DROP TRIGGER IF EXISTS "crm_dialer_fail_inventory_trigger" ON "CrmPhoneNumber"',
+        );
+        await prisma.$executeRawUnsafe(
+          'DROP FUNCTION IF EXISTS "crm_dialer_fail_inventory"()',
+        );
+      }
+
+      const afterFailure = await prisma.crmPhoneNumber.count({
+        where: { clientId: { in: ids } },
+      });
+      expect(afterFailure).toBeGreaterThan(0);
+      expect(afterFailure).toBeLessThan(ids.length);
+
+      await backfillCrmPhoneInventory(prisma, {
+        dryRun: false,
+        batchSize: 100,
+      });
+      expect(
+        await prisma.crmPhoneNumber.count({
+          where: { clientId: { in: ids } },
+        }),
+      ).toBe(ids.length);
     });
 
     it("直接建案在事务内同步 CASE_EXISTS 永久 block", async () => {

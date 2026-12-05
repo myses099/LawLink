@@ -769,6 +769,7 @@ model Client {
 
   @@index([name])
   @@index([idType, idNumberBlind])
+  @@index([idNumberBlind, type])
   @@index([enterpriseArchiveId])
 }
 

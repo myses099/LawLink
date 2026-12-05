@@ -17,6 +17,7 @@ import {
   backfillPermanentDialBlocks,
   hasActivePermanentDialBlock,
   repairPermanentDialBlock,
+  syncPermanentDialBlocks,
   syncPermanentDialBlocksForIntake,
   syncPermanentDialBlocksForMatter,
   syncPermanentDialBlocksForSalesLeadWon,
@@ -28,6 +29,9 @@ import {
   backfillCrmPhoneInventory,
   syncPhoneInventoryForClient,
 } from "@/server/crm/dialer/phone-inventory";
+import {
+  runCrmDialBackfillOrdered,
+} from "@/server/crm/dialer/backfill";
 
 type PostgresConfig =
   | { mode: "run"; url: string; schema: string }
@@ -377,6 +381,24 @@ describe.skipIf(postgresConfig.mode !== "run")(
       ).resolves.toBe(false);
     });
 
+    it("USCC alias 查询使用 idNumberBlind 前导复合索引", async () => {
+      const plan = await prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(
+          'SET LOCAL enable_seqscan = off',
+        );
+        return tx.$queryRawUnsafe<Array<Record<string, unknown>>>(
+          `EXPLAIN (FORMAT JSON)
+           SELECT "id"
+           FROM "Client"
+           WHERE "idNumberBlind" = 'index-plan-test'
+             AND "type" IN ('COMPANY', 'ORGANIZATION')`,
+        );
+      });
+      expect(JSON.stringify(plan)).toContain(
+        "Client_idNumberBlind_type_idx",
+      );
+    });
+
     it("案件和成交入口创建永久公司 block，重复同步保持幂等", async () => {
       const actor = await createUser({});
       const matterClient = await createClient({
@@ -507,6 +529,119 @@ describe.skipIf(postgresConfig.mode !== "run")(
       ).toBe(true);
     });
 
+    it("cleared 永久 block 会被新事件 revive 并更新真实来源", async () => {
+      const firstActor = await createUser({
+        systemRole: "SUPER_ADMIN",
+      });
+      const secondActor = await createUser({
+        systemRole: "SUPER_ADMIN",
+      });
+      const client = await createClient({
+        label: "复活禁呼企业",
+      });
+      const companyKey = companyKeyFromClientId(client.id);
+
+      const first = await syncPermanentDialBlocks(prisma, {
+        clientIds: [client.id],
+        reason: "INTAKE_EXISTS",
+        sourceType: "Intake",
+        sourceId: "intake-first",
+        createdById: firstActor.id,
+      });
+      expect(first).toMatchObject({
+        created: 1,
+        updated: 0,
+        upgraded: 0,
+        revived: 0,
+      });
+      const block = await prisma.crmDialBlock.findUniqueOrThrow({
+        where: {
+          scope_scopeKey_reason: {
+            scope: "COMPANY",
+            scopeKey: companyKey,
+            reason: "INTAKE_EXISTS",
+          },
+        },
+        select: {
+          id: true,
+          effectiveFrom: true,
+          updatedAt: true,
+        },
+      });
+      await repairPermanentDialBlock(prisma, {
+        blockId: block.id,
+        actorId: firstActor.id,
+        reason: "误判纠正",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+
+      const revived = await syncPermanentDialBlocks(prisma, {
+        clientIds: [client.id],
+        reason: "INTAKE_EXISTS",
+        sourceType: "Intake",
+        sourceId: "intake-reopened",
+        createdById: secondActor.id,
+      });
+      expect(revived).toMatchObject({
+        created: 0,
+        updated: 1,
+        upgraded: 0,
+        revived: 1,
+      });
+      const afterRevive =
+        await prisma.crmDialBlock.findUniqueOrThrow({
+          where: { id: block.id },
+          select: {
+            clearedAt: true,
+            clearedById: true,
+            sourceType: true,
+            sourceId: true,
+            createdById: true,
+            effectiveFrom: true,
+            updatedAt: true,
+          },
+        });
+      expect(afterRevive).toMatchObject({
+        clearedAt: null,
+        clearedById: null,
+        sourceType: "Intake",
+        sourceId: "intake-reopened",
+        createdById: secondActor.id,
+      });
+      expect(afterRevive.effectiveFrom.getTime()).toBeGreaterThan(
+        block.effectiveFrom.getTime(),
+      );
+      expect(afterRevive.updatedAt.getTime()).toBeGreaterThan(
+        block.updatedAt.getTime(),
+      );
+
+      const updated = await syncPermanentDialBlocks(prisma, {
+        clientIds: [client.id],
+        reason: "INTAKE_EXISTS",
+        sourceType: "Intake",
+        sourceId: "intake-latest",
+        createdById: firstActor.id,
+      });
+      expect(updated).toMatchObject({
+        created: 0,
+        updated: 1,
+        upgraded: 0,
+        revived: 0,
+      });
+      expect(
+        await prisma.crmDialBlock.findUniqueOrThrow({
+          where: { id: block.id },
+          select: {
+            sourceId: true,
+            createdById: true,
+          },
+        }),
+      ).toEqual({
+        sourceId: "intake-latest",
+        createdById: firstActor.id,
+      });
+    });
+
     it("只有在职超级管理员能纠正永久 block，并原子写审计", async () => {
       const sales = await createUser({});
       const admin = await createUser({ systemRole: "SUPER_ADMIN" });
@@ -567,6 +702,86 @@ describe.skipIf(postgresConfig.mode !== "run")(
       expect(JSON.stringify(audit?.detail)).not.toContain("13800005001");
     });
 
+    it("并发纠正同一永久 block 时只有条件更新成功者写审计", async () => {
+      const firstAdmin = await createUser({
+        systemRole: "SUPER_ADMIN",
+      });
+      const secondAdmin = await createUser({
+        systemRole: "SUPER_ADMIN",
+      });
+      const client = await createClient({
+        label: "并发纠正企业",
+      });
+      const block = await prisma.crmDialBlock.create({
+        data: {
+          scope: "COMPANY",
+          scopeKey: companyKeyFromClientId(client.id),
+          type: "PERMANENT",
+          reason: "INTAKE_EXISTS",
+          effectiveFrom: new Date(Date.now() - 1_000),
+          createdById: firstAdmin.id,
+        },
+        select: { id: true },
+      });
+      const marker = suffix();
+      const functionName = `crm_dialer_slow_repair_${marker}`;
+      const triggerName = `${functionName}_trigger`;
+      await prisma.$executeRawUnsafe(`
+        CREATE OR REPLACE FUNCTION "${functionName}"()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $$
+        BEGIN
+          PERFORM pg_sleep(0.2);
+          RETURN NEW;
+        END;
+        $$
+      `);
+      await prisma.$executeRawUnsafe(`
+        CREATE TRIGGER "${triggerName}"
+        BEFORE UPDATE ON "CrmDialBlock"
+        FOR EACH ROW
+        EXECUTE FUNCTION "${functionName}"()
+      `);
+      let results;
+      try {
+        results = await Promise.allSettled([
+          repairPermanentDialBlock(prisma, {
+            blockId: block.id,
+            actorId: firstAdmin.id,
+            reason: "第一位管理员确认错误",
+          }),
+          repairPermanentDialBlock(prisma, {
+            blockId: block.id,
+            actorId: secondAdmin.id,
+            reason: "第二位管理员确认错误",
+          }),
+        ]);
+      } finally {
+        await prisma.$executeRawUnsafe(
+          `DROP TRIGGER IF EXISTS "${triggerName}" ON "CrmDialBlock"`,
+        );
+        await prisma.$executeRawUnsafe(
+          `DROP FUNCTION IF EXISTS "${functionName}"()`,
+        );
+      }
+      expect(
+        results.filter((result) => result.status === "fulfilled"),
+      ).toHaveLength(1);
+      expect(
+        results.filter((result) => result.status === "rejected"),
+      ).toHaveLength(1);
+      expect(
+        await prisma.auditLog.count({
+          where: {
+            action: "CRM_DIAL_BLOCK_REPAIR",
+            targetType: "CrmDialBlock",
+            targetId: block.id,
+          },
+        }),
+      ).toBe(1);
+    });
+
     it("回填 dry-run 不写数据，apply 仅允许在职超级管理员分批提交", async () => {
       const sales = await createUser({});
       const admin = await createUser({ systemRole: "SUPER_ADMIN" });
@@ -585,14 +800,20 @@ describe.skipIf(postgresConfig.mode !== "run")(
         },
       });
 
-      const inventoryDryRun = await backfillCrmPhoneInventory(
-        prisma,
-        { dryRun: true, batchSize: 25 },
-      );
-      const blocksDryRun = await backfillPermanentDialBlocks(
-        prisma,
-        { dryRun: true, batchSize: 25 },
-      );
+      const dryRun = await runCrmDialBackfillOrdered({
+        backfillPermanentBlocks: () =>
+          backfillPermanentDialBlocks(prisma, {
+            dryRun: true,
+            batchSize: 25,
+          }),
+        backfillInventory: () =>
+          backfillCrmPhoneInventory(prisma, {
+            dryRun: true,
+            batchSize: 25,
+          }),
+      });
+      const inventoryDryRun = dryRun.inventory;
+      const blocksDryRun = dryRun.blocks;
       expect(inventoryDryRun.applied).toBe(false);
       expect(blocksDryRun.applied).toBe(false);
       expect(
@@ -617,18 +838,20 @@ describe.skipIf(postgresConfig.mode !== "run")(
         }),
       ).rejects.toThrow("在职超级管理员");
 
-      await backfillCrmPhoneInventory(prisma, {
-        dryRun: false,
-        batchSize: 25,
+      const applied = await runCrmDialBackfillOrdered({
+        backfillPermanentBlocks: () =>
+          backfillPermanentDialBlocks(prisma, {
+            dryRun: false,
+            batchSize: 25,
+            actorId: admin.id,
+          }),
+        backfillInventory: () =>
+          backfillCrmPhoneInventory(prisma, {
+            dryRun: false,
+            batchSize: 25,
+          }),
       });
-      const blocksApplied = await backfillPermanentDialBlocks(
-        prisma,
-        {
-          dryRun: false,
-          batchSize: 25,
-          actorId: admin.id,
-        },
-      );
+      const blocksApplied = applied.blocks;
       expect(blocksApplied.applied).toBe(true);
       expect(
         await prisma.crmPhoneNumber.count({

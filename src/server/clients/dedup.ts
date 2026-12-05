@@ -22,7 +22,11 @@ import {
 import type { ClientIdType } from "@prisma/client";
 import { z } from "zod/v3";
 import { ActionError } from "@/lib/action-error";
-import { syncPhoneInventoryForClient } from "@/server/crm/dialer/phone-inventory";
+import {
+  migrateCompanyDialBlocksTx,
+  reconcileClientDialState,
+} from "@/server/crm/dialer/reconciliation";
+import { syncPhoneInventoryForClientTx } from "@/server/crm/dialer/phone-inventory";
 
 const candidateSelect = {
   id: true,
@@ -143,8 +147,22 @@ export async function mergeClients(input: z.infer<typeof mergeSchema>) {
       }
     });
 
-    await syncPhoneInventoryForClient(tx, keep.id);
-    await syncPhoneInventoryForClient(tx, merge.id);
+    await migrateCompanyDialBlocksTx(tx, {
+      fromClientId: merge.id,
+      toClientId: keep.id,
+      createdById: session.user.id
+    });
+    await reconcileClientDialState(tx, {
+      clientId: keep.id,
+      sourceClientIds: [merge.id],
+      createdById: session.user.id
+    });
+    await migrateCompanyDialBlocksTx(tx, {
+      fromClientId: merge.id,
+      toClientId: keep.id,
+      createdById: session.user.id
+    });
+    await syncPhoneInventoryForClientTx(tx, merge.id);
 
     // 7. 关键动作审计：同事务记录映射与依据（P0-7）
     await auditTx(tx, {

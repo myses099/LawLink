@@ -29,17 +29,12 @@ function databaseUrlFailure(value: string) {
   if (!["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)) {
     return "外呼迁移测试只允许本地 PostgreSQL";
   }
-  const databaseName = decodeURIComponent(
-    parsed.pathname.replace(/^\/+/, "").split("/")[0] ?? "",
-  );
-  if (!/^lawlink_dialer_test_[a-z0-9_]+$/.test(databaseName)) {
-    return "外呼迁移测试数据库必须使用 lawlink_dialer_test_ 前缀";
+  const schema = parsed.searchParams.get("schema") ?? "";
+  if (!/^crm_dialer_test_[a-z0-9_]+$/.test(schema)) {
+    return "外呼迁移测试必须使用 crm_dialer_test_ 前缀的隔离 schema";
   }
-  if (productionMarker.test(databaseName)) {
-    return "外呼迁移测试数据库名含生产标记";
-  }
-  if (parsed.searchParams.get("schema") !== "public") {
-    return "外呼迁移测试数据库必须使用独立数据库的 public schema";
+  if (productionMarker.test(schema)) {
+    return "外呼迁移测试 schema 含生产标记";
   }
   return null;
 }

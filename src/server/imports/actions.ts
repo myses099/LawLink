@@ -256,8 +256,6 @@ async function createOneMatter(n: NormalizedRow, currentUserId: string) {
         })
       ).id;
 
-    await syncPhoneInventoryForClient(tx, clientId);
-
     const matter = await tx.matter.create({
       data: {
         internalCode,
@@ -300,6 +298,7 @@ async function createOneMatter(n: NormalizedRow, currentUserId: string) {
       matterId: matter.id,
       createdById: currentUserId
     });
+    await syncPhoneInventoryForClient(tx, clientId);
 
     await recordTimelineEvent(tx, {
         matterId: matter.id,

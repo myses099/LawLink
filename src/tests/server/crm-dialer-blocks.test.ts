@@ -1,8 +1,15 @@
 // @vitest-environment node
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import {
+  backfillPermanentDialBlocks,
+} from "@/server/crm/dialer/blocks";
+import {
   planPhoneInventory,
+  backfillCrmPhoneInventory,
 } from "@/server/crm/dialer/phone-inventory";
+import {
+  runCrmDialBackfillOrdered,
+} from "@/server/crm/dialer/backfill";
 import {
   assertSafeBackfillDatabaseUrl,
   parseBackfillCrmDialBlocksArgs,
@@ -147,6 +154,62 @@ describe("CRM 永久禁呼回填脚本参数", () => {
         "1",
       ),
     ).toThrow("production/prod/live/shared");
+
+    expect(() =>
+      parseBackfillCrmDialBlocksArgs([
+        "--dry-run",
+        "--batch-size",
+        "101",
+      ]),
+    ).toThrow("1 到 100");
+  });
+
+  it("永久 block 必须先于 inventory 完成，库存失败后重跑仍保持顺序", async () => {
+    const calls: string[] = [];
+    const backfillPermanentBlocks = async () => {
+      calls.push("blocks");
+      return { applied: true };
+    };
+    const inventoryFailure = async () => {
+      calls.push("inventory");
+      throw new Error("inventory failed");
+    };
+
+    await expect(
+      runCrmDialBackfillOrdered({
+        backfillPermanentBlocks,
+        backfillInventory: inventoryFailure,
+      }),
+    ).rejects.toThrow("inventory failed");
+    expect(calls).toEqual(["blocks", "inventory"]);
+
+    calls.length = 0;
+    await runCrmDialBackfillOrdered({
+      backfillPermanentBlocks,
+      backfillInventory: async () => {
+        calls.push("inventory");
+        return { applied: true };
+      },
+    });
+    expect(calls).toEqual(["blocks", "inventory"]);
+  });
+
+  it("inventory 回填批次上限为 100", async () => {
+    await expect(
+      backfillCrmPhoneInventory({} as never, {
+        dryRun: true,
+        batchSize: 101,
+      }),
+    ).rejects.toThrow("1 到 100");
+  });
+
+  it("block 回填批次上限同样为 100", async () => {
+    await expect(
+      backfillPermanentDialBlocks({} as never, {
+        dryRun: true,
+        batchSize: 101,
+      }),
+    ).rejects.toThrow("1 到 100");
   });
 });
 

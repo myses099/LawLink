@@ -7,6 +7,9 @@ import {
 import {
   backfillCrmPhoneInventory,
 } from "../src/server/crm/dialer/phone-inventory";
+import {
+  runCrmDialBackfillOrdered,
+} from "../src/server/crm/dialer/backfill";
 
 const productionMarker =
   /(^|[-_.])(production|prod|live|shared)([-_.]|$)/i;
@@ -85,9 +88,9 @@ export function parseBackfillCrmDialBlocksArgs(
   if (
     !Number.isInteger(batchSize) ||
     batchSize < 1 ||
-    batchSize > 500
+    batchSize > 100
   ) {
-    throw new Error("--batch-size 必须是 1 到 500 的整数");
+    throw new Error("--batch-size 必须是 1 到 100 的整数");
   }
 
   return {
@@ -116,14 +119,18 @@ async function main() {
     }
   }
 
-  const inventory = await backfillCrmPhoneInventory(prisma, {
-    dryRun: options.dryRun,
-    batchSize: options.batchSize,
-  });
-  const blocks = await backfillPermanentDialBlocks(prisma, {
-    dryRun: options.dryRun,
-    batchSize: options.batchSize,
-    actorId: options.actorId,
+  const { blocks, inventory } = await runCrmDialBackfillOrdered({
+    backfillPermanentBlocks: () =>
+      backfillPermanentDialBlocks(prisma, {
+        dryRun: options.dryRun,
+        batchSize: options.batchSize,
+        actorId: options.actorId,
+      }),
+    backfillInventory: () =>
+      backfillCrmPhoneInventory(prisma, {
+        dryRun: options.dryRun,
+        batchSize: options.batchSize,
+      }),
   });
 
   console.log(

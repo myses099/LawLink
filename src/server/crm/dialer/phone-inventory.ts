@@ -84,10 +84,25 @@ export type PhoneInventoryBackfillResult = {
   deactivated: number;
 };
 
+export async function lockClientForPhoneInventoryTx(
+  tx: Prisma.TransactionClient,
+  clientId: string,
+) {
+  const locked = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id"
+    FROM "Client"
+    WHERE "id" = ${clientId}
+    FOR UPDATE
+  `;
+  if (locked.length === 0) {
+    throw new ActionError("客户不存在，无法同步外呼号码库存");
+  }
+}
+
 function normalizeBatchSize(value: number | undefined) {
   const batchSize = value ?? 100;
-  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 500) {
-    throw new ActionError("batchSize 必须是 1 到 500 的整数");
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100) {
+    throw new ActionError("batchSize 必须是 1 到 100 的整数");
   }
   return batchSize;
 }
@@ -202,7 +217,21 @@ export async function syncPhoneInventoryForClient(
   db: DialerDatabase,
   clientId: string,
 ): Promise<PhoneInventorySyncResult> {
-  const client = await db.client.findUnique({
+  if ("$transaction" in db) {
+    return db.$transaction(
+      (tx) => syncPhoneInventoryForClientTx(tx, clientId),
+      { timeout: 15_000 },
+    );
+  }
+  return syncPhoneInventoryForClientTx(db, clientId);
+}
+
+export async function syncPhoneInventoryForClientTx(
+  tx: Prisma.TransactionClient,
+  clientId: string,
+): Promise<PhoneInventorySyncResult> {
+  await lockClientForPhoneInventoryTx(tx, clientId);
+  const client = await tx.client.findUnique({
     where: { id: clientId },
     select: {
       id: true,
@@ -230,7 +259,7 @@ export async function syncPhoneInventoryForClient(
   }
 
   const rows = client.deletedAt ? [] : planPhoneInventory(client);
-  const existing = await db.crmPhoneNumber.findMany({
+  const existing = await tx.crmPhoneNumber.findMany({
     where: { clientId },
     select: { phoneKey: true },
   });
@@ -239,7 +268,7 @@ export async function syncPhoneInventoryForClient(
   let updated = 0;
 
   for (const row of rows) {
-    await db.crmPhoneNumber.upsert({
+    await tx.crmPhoneNumber.upsert({
       where: {
         clientId_phoneKey: {
           clientId,
@@ -269,7 +298,7 @@ export async function syncPhoneInventoryForClient(
   }
 
   const activeKeys = rows.map((row) => row.phoneKey);
-  const deactivated = await db.crmPhoneNumber.updateMany({
+  const deactivated = await tx.crmPhoneNumber.updateMany({
     where: {
       clientId,
       ...(client.deletedAt
@@ -351,20 +380,18 @@ export async function backfillCrmPhoneInventory(
         result.landlineNumbers += types.landline;
       }
     } else if (clients.length > 0) {
-      await db.$transaction(async (tx) => {
-        for (const client of clients) {
-          const synced = await syncPhoneInventoryForClient(
-            tx,
-            client.id,
-          );
-          result.plannedNumbers += synced.planned;
-          result.mobileNumbers += synced.mobile;
-          result.landlineNumbers += synced.landline;
-          result.created += synced.created;
-          result.updated += synced.updated;
-          result.deactivated += synced.deactivated;
-        }
-      });
+      for (const client of clients) {
+        const synced = await db.$transaction(
+          (tx) => syncPhoneInventoryForClientTx(tx, client.id),
+          { timeout: 15_000 },
+        );
+        result.plannedNumbers += synced.planned;
+        result.mobileNumbers += synced.mobile;
+        result.landlineNumbers += synced.landline;
+        result.created += synced.created;
+        result.updated += synced.updated;
+        result.deactivated += synced.deactivated;
+      }
     }
 
     if (clients.length < batchSize) break;
