@@ -49,6 +49,10 @@ import {
 
 const TOKEN = "device-secret-token";
 const DEVICE_ID = "device-a";
+const REQUEST_ID = "11111111-1111-4111-8111-111111111111";
+const SESSION_CUID = "cmxalv4qz000330pd1tmgka3g";
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function jsonRequest(
   url: string,
@@ -116,6 +120,9 @@ describe("外呼设备与指令 API", () => {
     );
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("x-request-id")).toMatch(
+      UUID_PATTERN,
+    );
     expect(response.headers.get("cache-control")).toContain(
       "no-store",
     );
@@ -183,6 +190,9 @@ describe("外呼设备与指令 API", () => {
     const response = await nextCommand(request);
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("x-request-id")).toMatch(
+      UUID_PATTERN,
+    );
     await expect(response.json()).resolves.toMatchObject({
       command: {
         id: "command-a",
@@ -238,14 +248,15 @@ describe("外呼设备与指令 API", () => {
         {
           headers: {
             authorization: `Bearer ${TOKEN}`,
-            "x-request-id": "request-123",
-            "x-dialer-session-id": "session-123",
+            "x-request-id": REQUEST_ID,
+            "x-dialer-session-id": SESSION_CUID,
           },
         },
       ),
     );
 
     expect(response.status).toBe(500);
+    expect(response.headers.get("x-request-id")).toBe(REQUEST_ID);
     expect(log).toHaveBeenCalledTimes(1);
     const logged = JSON.parse(String(log.mock.calls[0]?.[0]));
     expect(Object.keys(logged).sort()).toEqual([
@@ -257,11 +268,41 @@ describe("外呼设备与指令 API", () => {
     expect(logged).toEqual({
       errorClass: "Error",
       errorCode: null,
-      requestId: "request-123",
-      sessionId: "session-123",
+      requestId: REQUEST_ID,
+      sessionId: SESSION_CUID,
     });
     expect(JSON.stringify(logged)).not.toContain(TOKEN);
     expect(JSON.stringify(logged)).not.toContain("13800000001");
+  });
+
+  it("畸形手机号形式的 request/session id 被忽略且不回显", async () => {
+    const log = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    mocks.getNextDialCommand.mockRejectedValue(new Error("failed"));
+    const response = await nextCommand(
+      new Request(
+        `https://firm.test/api/dialer/commands/next?deviceId=${DEVICE_ID}`,
+        {
+          headers: {
+            authorization: `Bearer ${TOKEN}`,
+            "x-request-id": "13800000001",
+            "x-dialer-session-id": "13800000002",
+          },
+        },
+      ),
+    );
+
+    const responseRequestId = response.headers.get("x-request-id");
+    expect(responseRequestId).toMatch(UUID_PATTERN);
+    const logged = JSON.parse(String(log.mock.calls[0]?.[0]));
+    expect(logged).toEqual({
+      errorClass: "Error",
+      errorCode: null,
+      requestId: responseRequestId,
+      sessionId: null,
+    });
+    expect(JSON.stringify(logged)).not.toContain("1380000000");
   });
 
   it("ack、progress、complete 从动态路由取指令并通过服务校验设备", async () => {

@@ -1085,7 +1085,7 @@ model CrmDialSession {
   status           CrmDialSessionStatus @default(ACTIVE)
   currentCommandId String?              @unique
   currentCommand   CrmDialCommand?      @relation("CrmDialSessionCurrentCommand", fields: [currentCommandId], references: [id], onDelete: SetNull)
-  candidateOffset  Int                  @default(0)
+  candidateCursor  String?              @db.Text
   processedCount   Int                  @default(0)
   connectedCount   Int                  @default(0)
   wechatCount      Int                  @default(0)

@@ -5,6 +5,7 @@ import {
   dialerErrorResponse,
   dialerJson,
   dialerRequestContext,
+  dialerRequestHeaders,
   readBearerToken,
   readJsonBody,
 } from "@/server/crm/dialer/http";
@@ -37,11 +38,13 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
+  const requestContext = dialerRequestContext(request);
   const token = readBearerToken(request);
   if (!token) {
     return dialerJson(
       { error: "UNAUTHORIZED", message: "缺少设备凭证" },
       401,
+      dialerRequestHeaders(requestContext),
     );
   }
   const parsedBody = await readJsonBody(request);
@@ -49,6 +52,7 @@ export async function POST(
     return dialerJson(
       { error: "INVALID_INPUT", message: "请求格式无效" },
       400,
+      dialerRequestHeaders(requestContext),
     );
   }
   const parsed = completeSchema.safeParse(parsedBody.body);
@@ -56,6 +60,7 @@ export async function POST(
     return dialerJson(
       { error: "INVALID_INPUT", message: "通话结果参数无效" },
       400,
+      dialerRequestHeaders(requestContext),
     );
   }
   const { id } = await context.params;
@@ -71,11 +76,12 @@ export async function POST(
       durationSeconds: parsed.data.durationSeconds,
       failureCode: parsed.data.failureCode,
     });
-    return dialerJson(result);
-  } catch (error) {
-    return dialerErrorResponse(
-      error,
-      dialerRequestContext(request),
+    return dialerJson(
+      result,
+      200,
+      dialerRequestHeaders(requestContext),
     );
+  } catch (error) {
+    return dialerErrorResponse(error, requestContext);
   }
 }

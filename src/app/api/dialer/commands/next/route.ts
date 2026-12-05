@@ -4,17 +4,20 @@ import {
   dialerErrorResponse,
   dialerJson,
   dialerRequestContext,
+  dialerRequestHeaders,
   readBearerToken,
 } from "@/server/crm/dialer/http";
 
 export const runtime = "nodejs";
 
 export async function GET(request: Request) {
+  const requestContext = dialerRequestContext(request);
   const token = readBearerToken(request);
   if (!token) {
     return dialerJson(
       { error: "UNAUTHORIZED", message: "缺少设备凭证" },
       401,
+      dialerRequestHeaders(requestContext),
     );
   }
   const deviceId = new URL(request.url).searchParams
@@ -24,6 +27,7 @@ export async function GET(request: Request) {
     return dialerJson(
       { error: "INVALID_INPUT", message: "缺少设备编号" },
       400,
+      dialerRequestHeaders(requestContext),
     );
   }
 
@@ -33,11 +37,12 @@ export async function GET(request: Request) {
       token,
       signal: request.signal,
     });
-    return dialerJson(result);
-  } catch (error) {
-    return dialerErrorResponse(
-      error,
-      dialerRequestContext(request),
+    return dialerJson(
+      result,
+      200,
+      dialerRequestHeaders(requestContext),
     );
+  } catch (error) {
+    return dialerErrorResponse(error, requestContext);
   }
 }

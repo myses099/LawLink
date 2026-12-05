@@ -68,7 +68,7 @@ const ACTIVE_COMMAND_STATUSES: CrmDialCommandStatus[] = [
 
 type NextDialAttempt =
   | { kind: "command"; command: DialerCommandDto }
-  | { kind: "empty"; nextLeadOffset: number | null }
+  | { kind: "empty"; nextCursor: string | null }
   | { kind: "retry" };
 
 export function advanceDialCommandStatus(
@@ -506,12 +506,12 @@ export async function getNextDialCommand(
               { startedAt: "desc" },
               { id: "asc" },
             ],
-            select: { id: true, candidateOffset: true },
+            select: { id: true, candidateCursor: true },
           });
           if (!session) {
             return {
               kind: "empty" as const,
-              nextLeadOffset: null,
+              nextCursor: null,
             };
           }
 
@@ -532,19 +532,21 @@ export async function getNextDialCommand(
           const snapshot = await queryDialCandidates(tx, {
             now: attemptNow,
             leadLimit: input.candidateLeadLimit,
-            leadOffset: session.candidateOffset,
+            cursor: session.candidateCursor,
           });
-          const nextCandidateOffset =
-            snapshot.nextLeadOffset ?? 0;
-          await tx.crmDialSession.update({
-            where: { id: session.id },
-            data: { candidateOffset: nextCandidateOffset },
-          });
+          if (
+            snapshot.nextCursor !== session.candidateCursor
+          ) {
+            await tx.crmDialSession.update({
+              where: { id: session.id },
+              data: { candidateCursor: snapshot.nextCursor },
+            });
+          }
           const candidate = snapshot.candidates[0];
           if (!candidate) {
             return {
               kind: "empty" as const,
-              nextLeadOffset: snapshot.nextLeadOffset,
+              nextCursor: snapshot.nextCursor,
             };
           }
 
@@ -631,8 +633,10 @@ export async function getNextDialCommand(
     }
     if (
       attempt.kind === "empty" &&
-      attempt.nextLeadOffset !== null
+      attempt.nextCursor !== null
     ) {
+      const elapsed = clock().getTime() - startedAt;
+      if (elapsed >= maxWaitMs) return null;
       continue;
     }
 

@@ -5,6 +5,7 @@ import {
   dialerErrorResponse,
   dialerJson,
   dialerRequestContext,
+  dialerRequestHeaders,
   readJsonBody,
 } from "@/server/crm/dialer/http";
 
@@ -18,11 +19,13 @@ const pairSchema = z.object({
 });
 
 export async function POST(request: Request) {
+  const requestContext = dialerRequestContext(request);
   const parsedBody = await readJsonBody(request);
   if (!parsedBody.ok) {
     return dialerJson(
       { error: "INVALID_INPUT", message: "请求格式无效" },
       400,
+      dialerRequestHeaders(requestContext),
     );
   }
   const parsed = pairSchema.safeParse(parsedBody.body);
@@ -30,6 +33,7 @@ export async function POST(request: Request) {
     return dialerJson(
       { error: "INVALID_INPUT", message: "配对信息不完整" },
       400,
+      dialerRequestHeaders(requestContext),
     );
   }
 
@@ -38,11 +42,12 @@ export async function POST(request: Request) {
       prisma,
       parsed.data,
     );
-    return dialerJson(result);
-  } catch (error) {
-    return dialerErrorResponse(
-      error,
-      dialerRequestContext(request),
+    return dialerJson(
+      result,
+      200,
+      dialerRequestHeaders(requestContext),
     );
+  } catch (error) {
+    return dialerErrorResponse(error, requestContext);
   }
 }

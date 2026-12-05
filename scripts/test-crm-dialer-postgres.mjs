@@ -21,6 +21,7 @@ const testFiles = [
   "src/tests/integration/crm-dialer-commands.postgres.test.ts",
   "src/tests/integration/crm-dialer-pagination.postgres.test.ts",
   "src/tests/integration/crm-dialer-session-cursor.postgres.test.ts",
+  "src/tests/integration/crm-dialer-global-order.postgres.test.ts",
 ];
 
 async function run(testFile) {

@@ -588,7 +588,7 @@ describe("外呼长轮询", () => {
     });
     const transaction = vi.fn().mockResolvedValue({
       kind: "empty",
-      nextLeadOffset: null,
+      nextCursor: null,
     });
 
     await expect(
@@ -637,7 +637,7 @@ describe("外呼长轮询", () => {
     const controller = new AbortController();
     const transaction = vi.fn().mockResolvedValue({
       kind: "empty",
-      nextLeadOffset: null,
+      nextCursor: null,
     });
     const sleep = vi.fn(async () => {
       controller.abort();
@@ -658,6 +658,35 @@ describe("外呼长轮询", () => {
       ),
     ).resolves.toBeNull();
     expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("多页慢事务跨越 25 秒后不再启动下一候选页", async () => {
+    let timestamp = 0;
+    let pages = 0;
+    const transaction = vi.fn(async () => {
+      timestamp += 6_000;
+      pages += 1;
+      return {
+        kind: "empty" as const,
+        nextCursor: `cursor-${pages}`,
+      };
+    });
+
+    await expect(
+      getNextDialCommand(
+        { $transaction: transaction } as never,
+        {
+          deviceId: "device-a",
+          token: TOKEN,
+          maxWaitMs: 25_000,
+          now: () => new Date(timestamp),
+          sleep: async () => undefined,
+        },
+      ),
+    ).resolves.toBeNull();
+
+    expect(transaction).toHaveBeenCalledTimes(5);
+    expect(timestamp).toBe(30_000);
   });
 
   it("P2024 重试三次后返回可重试 503，而不是伪装成无指令", async () => {

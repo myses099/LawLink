@@ -25,9 +25,12 @@ export type DialerErrorContext = {
   sessionId: string | null;
 };
 
+const SAFE_LOG_ID =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|[a-z][a-z0-9]{23,31})$/i;
+
 function safeLogIdentifier(value: string | null | undefined) {
   const normalized = value?.trim();
-  return normalized && /^[A-Za-z0-9._:-]{1,128}$/.test(normalized)
+  return normalized && SAFE_LOG_ID.test(normalized)
     ? normalized
     : null;
 }
@@ -42,6 +45,14 @@ export function dialerRequestContext(
     sessionId: safeLogIdentifier(
       request.headers.get("x-dialer-session-id"),
     ),
+  };
+}
+
+export function dialerRequestHeaders(
+  context: DialerErrorContext,
+) {
+  return {
+    "X-Request-Id": context.requestId,
   };
 }
 
@@ -75,7 +86,10 @@ export function dialerErrorResponse(
         ...(retryable ? { retryable: true } : {}),
       },
       error.status,
-      retryable ? { "Retry-After": "1" } : {},
+      {
+        ...dialerRequestHeaders(context),
+        ...(retryable ? { "Retry-After": "1" } : {}),
+      },
     );
   }
   if (errorCode(error) === "P2024") {
@@ -86,7 +100,10 @@ export function dialerErrorResponse(
         retryable: true,
       },
       503,
-      { "Retry-After": "1" },
+      {
+        ...dialerRequestHeaders(context),
+        "Retry-After": "1",
+      },
     );
   }
   console.error(
@@ -106,6 +123,7 @@ export function dialerErrorResponse(
       message: "外呼服务暂时不可用，请稍后重试",
     },
     500,
+    dialerRequestHeaders(context),
   );
 }
 

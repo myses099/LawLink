@@ -46,8 +46,8 @@ function source(
 }
 
 describe("外呼候选快照", () => {
-  it("数据库候选查询使用有界批量窗口", async () => {
-    const findMany = vi.fn().mockResolvedValue([]);
+  it("数据库候选查询使用全局排序的 keyset 有界窗口", async () => {
+    const queryRaw = vi.fn().mockResolvedValue([]);
     const db = {
       crmDialSettings: {
         findUnique: vi.fn().mockResolvedValue({
@@ -55,9 +55,7 @@ describe("外呼候选快照", () => {
           autoDialMobileOnly: true,
         }),
       },
-      salesLead: {
-        findMany,
-      },
+      $queryRaw: queryRaw,
     };
 
     await queryDialCandidates(db as never, {
@@ -65,11 +63,16 @@ describe("外呼候选快照", () => {
       leadLimit: 75,
     });
 
-    expect(findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        take: 75,
-      }),
-    );
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    const sql = queryRaw.mock.calls[0]?.[0];
+    const text = sql?.strings?.join("") ?? "";
+    expect(text).toContain(`"roleSort" DESC`);
+    expect(text).toContain(`"confidenceSort" DESC`);
+    expect(text).toContain(`"primarySort" DESC`);
+    expect(text).toContain(`"successSort" DESC`);
+    expect(text).toContain(`"companyKey" ASC`);
+    expect(text).toContain(`"phoneId" ASC`);
+    expect(sql?.values).toContain(75);
   });
 
   it("无号码企业返回结构化淘汰原因", () => {

@@ -25,6 +25,10 @@ const cursorMigrationPath = path.join(
   process.cwd(),
   "prisma/migrations/20261206030000_crm_dialer_session_candidate_cursor/migration.sql",
 );
+const keysetCursorMigrationPath = path.join(
+  process.cwd(),
+  "prisma/migrations/20261206040000_crm_dialer_candidate_cursor/migration.sql",
+);
 
 const readOptional = async (filePath: string) => {
   try {
@@ -176,7 +180,7 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
         "deviceId",
         "status",
         "currentCommandId",
-        "candidateOffset",
+        "candidateCursor",
         "processedCount",
         "connectedCount",
         "wechatCount",
@@ -588,20 +592,26 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
     );
   });
 
-  it("会话保存非负候选 offset", async () => {
-    const migration = (
-      await readOptional(cursorMigrationPath)
-    ).replace(/\s+/g, " ");
+  it("会话保存 keyset candidateCursor 并移除旧 offset", async () => {
+    const [offsetMigration, keysetMigration] =
+      await Promise.all([
+        readOptional(cursorMigrationPath),
+        readOptional(keysetCursorMigrationPath),
+      ]);
 
-    expect(field("CrmDialSession", "candidateOffset")).toMatchObject({
-      type: "Int",
-      default: 0,
+    expect(field("CrmDialSession", "candidateCursor")).toMatchObject({
+      type: "String",
+      isRequired: false,
     });
-    expect(migration).toContain(
+    expect(field("CrmDialSession", "candidateOffset")).toBeUndefined();
+    expect(offsetMigration).toContain(
       `ADD COLUMN "candidateOffset" INTEGER NOT NULL DEFAULT 0`,
     );
-    expect(migration).toContain(
-      `CONSTRAINT "CrmDialSession_candidate_offset_nonnegative" CHECK ("candidateOffset" >= 0)`,
+    expect(keysetMigration).toContain(
+      `ADD COLUMN "candidateCursor" TEXT`,
+    );
+    expect(keysetMigration).toContain(
+      `DROP COLUMN "candidateOffset"`,
     );
   });
 

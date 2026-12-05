@@ -1,7 +1,7 @@
+import { Prisma } from "@prisma/client";
 import type {
   CrmPhoneRole,
   CrmPhoneType,
-  Prisma,
 } from "@prisma/client";
 import type {
   DialAttemptSnapshot,
@@ -79,9 +79,62 @@ export type DialCandidateQuerySnapshot = {
   evaluatedAt: Date;
   candidates: RankedDialCandidate[];
   rejected: RejectedDialCandidate[];
-  batchLeadCount: number;
-  nextLeadOffset: number | null;
+  nextCursor: string | null;
 };
+
+type DialCandidateCursor = {
+  version: 1;
+  roleSort: number;
+  confidenceSort: number;
+  primarySort: number;
+  successSort: string;
+  companyKey: string;
+  phoneId: string;
+};
+
+export function encodeDialCandidateCursor(
+  input: Omit<DialCandidateCursor, "version">,
+) {
+  return Buffer.from(
+    JSON.stringify({ version: 1, ...input }),
+    "utf8",
+  ).toString("base64url");
+}
+
+export function decodeDialCandidateCursor(
+  value: string,
+): DialCandidateCursor {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(
+      Buffer.from(value, "base64url").toString("utf8"),
+    );
+  } catch {
+    throw new Error("外呼候选游标无效");
+  }
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !("version" in parsed) ||
+    parsed.version !== 1 ||
+    !("roleSort" in parsed) ||
+    typeof parsed.roleSort !== "number" ||
+    !("confidenceSort" in parsed) ||
+    typeof parsed.confidenceSort !== "number" ||
+    !("primarySort" in parsed) ||
+    typeof parsed.primarySort !== "number" ||
+    !("successSort" in parsed) ||
+    typeof parsed.successSort !== "string" ||
+    !/^-?\d+$/.test(parsed.successSort) ||
+    !("companyKey" in parsed) ||
+    typeof parsed.companyKey !== "string" ||
+    !("phoneId" in parsed) ||
+    typeof parsed.phoneId !== "string"
+  ) {
+    throw new Error("外呼候选游标无效");
+  }
+  return parsed as DialCandidateCursor;
+}
 
 export type DialCandidateEvidenceIndex = {
   blocksByCompanyKey: ReadonlyMap<string, DialBlockSnapshot[]>;
@@ -170,7 +223,6 @@ export function buildDialCandidateSnapshot(input: {
   now: Date;
   settings: DialPolicySettings;
   source: DialCandidateSource;
-  nextLeadOffset?: number | null;
 }): DialCandidateQuerySnapshot {
   const eligible: RankedDialCandidate[] = [];
   const rejected: RejectedDialCandidate[] = [];
@@ -286,51 +338,88 @@ export function buildDialCandidateSnapshot(input: {
     evaluatedAt: input.now,
     candidates,
     rejected,
-    batchLeadCount: input.source.leads.length,
-    nextLeadOffset: input.nextLeadOffset ?? null,
+    nextCursor: null,
   };
 }
 
-const leadSelect = {
-  id: true,
-  clientId: true,
-  client: {
-    select: {
-      id: true,
-      name: true,
-      type: true,
-      idNumberBlind: true,
-      deletedAt: true,
-      dialPhoneNumbers: {
-        orderBy: { id: "asc" },
-        select: {
-          id: true,
-          phoneKey: true,
-          normalizedPhone: true,
-          phoneLast4: true,
-          phoneType: true,
-          role: true,
-          sourceConfidence: true,
-          isPrimary: true,
-          autoDialAllowed: true,
-          active: true,
-          lastConnectedAt: true,
-        },
-      },
-    },
-  },
-} satisfies Prisma.SalesLeadSelect;
+type DialCandidatePageRow = {
+  phoneId: string;
+  clientId: string;
+  clientName: string;
+  clientType: FuzzyCompanyConflictSource["type"];
+  clientIdNumberBlind: string | null;
+  salesLeadId: string;
+  companyKey: string;
+  phoneKey: string;
+  normalizedPhone: string;
+  phoneLast4: string;
+  phoneType: CrmPhoneType;
+  role: CrmPhoneRole;
+  sourceConfidence: number;
+  isPrimary: boolean;
+  autoDialAllowed: boolean;
+  active: boolean;
+  lastConnectedAt: Date | null;
+  roleSort: number;
+  primarySort: number;
+  successSort: string;
+};
 
-type LeadRow = Prisma.SalesLeadGetPayload<{
-  select: typeof leadSelect;
-}>;
+function cursorForPageRow(
+  row: DialCandidatePageRow,
+): Omit<DialCandidateCursor, "version"> {
+  return {
+    roleSort: row.roleSort,
+    confidenceSort: row.sourceConfidence,
+    primarySort: row.primarySort,
+    successSort: row.successSort,
+    companyKey: row.companyKey,
+    phoneId: row.phoneId,
+  };
+}
+
+function candidateCursorPredicate(cursor: DialCandidateCursor) {
+  return Prisma.sql`
+    AND (
+      "roleSort" < ${cursor.roleSort}
+      OR (
+        "roleSort" = ${cursor.roleSort}
+        AND (
+          "confidenceSort" < ${cursor.confidenceSort}
+          OR (
+            "confidenceSort" = ${cursor.confidenceSort}
+            AND (
+              "primarySort" < ${cursor.primarySort}
+              OR (
+                "primarySort" = ${cursor.primarySort}
+                AND (
+                  "successSort" < ${cursor.successSort}
+                  OR (
+                    "successSort" = ${cursor.successSort}
+                    AND (
+                      "companyKey" > ${cursor.companyKey}
+                      OR (
+                        "companyKey" = ${cursor.companyKey}
+                        AND "phoneId" > ${cursor.phoneId}
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  `;
+}
 
 export async function queryDialCandidates(
   db: DialerDatabase,
   input: {
     now?: Date;
     leadLimit?: number;
-    leadOffset?: number;
+    cursor?: string | null;
   } = {},
 ): Promise<DialCandidateQuerySnapshot> {
   const now = input.now ?? new Date();
@@ -345,14 +434,9 @@ export async function queryDialCandidates(
   ) {
     throw new Error("外呼候选批量必须介于 1 到 500");
   }
-  const leadOffset = input.leadOffset ?? 0;
-  if (
-    !Number.isSafeInteger(leadOffset) ||
-    leadOffset < 0 ||
-    leadOffset > 1_000_000
-  ) {
-    throw new Error("外呼候选偏移量无效");
-  }
+  const cursor = input.cursor
+    ? decodeDialCandidateCursor(input.cursor)
+    : null;
   const settings = await loadDialPolicySettings(db);
   const capCooldownMs =
     settings.rateLimitCooldownDays * 86_400_000;
@@ -362,26 +446,108 @@ export async function queryDialCandidates(
   const companyHistoryStart = new Date(
     now.getTime() - capCooldownMs - 24 * 3_600_000,
   );
-  const rows = await db.salesLead.findMany({
-    where: {
-      poolStatus: "POOL",
-      closedAt: null,
-      client: { deletedAt: null },
-    },
-    orderBy: [
-      { poolEnteredAt: "asc" },
-      { id: "asc" },
-    ],
-    skip: leadOffset,
-    take: leadLimit,
-    select: leadSelect,
-  });
+  const rows = await db.$queryRaw<DialCandidatePageRow[]>(
+    Prisma.sql`
+      WITH "orderedCandidates" AS (
+        SELECT
+          phone."id" AS "phoneId",
+          phone."clientId" AS "clientId",
+          client."name" AS "clientName",
+          client."type" AS "clientType",
+          client."idNumberBlind" AS "clientIdNumberBlind",
+          poolLead."id" AS "salesLeadId",
+          phone."companyKey" AS "companyKey",
+          phone."phoneKey" AS "phoneKey",
+          phone."normalizedPhone" AS "normalizedPhone",
+          phone."phoneLast4" AS "phoneLast4",
+          phone."phoneType" AS "phoneType",
+          phone."role" AS "role",
+          phone."sourceConfidence" AS "sourceConfidence",
+          phone."isPrimary" AS "isPrimary",
+          phone."autoDialAllowed" AS "autoDialAllowed",
+          phone."active" AS "active",
+          phone."lastConnectedAt" AS "lastConnectedAt",
+          CASE phone."role"
+            WHEN 'DECISION_MAKER' THEN 4
+            WHEN 'CONTACT' THEN 3
+            WHEN 'SWITCHBOARD' THEN 2
+            ELSE 1
+          END AS "roleSort",
+          CASE WHEN phone."isPrimary" THEN 1 ELSE 0 END
+            AS "primarySort",
+          COALESCE(
+            to_char(
+              phone."lastConnectedAt" AT TIME ZONE 'UTC',
+              'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+            ),
+            ''
+          ) AS "successSort"
+        FROM "CrmPhoneNumber" AS phone
+        INNER JOIN "Client" AS client
+          ON client."id" = phone."clientId"
+        INNER JOIN LATERAL (
+          SELECT lead."id"
+          FROM "SalesLead" AS lead
+          WHERE
+            lead."clientId" = phone."clientId"
+            AND lead."poolStatus" = 'POOL'
+            AND lead."closedAt" IS NULL
+          ORDER BY
+            lead."poolEnteredAt" ASC NULLS LAST,
+            lead."id" ASC
+          LIMIT 1
+        ) AS poolLead ON TRUE
+        WHERE client."deletedAt" IS NULL
+      )
+      SELECT *
+      FROM "orderedCandidates"
+      WHERE TRUE
+      ${
+        cursor
+          ? candidateCursorPredicate(cursor)
+          : Prisma.empty
+      }
+      ORDER BY
+        "roleSort" DESC,
+        "confidenceSort" DESC,
+        "primarySort" DESC,
+        "successSort" DESC,
+        "companyKey" ASC,
+        "phoneId" ASC
+      LIMIT ${leadLimit}
+    `,
+  );
 
-  const leadByClient = new Map<string, LeadRow>();
+  const leadByClient = new Map<
+    string,
+    DialCandidateLeadRecord
+  >();
   for (const row of rows) {
-    if (!leadByClient.has(row.clientId)) {
-      leadByClient.set(row.clientId, row);
+    let lead = leadByClient.get(row.clientId);
+    if (!lead) {
+      lead = {
+        salesLeadId: row.salesLeadId,
+        clientId: row.clientId,
+        clientName: row.clientName,
+        companyKey: row.companyKey,
+        fuzzyCompanyConflict: false,
+        phoneNumbers: [],
+      };
+      leadByClient.set(row.clientId, lead);
     }
+    lead.phoneNumbers.push({
+      id: row.phoneId,
+      phoneKey: row.phoneKey,
+      normalizedPhone: row.normalizedPhone,
+      phoneLast4: row.phoneLast4,
+      phoneType: row.phoneType,
+      role: row.role,
+      sourceConfidence: row.sourceConfidence,
+      isPrimary: row.isPrimary,
+      autoDialAllowed: row.autoDialAllowed,
+      active: row.active,
+      lastConnectedAt: row.lastConnectedAt,
+    });
   }
   const leads = [...leadByClient.values()];
   const companyKeys = [
@@ -394,7 +560,7 @@ export async function queryDialCandidates(
   const phoneKeys = [
     ...new Set(
       leads.flatMap((lead) =>
-        lead.client.dialPhoneNumbers.map(
+        lead.phoneNumbers.map(
           (phone) => phone.phoneKey,
         ),
       ),
@@ -510,28 +676,28 @@ export async function queryDialCandidates(
             },
           }),
       findFuzzyCompanyDialConflictClientIds(
-        leads.map(
-          (lead): FuzzyCompanyConflictSource => ({
-            id: lead.client.id,
-            name: lead.client.name,
-            type: lead.client.type,
-            idNumberBlind: lead.client.idNumberBlind,
-            deletedAt: lead.client.deletedAt,
-          }),
-        ),
+        [
+          ...new Map(
+            rows.map((row) => [
+              row.clientId,
+              {
+                id: row.clientId,
+                name: row.clientName,
+                type: row.clientType,
+                idNumberBlind: row.clientIdNumberBlind,
+                deletedAt: null,
+              } satisfies FuzzyCompanyConflictSource,
+            ]),
+          ).values(),
+        ],
         db,
       ),
     ]);
 
   const source: DialCandidateSource = {
     leads: leads.map((lead) => ({
-      salesLeadId: lead.id,
-      clientId: lead.clientId,
-      clientName: lead.client.name,
-      companyKey: companyKeyFromClientId(lead.clientId),
-      fuzzyCompanyConflict:
-        conflicts.has(lead.clientId),
-      phoneNumbers: lead.client.dialPhoneNumbers,
+      ...lead,
+      fuzzyCompanyConflict: conflicts.has(lead.clientId),
     })),
     blocks: blockRows,
     attempts: attemptRows.map((attempt) => ({
@@ -544,13 +710,17 @@ export async function queryDialCandidates(
     leases: leaseRows,
   };
 
-  return buildDialCandidateSnapshot({
+  const snapshot = buildDialCandidateSnapshot({
     now,
     settings,
     source,
-    nextLeadOffset:
-      rows.length === leadLimit
-        ? leadOffset + rows.length
-        : null,
   });
+  const lastRow = rows.at(-1);
+  return {
+    ...snapshot,
+    nextCursor:
+      rows.length === leadLimit && lastRow
+        ? encodeDialCandidateCursor(cursorForPageRow(lastRow))
+        : null,
+  };
 }
