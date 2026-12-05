@@ -1,0 +1,715 @@
+import { randomUUID } from "node:crypto";
+import {
+  Prisma,
+  type CrmDialCommandStatus,
+  type CrmDialTechnicalResult,
+  type PrismaClient,
+} from "@prisma/client";
+import { maskPhone } from "@/lib/crm/display";
+import { queryDialCandidates } from "./candidates";
+import {
+  authenticateDialDevice,
+  type AuthenticatedDialDevice,
+} from "./devices";
+import {
+  DialerApiError,
+  illegalCommandTransitionError,
+} from "./errors";
+
+export const DIALER_COMMAND_TTL_MS = 30_000;
+export const DIALER_LONG_POLL_MAX_MS = 25_000;
+
+export type DialerCommandEvent =
+  | "ACK"
+  | "DIALING"
+  | "CALL_ENDED"
+  | "COMPLETE";
+
+const TERMINAL_COMMAND_STATUSES = new Set<CrmDialCommandStatus>(
+  ["EXPIRED", "CANCELED"],
+);
+
+const ACTIVE_COMMAND_STATUSES: CrmDialCommandStatus[] = [
+  "PENDING",
+  "RECEIVED",
+  "DIALING",
+  "CALL_ENDED",
+];
+
+export function advanceDialCommandStatus(
+  current: CrmDialCommandStatus,
+  event: DialerCommandEvent,
+): CrmDialCommandStatus {
+  if (TERMINAL_COMMAND_STATUSES.has(current)) {
+    throw illegalCommandTransitionError();
+  }
+
+  if (event === "ACK") {
+    if (current === "PENDING") return "RECEIVED";
+    if (
+      current === "RECEIVED" ||
+      current === "DIALING" ||
+      current === "CALL_ENDED" ||
+      current === "COMPLETED"
+    ) {
+      return current;
+    }
+  }
+
+  if (event === "DIALING") {
+    if (current === "RECEIVED") return "DIALING";
+    if (current === "DIALING") return current;
+  }
+
+  if (event === "CALL_ENDED") {
+    if (current === "DIALING") return "CALL_ENDED";
+    if (current === "CALL_ENDED" || current === "COMPLETED") {
+      return current;
+    }
+  }
+
+  if (event === "COMPLETE") {
+    if (current === "CALL_ENDED") return "COMPLETED";
+    if (current === "COMPLETED") return current;
+  }
+
+  throw illegalCommandTransitionError();
+}
+
+const commandSelect = {
+  id: true,
+  sessionId: true,
+  deviceId: true,
+  requestedById: true,
+  clientId: true,
+  salesLeadId: true,
+  clientNameSnapshot: true,
+  contactNameSnapshot: true,
+  phoneType: true,
+  phoneRoleSnapshot: true,
+  phoneLast4: true,
+  status: true,
+  operationId: true,
+  expiresAt: true,
+  receivedAt: true,
+  dialingAt: true,
+  callEndedAt: true,
+  completedAt: true,
+  failureCode: true,
+  createdAt: true,
+  updatedAt: true,
+  phoneNumber: {
+    select: {
+      normalizedPhone: true,
+    },
+  },
+  session: {
+    select: {
+      startedById: true,
+      deviceId: true,
+    },
+  },
+} satisfies Prisma.CrmDialCommandSelect;
+
+type CommandRow = Prisma.CrmDialCommandGetPayload<{
+  select: typeof commandSelect;
+}>;
+
+export type DialerCommandDto = {
+  id: string;
+  sessionId: string;
+  clientId: string;
+  salesLeadId: string;
+  operationId: string;
+  clientName: string;
+  contactName: string | null;
+  phone: string;
+  phoneLast4: string;
+  phoneType: string;
+  phoneRole: string;
+  status: CrmDialCommandStatus;
+  expiresAt: Date;
+  receivedAt: Date | null;
+  dialingAt: Date | null;
+  callEndedAt: Date | null;
+  completedAt: Date | null;
+  failureCode: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+function commandDto(
+  command: CommandRow,
+  options: { includeFullPhone: boolean },
+): DialerCommandDto {
+  const normalizedPhone = command.phoneNumber.normalizedPhone;
+  return {
+    id: command.id,
+    sessionId: command.sessionId,
+    clientId: command.clientId,
+    salesLeadId: command.salesLeadId,
+    operationId: command.operationId,
+    clientName: command.clientNameSnapshot,
+    contactName: command.contactNameSnapshot,
+    phone: options.includeFullPhone
+      ? normalizedPhone
+      : maskPhone(normalizedPhone),
+    phoneLast4: command.phoneLast4,
+    phoneType: command.phoneType,
+    phoneRole: command.phoneRoleSnapshot,
+    status: command.status,
+    expiresAt: command.expiresAt,
+    receivedAt: command.receivedAt,
+    dialingAt: command.dialingAt,
+    callEndedAt: command.callEndedAt,
+    completedAt: command.completedAt,
+    failureCode: command.failureCode,
+    createdAt: command.createdAt,
+    updatedAt: command.updatedAt,
+  };
+}
+
+async function cleanupExpiredPendingCommandsTx(
+  tx: Prisma.TransactionClient,
+  now: Date,
+) {
+  await tx.$queryRaw(Prisma.sql`
+    WITH expired AS (
+      UPDATE "CrmDialCommand"
+      SET
+        "status" = 'EXPIRED',
+        "updatedAt" = ${now}
+      WHERE
+        "status" = 'PENDING'
+        AND "expiresAt" <= ${now}
+      RETURNING "id"
+    )
+    DELETE FROM "CrmCompanyLease"
+    WHERE "commandId" IN (SELECT "id" FROM expired)
+  `);
+  await tx.crmCompanyLease.deleteMany({
+    where: { expiresAt: { lte: now } },
+  });
+}
+
+async function loadCommandForUpdateTx(
+  tx: Prisma.TransactionClient,
+  commandId: string,
+) {
+  await tx.$queryRaw(Prisma.sql`
+    SELECT "id"
+    FROM "CrmDialCommand"
+    WHERE "id" = ${commandId}
+    FOR UPDATE
+  `);
+  return tx.crmDialCommand.findUnique({
+    where: { id: commandId },
+    select: commandSelect,
+  });
+}
+
+function assertCommandOwnedByDevice(
+  command: CommandRow,
+  device: AuthenticatedDialDevice,
+) {
+  if (
+    command.deviceId !== device.id ||
+    command.requestedById !== device.userId ||
+    command.session.deviceId !== device.id ||
+    command.session.startedById !== device.userId
+  ) {
+    throw new DialerApiError(
+      "FORBIDDEN",
+      403,
+      "无权操作其他设备或账号的外呼指令",
+    );
+  }
+}
+
+async function markExpiredPendingCommandTx(
+  tx: Prisma.TransactionClient,
+  command: CommandRow,
+  now: Date,
+) {
+  if (command.status !== "PENDING") return false;
+  if (command.expiresAt.getTime() > now.getTime()) return false;
+
+  await tx.crmCompanyLease.deleteMany({
+    where: { commandId: command.id },
+  });
+  await tx.crmDialCommand.update({
+    where: { id: command.id },
+    data: { status: "EXPIRED" },
+  });
+  return true;
+}
+
+async function loadActiveCommandTx(
+  tx: Prisma.TransactionClient,
+  device: AuthenticatedDialDevice,
+) {
+  return tx.crmDialCommand.findFirst({
+    where: {
+      deviceId: device.id,
+      requestedById: device.userId,
+      status: { in: ACTIVE_COMMAND_STATUSES },
+      session: {
+        deviceId: device.id,
+        startedById: device.userId,
+      },
+    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: commandSelect,
+  });
+}
+
+function isRetryableTransactionRace(error: unknown) {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    (error.code === "P2002" ||
+      error.code === "P2024" ||
+      error.code === "P2034")
+  );
+}
+
+const defaultSleep = (milliseconds: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, milliseconds);
+  });
+
+export async function getNextDialCommand(
+  prisma: PrismaClient,
+  input: {
+    deviceId: string;
+    token: string;
+    maxWaitMs?: number;
+    pollIntervalMs?: number;
+    now?: () => Date;
+    sleep?: (milliseconds: number) => Promise<void>;
+  },
+) {
+  const clock = input.now ?? (() => new Date());
+  const sleep = input.sleep ?? defaultSleep;
+  const maxWaitMs = Math.max(
+    0,
+    Math.min(
+      input.maxWaitMs ?? DIALER_LONG_POLL_MAX_MS,
+      DIALER_LONG_POLL_MAX_MS,
+    ),
+  );
+  const pollIntervalMs = Math.max(
+    100,
+    input.pollIntervalMs ?? 2_000,
+  );
+  const startedAt = clock().getTime();
+  let firstAttempt = true;
+
+  while (
+    firstAttempt ||
+    clock().getTime() - startedAt < maxWaitMs
+  ) {
+    firstAttempt = false;
+    const attemptNow = clock();
+    const attemptStartedAt = attemptNow.getTime();
+    const remainingForAttempt =
+      maxWaitMs > 0
+        ? Math.max(1, maxWaitMs - (attemptStartedAt - startedAt))
+        : 15_000;
+    const attemptTimeoutMs = Math.max(
+      250,
+      Math.min(15_000, remainingForAttempt),
+    );
+    let command: DialerCommandDto | null = null;
+    try {
+      command = await prisma.$transaction(
+        async (tx) => {
+          const device = await authenticateDialDevice(tx, {
+            deviceId: input.deviceId,
+            token: input.token,
+            now: attemptNow,
+            lock: true,
+          });
+          await cleanupExpiredPendingCommandsTx(tx, attemptNow);
+
+          const active = await loadActiveCommandTx(tx, device);
+          if (active) {
+            return commandDto(active, {
+              includeFullPhone: true,
+            });
+          }
+
+          const session = await tx.crmDialSession.findFirst({
+            where: {
+              deviceId: device.id,
+              startedById: device.userId,
+              status: "ACTIVE",
+              endedAt: null,
+            },
+            orderBy: [
+              { startedAt: "desc" },
+              { id: "asc" },
+            ],
+            select: { id: true },
+          });
+          if (!session) return null;
+
+          const settings = await tx.crmDialSettings.findUnique({
+            where: { id: "default" },
+            select: {
+              commandTimeoutSeconds: true,
+              companyLeaseSeconds: true,
+            },
+          });
+          if (!settings) {
+            throw new Error(
+              "外呼规则尚未初始化，自动外呼已停止",
+            );
+          }
+
+          const snapshot = await queryDialCandidates(tx, {
+            now: attemptNow,
+          });
+          const candidate = snapshot.candidates[0];
+          if (!candidate) return null;
+
+          const expiresAt = new Date(
+            attemptNow.getTime() +
+              settings.commandTimeoutSeconds * 1_000,
+          );
+          const leaseExpiresAt = new Date(
+            attemptNow.getTime() +
+              settings.companyLeaseSeconds * 1_000,
+          );
+          const created = await tx.crmDialCommand.create({
+            data: {
+              sessionId: session.id,
+              deviceId: device.id,
+              requestedById: device.userId,
+              clientId: candidate.clientId,
+              salesLeadId: candidate.salesLeadId,
+              phoneNumberId: candidate.phoneNumberId,
+              clientNameSnapshot: candidate.clientName,
+              salesLeadTitleSnapshot: null,
+              contactNameSnapshot: null,
+              companyKey: candidate.companyKey,
+              phoneKey: candidate.phoneKey,
+              phoneType: candidate.phoneType,
+              phoneRoleSnapshot: candidate.role,
+              phoneLast4: candidate.phoneLast4,
+              status: "PENDING",
+              operationId: randomUUID(),
+              expiresAt,
+            },
+            select: commandSelect,
+          });
+          await tx.crmCompanyLease.create({
+            data: {
+              companyKey: candidate.companyKey,
+              sessionId: session.id,
+              commandId: created.id,
+              expiresAt: leaseExpiresAt,
+            },
+          });
+          return commandDto(created, {
+            includeFullPhone: true,
+          });
+        },
+        {
+          isolationLevel:
+            Prisma.TransactionIsolationLevel.Serializable,
+          maxWait: Math.max(
+            250,
+            Math.min(5_000, remainingForAttempt),
+          ),
+          timeout: attemptTimeoutMs,
+        },
+      );
+    } catch (error) {
+      if (!isRetryableTransactionRace(error)) throw error;
+      // A concurrent device won the company unique constraint or a
+      // serializable read/write conflict became visible. Re-query policy.
+      command = null;
+    }
+
+    if (command) return { command };
+
+    const elapsed = clock().getTime() - startedAt;
+    if (elapsed >= maxWaitMs) return null;
+    await sleep(Math.min(pollIntervalMs, maxWaitMs - elapsed));
+  }
+
+  return null;
+}
+
+async function withLockedCommand(
+  prisma: PrismaClient,
+  input: {
+    deviceId: string;
+    token: string;
+    commandId: string;
+    now?: Date;
+  },
+  action: (input: {
+    tx: Prisma.TransactionClient;
+    device: AuthenticatedDialDevice;
+    command: CommandRow;
+    now: Date;
+  }) => Promise<{ command: DialerCommandDto }>,
+) {
+  const now = input.now ?? new Date();
+  const result = await prisma.$transaction(async (tx) => {
+    const device = await authenticateDialDevice(tx, {
+      deviceId: input.deviceId,
+      token: input.token,
+      now,
+      lock: true,
+    });
+    const command = await loadCommandForUpdateTx(
+      tx,
+      input.commandId,
+    );
+    if (!command) {
+      throw new DialerApiError(
+        "COMMAND_NOT_FOUND",
+        404,
+        "外呼指令不存在",
+      );
+    }
+    assertCommandOwnedByDevice(command, device);
+    const expired = await markExpiredPendingCommandTx(
+      tx,
+      command,
+      now,
+    );
+    if (expired) {
+      return { kind: "expired" as const };
+    }
+    return {
+      kind: "ok" as const,
+      value: await action({ tx, device, command, now }),
+    };
+  });
+  if (result.kind === "expired") {
+    throw new DialerApiError(
+      "COMMAND_EXPIRED",
+      410,
+      "外呼指令已过期",
+    );
+  }
+  return result.value;
+}
+
+export async function ackDialCommand(
+  prisma: PrismaClient,
+  input: {
+    deviceId: string;
+    token: string;
+    commandId: string;
+    now?: Date;
+  },
+) {
+  return withLockedCommand(
+    prisma,
+    input,
+    async ({ tx, command, now }) => {
+      const status = advanceDialCommandStatus(
+        command.status,
+        "ACK",
+      );
+      const updated =
+        status === command.status
+          ? command
+          : await tx.crmDialCommand.update({
+              where: { id: command.id },
+              data: {
+                status,
+                receivedAt: command.receivedAt ?? now,
+              },
+              select: commandSelect,
+            });
+      return {
+        command: commandDto(updated, {
+          includeFullPhone: false,
+        }),
+      };
+    },
+  );
+}
+
+export type DialerCommandHooks = {
+  onProgress?: (input: {
+    tx: Prisma.TransactionClient;
+    command: DialerCommandDto;
+    event: "DIALING" | "CALL_ENDED" | "PROGRESS";
+    reportedSeconds: number;
+    thresholdSeconds: number;
+    now: Date;
+  }) => Promise<void>;
+  onCompleted?: (input: {
+    tx: Prisma.TransactionClient;
+    command: DialerCommandDto;
+    completion: {
+      technicalResult: CrmDialTechnicalResult;
+      startedAt: Date | null;
+      endedAt: Date | null;
+      durationSeconds: number;
+      failureCode: string | null;
+    };
+    now: Date;
+  }) => Promise<void>;
+};
+
+export async function progressDialCommand(
+  prisma: PrismaClient,
+  input: {
+    deviceId: string;
+    token: string;
+    commandId: string;
+    event: "DIALING" | "CALL_ENDED" | "PROGRESS";
+    progressSeconds?: number;
+    startedAt?: Date | null;
+    endedAt?: Date | null;
+    durationSeconds?: number;
+    now?: Date;
+    hooks?: DialerCommandHooks;
+  },
+) {
+  return withLockedCommand(
+    prisma,
+    input,
+    async ({ tx, command, now }) => {
+      if (
+        input.event === "PROGRESS" &&
+        command.status !== "DIALING" &&
+        command.status !== "CALL_ENDED"
+      ) {
+        throw illegalCommandTransitionError();
+      }
+
+      const status =
+        input.event === "PROGRESS"
+          ? command.status
+          : advanceDialCommandStatus(command.status, input.event);
+      const changed = status !== command.status;
+      const data: Prisma.CrmDialCommandUpdateInput = {};
+      if (changed) {
+        data.status = status;
+        if (status === "DIALING") {
+          data.dialingAt = now;
+        }
+        if (status === "CALL_ENDED") {
+          data.callEndedAt = input.endedAt ?? now;
+        }
+      }
+      const updated =
+        Object.keys(data).length > 0
+          ? await tx.crmDialCommand.update({
+              where: { id: command.id },
+              data,
+              select: commandSelect,
+            })
+          : command;
+      const dto = commandDto(updated, {
+        includeFullPhone: false,
+      });
+      const reportedSeconds = Math.max(
+        0,
+        input.progressSeconds ?? 0,
+        input.durationSeconds ?? 0,
+      );
+      if (input.hooks?.onProgress && reportedSeconds > 0) {
+        const settings = await tx.crmDialSettings.findUnique({
+          where: { id: "default" },
+          select: { wechatPauseSeconds: true },
+        });
+        const thresholdSeconds =
+          settings?.wechatPauseSeconds ?? 60;
+        if (reportedSeconds >= thresholdSeconds) {
+          await input.hooks.onProgress({
+            tx,
+            command: dto,
+            event: input.event,
+            reportedSeconds,
+            thresholdSeconds,
+            now,
+          });
+        }
+      }
+      return { command: dto };
+    },
+  );
+}
+
+export async function completeDialCommand(
+  prisma: PrismaClient,
+  input: {
+    deviceId: string;
+    token: string;
+    commandId: string;
+    technicalResult: CrmDialTechnicalResult;
+    startedAt?: Date | null;
+    endedAt?: Date | null;
+    durationSeconds?: number;
+    failureCode?: string | null;
+    now?: Date;
+    hooks?: DialerCommandHooks;
+  },
+) {
+  return withLockedCommand(
+    prisma,
+    input,
+    async ({ tx, command, now }) => {
+      if (command.status === "COMPLETED") {
+        await tx.crmCompanyLease.deleteMany({
+          where: { commandId: command.id },
+        });
+        return {
+          command: commandDto(command, {
+            includeFullPhone: false,
+          }),
+        };
+      }
+
+      const status = advanceDialCommandStatus(
+        command.status,
+        "COMPLETE",
+      );
+      const failureCode =
+        input.failureCode?.trim() ||
+        (input.technicalResult === "FAILED"
+          ? "DIAL_FAILED"
+          : null);
+      await tx.crmCompanyLease.deleteMany({
+        where: { commandId: command.id },
+      });
+      const updated = await tx.crmDialCommand.update({
+        where: { id: command.id },
+        data: {
+          status,
+          completedAt: now,
+          failureCode,
+        },
+        select: commandSelect,
+      });
+      const dto = commandDto(updated, {
+        includeFullPhone: false,
+      });
+      await input.hooks?.onCompleted?.({
+        tx,
+        command: dto,
+        completion: {
+          technicalResult: input.technicalResult,
+          startedAt: input.startedAt ?? null,
+          endedAt: input.endedAt ?? null,
+          durationSeconds: Math.max(
+            0,
+            input.durationSeconds ?? 0,
+          ),
+          failureCode,
+        },
+        now,
+      });
+      return { command: dto };
+    },
+  );
+}

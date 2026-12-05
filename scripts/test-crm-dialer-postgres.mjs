@@ -18,6 +18,7 @@ const testFiles = [
   "src/tests/integration/crm-dialer-blocks.postgres.test.ts",
   "src/tests/integration/crm-dialer-entry-hooks.postgres.test.ts",
   "src/tests/integration/crm-dialer-candidates.postgres.test.ts",
+  "src/tests/integration/crm-dialer-commands.postgres.test.ts",
 ];
 
 async function run(testFile) {

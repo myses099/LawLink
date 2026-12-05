@@ -1,0 +1,570 @@
+// @vitest-environment node
+import { randomUUID } from "node:crypto";
+import { PrismaClient } from "@prisma/client";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { companyKeyFromClientId } from "@/lib/crm/dialer/company-key";
+import { deriveDialPhoneKey } from "@/lib/crm/dialer/phone";
+import {
+  ackDialCommand,
+  completeDialCommand,
+  getNextDialCommand,
+  progressDialCommand,
+} from "@/server/crm/dialer/commands";
+import {
+  createDialDevicePairingCode,
+  exchangeDialDevicePairingCode,
+  hashDialDeviceToken,
+  recordDialDeviceHeartbeat,
+  revokeDialDevice,
+} from "@/server/crm/dialer/devices";
+
+const configuredUrl =
+  process.env.CRM_DIALER_TEST_DATABASE_URL?.trim() ?? "";
+const productionMarker =
+  /(^|[-_.])(production|prod|live|shared)([-_.]|$)/i;
+const isolatedSchema = /^crm_dialer_test_[a-z0-9_]+$/;
+
+function databaseUrlFailure(value: string) {
+  if (!value) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return "CRM_DIALER_TEST_DATABASE_URL 无效";
+  }
+  if (!["postgres:", "postgresql:"].includes(parsed.protocol)) {
+    return "外呼指令测试只允许 PostgreSQL";
+  }
+  if (!["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)) {
+    return "外呼指令测试只允许本地 PostgreSQL";
+  }
+  const schema = parsed.searchParams.get("schema") ?? "";
+  if (!isolatedSchema.test(schema)) {
+    return "外呼指令测试必须使用 crm_dialer_test_ 前缀的隔离 schema";
+  }
+  if (
+    productionMarker.test(parsed.hostname) ||
+    productionMarker.test(schema)
+  ) {
+    return "外呼指令测试 schema 含生产标记";
+  }
+  return null;
+}
+
+const configFailure = databaseUrlFailure(configuredUrl);
+if (configuredUrl && configFailure) {
+  throw new Error(configFailure);
+}
+
+const NOW = new Date("2026-12-07T11:00:00+08:00");
+let prisma: PrismaClient;
+
+async function createActor() {
+  const marker = randomUUID();
+  return prisma.user.create({
+    data: {
+      name: `外呼指令测试${marker}`,
+      email: `dialer-command-${marker}@example.invalid`,
+      passwordHash: "TEST_ONLY",
+    },
+    select: { id: true },
+  });
+}
+
+async function createDevice(input: {
+  userId: string;
+  name: string;
+}) {
+  const token = `token-${randomUUID()}-${randomUUID()}`;
+  const device = await prisma.crmDialDevice.create({
+    data: {
+      userId: input.userId,
+      name: input.name,
+      tokenHash: hashDialDeviceToken(token),
+      appVersion: "1.0.0",
+    },
+    select: { id: true, userId: true },
+  });
+  return { ...device, token };
+}
+
+async function createSession(input: {
+  userId: string;
+  deviceId: string;
+}) {
+  return prisma.crmDialSession.create({
+    data: {
+      startedById: input.userId,
+      deviceId: input.deviceId,
+      status: "ACTIVE",
+    },
+    select: { id: true },
+  });
+}
+
+async function createPoolCandidate(input: {
+  actorId: string;
+  name: string;
+  phone: string;
+}) {
+  const client = await prisma.client.create({
+    data: {
+      name: input.name,
+      type: "COMPANY",
+      idNumberBlind: `blind-${randomUUID()}`,
+    },
+    select: { id: true, name: true },
+  });
+  const lead = await prisma.salesLead.create({
+    data: {
+      clientId: client.id,
+      title: `外呼指令-${randomUUID()}`,
+      createdById: input.actorId,
+      ownerId: null,
+      poolStatus: "POOL",
+      poolEnteredAt: new Date(NOW.getTime() - 86_400_000),
+      closedAt: null,
+    },
+    select: { id: true },
+  });
+  const phoneKey = deriveDialPhoneKey(input.phone);
+  if (!phoneKey) throw new Error("测试号码无法生成盲索引");
+  const phone = await prisma.crmPhoneNumber.create({
+    data: {
+      clientId: client.id,
+      companyKey: companyKeyFromClientId(client.id),
+      phoneKey,
+      normalizedPhone: input.phone,
+      phoneLast4: input.phone.slice(-4),
+      phoneType: "MOBILE",
+      role: "DECISION_MAKER",
+      source: "INTEGRATION_TEST",
+      sourceConfidence: 90,
+      isPrimary: true,
+      autoDialAllowed: true,
+      active: true,
+    },
+    select: { id: true, phoneKey: true, phoneLast4: true },
+  });
+  return {
+    client,
+    lead,
+    phone,
+    companyKey: companyKeyFromClientId(client.id),
+  };
+}
+
+function mobile(suffix: string) {
+  return `138${Date.now().toString().slice(-7)}${suffix}`;
+}
+
+describe.skipIf(!configuredUrl)(
+  "外呼设备与指令隔离 PostgreSQL",
+  () => {
+    beforeAll(async () => {
+      prisma = new PrismaClient({
+        datasources: { db: { url: configuredUrl } },
+      });
+      await prisma.crmDialSettings.upsert({
+        where: { id: "default" },
+        update: {},
+        create: { id: "default" },
+      });
+    });
+
+    afterAll(async () => {
+      await prisma?.$disconnect();
+    });
+
+    it("同一企业被两台设备并发轮询时只能生成一个 lease 和指令", async () => {
+      const actorA = await createActor();
+      const actorB = await createActor();
+      const deviceA = await createDevice({
+        userId: actorA.id,
+        name: "并发设备甲",
+      });
+      const deviceB = await createDevice({
+        userId: actorB.id,
+        name: "并发设备乙",
+      });
+      await createSession({
+        userId: actorA.id,
+        deviceId: deviceA.id,
+      });
+      await createSession({
+        userId: actorB.id,
+        deviceId: deviceB.id,
+      });
+      const candidate = await createPoolCandidate({
+        actorId: actorA.id,
+        name: `并发争抢企业-${randomUUID()}`,
+        phone: mobile("1"),
+      });
+
+      const results = await Promise.all([
+        getNextDialCommand(prisma, {
+          deviceId: deviceA.id,
+          token: deviceA.token,
+          maxWaitMs: 0,
+          now: () => NOW,
+        }),
+        getNextDialCommand(prisma, {
+          deviceId: deviceB.id,
+          token: deviceB.token,
+          maxWaitMs: 0,
+          now: () => NOW,
+        }),
+      ]);
+
+      expect(
+        results.filter((result) => result !== null),
+      ).toHaveLength(1);
+      expect(
+        await prisma.crmCompanyLease.count({
+          where: { companyKey: candidate.companyKey },
+        }),
+      ).toBe(1);
+      expect(
+        await prisma.crmDialCommand.count({
+          where: { clientId: candidate.client.id },
+        }),
+      ).toBe(1);
+    }, 30_000);
+
+    it("重复 next 返回同一 active 指令，到期 PENDING 自动过期并释放 lease", async () => {
+      const actor = await createActor();
+      const device = await createDevice({
+        userId: actor.id,
+        name: "重复轮询设备",
+      });
+      await createSession({
+        userId: actor.id,
+        deviceId: device.id,
+      });
+      const candidate = await createPoolCandidate({
+        actorId: actor.id,
+        name: `重复轮询企业-${randomUUID()}`,
+        phone: mobile("2"),
+      });
+
+      const first = await getNextDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        maxWaitMs: 0,
+        now: () => NOW,
+      });
+      expect(first?.command).toMatchObject({
+        status: "PENDING",
+        phone: expect.any(String),
+      });
+      expect(first?.command.phone).toMatch(/^1\d{10}$/);
+      expect(first?.command.expiresAt).toEqual(
+        new Date(NOW.getTime() + 30_000),
+      );
+
+      const duplicate = await getNextDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        maxWaitMs: 0,
+        now: () => NOW,
+      });
+      expect(duplicate?.command.id).toBe(first?.command.id);
+      expect(
+        await prisma.crmDialCommand.count({
+          where: {
+            deviceId: device.id,
+            clientId: candidate.client.id,
+          },
+        }),
+      ).toBe(1);
+
+      const commandId = first!.command.id;
+      await prisma.crmDialCommand.update({
+        where: { id: commandId },
+        data: { expiresAt: new Date(NOW.getTime() - 1) },
+      });
+      await expect(
+        ackDialCommand(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          commandId,
+          now: NOW,
+        }),
+      ).rejects.toMatchObject({ code: "COMMAND_EXPIRED" });
+
+      expect(
+        await prisma.crmDialCommand.findUniqueOrThrow({
+          where: { id: commandId },
+          select: { status: true },
+        }),
+      ).toEqual({ status: "EXPIRED" });
+      expect(
+        await prisma.crmCompanyLease.findUnique({
+          where: { commandId },
+        }),
+      ).toBeNull();
+    }, 30_000);
+
+    it("状态推进幂等，跳步拒绝，完成后释放唯一企业 lease", async () => {
+      const actor = await createActor();
+      const device = await createDevice({
+        userId: actor.id,
+        name: "状态机设备",
+      });
+      const dialSession = await createSession({
+        userId: actor.id,
+        deviceId: device.id,
+      });
+      await createPoolCandidate({
+        actorId: actor.id,
+        name: `状态机企业-${randomUUID()}`,
+        phone: mobile("3"),
+      });
+
+      const next = await getNextDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        maxWaitMs: 0,
+        now: () => NOW,
+      });
+      const commandId = next!.command.id;
+
+      const acked = await ackDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId,
+        now: NOW,
+      });
+      await ackDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId,
+        now: NOW,
+      });
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId,
+        event: "DIALING",
+        progressSeconds: 0,
+        now: NOW,
+      });
+      const onProgress = vi.fn(async () => undefined);
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId,
+        event: "PROGRESS",
+        progressSeconds: 60,
+        now: NOW,
+        hooks: { onProgress },
+      });
+      expect(onProgress).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: "PROGRESS",
+          reportedSeconds: 60,
+          thresholdSeconds: 60,
+        }),
+      );
+      expect(
+        await prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: dialSession.id },
+          select: { status: true },
+        }),
+      ).toEqual({ status: "ACTIVE" });
+
+      await expect(
+        completeDialCommand(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          commandId,
+          technicalResult: "CONNECTED",
+          durationSeconds: 20,
+          now: NOW,
+        }),
+      ).rejects.toMatchObject({
+        code: "ILLEGAL_COMMAND_TRANSITION",
+        status: 409,
+      });
+
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId,
+        event: "CALL_ENDED",
+        progressSeconds: 65,
+        now: NOW,
+      });
+      const completed = await completeDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId,
+        technicalResult: "CONNECTED",
+        durationSeconds: 65,
+        now: NOW,
+      });
+      const duplicate = await completeDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId,
+        technicalResult: "CONNECTED",
+        durationSeconds: 65,
+        now: NOW,
+      });
+
+      expect(acked.command.phone).toBe(
+        `${next!.command.phone.slice(0, 3)}****${next!.command.phoneLast4}`,
+      );
+      expect(acked.command.phone).not.toBe(next!.command.phone);
+      expect(completed.command.status).toBe("COMPLETED");
+      expect(duplicate.command.status).toBe("COMPLETED");
+      expect(
+        await prisma.crmCompanyLease.findUnique({
+          where: { commandId },
+        }),
+      ).toBeNull();
+    }, 30_000);
+
+    it("配对码一次性且过期失效，设备令牌只保存哈希", async () => {
+      const actor = await createActor();
+      const pairing = await createDialDevicePairingCode(prisma, {
+        userId: actor.id,
+        now: NOW,
+        generateCode: () => "abcd2345efgh",
+      });
+      const exchanged = await exchangeDialDevicePairingCode(prisma, {
+        code: pairing.code,
+        deviceName: "配对手机",
+        platform: "ANDROID",
+        appVersion: "1.0.0",
+        now: NOW,
+        generateToken: () =>
+          "pairing-device-token-with-enough-randomness",
+      });
+
+      const stored = await prisma.crmDialDevice.findUniqueOrThrow({
+        where: { id: exchanged.device.id },
+        select: { tokenHash: true },
+      });
+      expect(stored.tokenHash).toBe(
+        hashDialDeviceToken(exchanged.token),
+      );
+      expect(stored.tokenHash).not.toBe(exchanged.token);
+      await expect(
+        exchangeDialDevicePairingCode(prisma, {
+          code: pairing.code,
+          deviceName: "重复兑换手机",
+          platform: "ANDROID",
+          now: NOW,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_PAIRING_CODE" });
+
+      const expiring = await createDialDevicePairingCode(
+        prisma,
+        {
+          userId: actor.id,
+          now: NOW,
+          generateCode: () => "expire2345ef",
+        },
+      );
+      await expect(
+        exchangeDialDevicePairingCode(prisma, {
+          code: expiring.code,
+          deviceName: "过期手机",
+          platform: "ANDROID",
+          now: new Date(
+            expiring.expiresAt.getTime() + 1,
+          ),
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_PAIRING_CODE" });
+    }, 30_000);
+
+    it("伪造、错用户和撤销设备均无法心跳或操作指令", async () => {
+      const owner = await createActor();
+      const other = await createActor();
+      const ownerDevice = await createDevice({
+        userId: owner.id,
+        name: "所有者设备",
+      });
+      const otherDevice = await createDevice({
+        userId: other.id,
+        name: "其他用户设备",
+      });
+      await createSession({
+        userId: owner.id,
+        deviceId: ownerDevice.id,
+      });
+
+      await expect(
+        recordDialDeviceHeartbeat(prisma, {
+          deviceId: "missing-device",
+          token: ownerDevice.token,
+          now: NOW,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_DEVICE" });
+      await expect(
+        recordDialDeviceHeartbeat(prisma, {
+          deviceId: ownerDevice.id,
+          token: "forged-token",
+          now: NOW,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_DEVICE" });
+
+      await createPoolCandidate({
+        actorId: owner.id,
+        name: `错设备企业-${randomUUID()}`,
+        phone: mobile("4"),
+      });
+      const next = await getNextDialCommand(prisma, {
+        deviceId: ownerDevice.id,
+        token: ownerDevice.token,
+        maxWaitMs: 0,
+        now: () => NOW,
+      });
+      await expect(
+        ackDialCommand(prisma, {
+          deviceId: otherDevice.id,
+          token: otherDevice.token,
+          commandId: next!.command.id,
+          now: NOW,
+        }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+      await expect(
+        revokeDialDevice(prisma, {
+          deviceId: ownerDevice.id,
+          byUserId: other.id,
+          now: NOW,
+        }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await revokeDialDevice(prisma, {
+        deviceId: ownerDevice.id,
+        byUserId: owner.id,
+        now: NOW,
+      });
+      await expect(
+        recordDialDeviceHeartbeat(prisma, {
+          deviceId: ownerDevice.id,
+          token: ownerDevice.token,
+          now: NOW,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_DEVICE" });
+      await expect(
+        getNextDialCommand(prisma, {
+          deviceId: ownerDevice.id,
+          token: ownerDevice.token,
+          maxWaitMs: 0,
+          now: () => NOW,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_DEVICE" });
+    }, 30_000);
+  },
+  40_000,
+);

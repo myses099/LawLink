@@ -1,0 +1,349 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  prisma: {},
+  exchangeDialDevicePairingCode: vi.fn(),
+  recordDialDeviceHeartbeat: vi.fn(),
+  getNextDialCommand: vi.fn(),
+  ackDialCommand: vi.fn(),
+  progressDialCommand: vi.fn(),
+  completeDialCommand: vi.fn(),
+}));
+
+vi.mock("@/lib/prisma", () => ({ prisma: mocks.prisma }));
+vi.mock("@/server/crm/dialer/devices", () => ({
+  exchangeDialDevicePairingCode:
+    mocks.exchangeDialDevicePairingCode,
+  recordDialDeviceHeartbeat: mocks.recordDialDeviceHeartbeat,
+}));
+vi.mock("@/server/crm/dialer/commands", () => ({
+  getNextDialCommand: mocks.getNextDialCommand,
+  ackDialCommand: mocks.ackDialCommand,
+  progressDialCommand: mocks.progressDialCommand,
+  completeDialCommand: mocks.completeDialCommand,
+}));
+
+import { POST as pairDevice } from "@/app/api/dialer/device/pair/route";
+import { POST as heartbeat } from "@/app/api/dialer/device/heartbeat/route";
+import { GET as nextCommand } from "@/app/api/dialer/commands/next/route";
+import { POST as acknowledgeCommand } from "@/app/api/dialer/commands/[id]/ack/route";
+import { POST as reportProgress } from "@/app/api/dialer/commands/[id]/progress/route";
+import { POST as completeCommand } from "@/app/api/dialer/commands/[id]/complete/route";
+import { runtime as pairRuntime } from "@/app/api/dialer/device/pair/route";
+import { runtime as heartbeatRuntime } from "@/app/api/dialer/device/heartbeat/route";
+import { runtime as nextRuntime } from "@/app/api/dialer/commands/next/route";
+import { runtime as ackRuntime } from "@/app/api/dialer/commands/[id]/ack/route";
+import { runtime as progressRuntime } from "@/app/api/dialer/commands/[id]/progress/route";
+import { runtime as completeRuntime } from "@/app/api/dialer/commands/[id]/complete/route";
+import {
+  DialerApiError,
+} from "@/server/crm/dialer/errors";
+
+const TOKEN = "device-secret-token";
+const DEVICE_ID = "device-a";
+
+function jsonRequest(
+  url: string,
+  body: unknown,
+  init: {
+    method?: string;
+    token?: string;
+  } = {},
+) {
+  return new Request(url, {
+    method: init.method ?? "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(init.token
+        ? { authorization: `Bearer ${init.token}` }
+        : {}),
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+function params(id = "command-a") {
+  return { params: Promise.resolve({ id }) };
+}
+
+describe("外呼设备与指令 API", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("所有外呼 API 明确使用 Node.js runtime", () => {
+    expect([
+      pairRuntime,
+      heartbeatRuntime,
+      nextRuntime,
+      ackRuntime,
+      progressRuntime,
+      completeRuntime,
+    ]).toEqual(Array(6).fill("nodejs"));
+    expect(pairDevice).toBeTypeOf("function");
+    expect(heartbeat).toBeTypeOf("function");
+    expect(nextCommand).toBeTypeOf("function");
+    expect(acknowledgeCommand).toBeTypeOf("function");
+    expect(reportProgress).toBeTypeOf("function");
+    expect(completeCommand).toBeTypeOf("function");
+  });
+
+  it("手机可用一次性码兑换设备令牌，且返回禁止缓存", async () => {
+    mocks.exchangeDialDevicePairingCode.mockResolvedValue({
+      token: TOKEN,
+      device: { id: DEVICE_ID, name: "销售手机" },
+    });
+
+    const response = await pairDevice(
+      jsonRequest("https://firm.test/api/dialer/device/pair", {
+        code: "ABCD2345EFGH",
+        deviceName: "销售手机",
+        platform: "ANDROID",
+        appVersion: "1.0.0",
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain(
+      "no-store",
+    );
+    await expect(response.json()).resolves.toMatchObject({
+      token: TOKEN,
+      device: { id: DEVICE_ID },
+    });
+    expect(
+      mocks.exchangeDialDevicePairingCode,
+    ).toHaveBeenCalledWith(
+      mocks.prisma,
+      expect.objectContaining({
+        code: "ABCD2345EFGH",
+        deviceName: "销售手机",
+      }),
+    );
+  });
+
+  it("心跳必须同时提供 bearer 和 deviceId，错误令牌不回显", async () => {
+    const missingToken = await heartbeat(
+      jsonRequest(
+        "https://firm.test/api/dialer/device/heartbeat",
+        { deviceId: DEVICE_ID, appVersion: "1.0.0" },
+      ),
+    );
+    expect(missingToken.status).toBe(401);
+    expect(mocks.recordDialDeviceHeartbeat).not.toHaveBeenCalled();
+
+    mocks.recordDialDeviceHeartbeat.mockRejectedValue(
+      new DialerApiError(
+        "INVALID_DEVICE",
+        401,
+        "设备凭证无效或已撤销",
+      ),
+    );
+    const forged = await heartbeat(
+      jsonRequest(
+        "https://firm.test/api/dialer/device/heartbeat",
+        { deviceId: DEVICE_ID, appVersion: "1.0.0" },
+        { token: "forged-token" },
+      ),
+    );
+    expect(forged.status).toBe(401);
+    expect(JSON.stringify(await forged.json())).not.toContain(
+      "forged-token",
+    );
+  });
+
+  it("next 使用 bearer 和 deviceId 长轮询且返回完整拨号号码", async () => {
+    mocks.getNextDialCommand.mockResolvedValue({
+      command: {
+        id: "command-a",
+        status: "PENDING",
+        phone: "13800000001",
+        phoneLast4: "0001",
+      },
+    });
+    const request = new Request(
+      `https://firm.test/api/dialer/commands/next?deviceId=${DEVICE_ID}`,
+      {
+        headers: { authorization: `Bearer ${TOKEN}` },
+      },
+    );
+
+    const response = await nextCommand(request);
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      command: {
+        id: "command-a",
+        phone: "13800000001",
+      },
+    });
+    expect(mocks.getNextDialCommand).toHaveBeenCalledWith(
+      mocks.prisma,
+      expect.objectContaining({
+        deviceId: DEVICE_ID,
+        token: TOKEN,
+      }),
+    );
+  });
+
+  it("ack、progress、complete 从动态路由取指令并通过服务校验设备", async () => {
+    mocks.ackDialCommand.mockResolvedValue({
+      command: { id: "command-a", status: "RECEIVED" },
+    });
+    const ack = await acknowledgeCommand(
+      jsonRequest(
+        "https://firm.test/api/dialer/commands/command-a/ack",
+        { deviceId: DEVICE_ID },
+        { token: TOKEN },
+      ),
+      params(),
+    );
+    expect(ack.status).toBe(200);
+    expect(mocks.ackDialCommand).toHaveBeenCalledWith(
+      mocks.prisma,
+      expect.objectContaining({
+        deviceId: DEVICE_ID,
+        token: TOKEN,
+        commandId: "command-a",
+      }),
+    );
+
+    mocks.progressDialCommand.mockResolvedValue({
+      command: { id: "command-a", status: "DIALING" },
+    });
+    const progress = await reportProgress(
+      jsonRequest(
+        "https://firm.test/api/dialer/commands/command-a/progress",
+        {
+          deviceId: DEVICE_ID,
+          event: "DIALING",
+          progressSeconds: 0,
+        },
+        { token: TOKEN },
+      ),
+      params(),
+    );
+    expect(progress.status).toBe(200);
+    expect(mocks.progressDialCommand).toHaveBeenCalledWith(
+      mocks.prisma,
+      expect.objectContaining({
+        commandId: "command-a",
+        event: "DIALING",
+      }),
+    );
+
+    mocks.completeDialCommand.mockResolvedValue({
+      command: { id: "command-a", status: "COMPLETED" },
+    });
+    const complete = await completeCommand(
+      jsonRequest(
+        "https://firm.test/api/dialer/commands/command-a/complete",
+        {
+          deviceId: DEVICE_ID,
+          technicalResult: "CONNECTED",
+          startedAt: "2026-12-05T02:00:00.000Z",
+          endedAt: "2026-12-05T02:00:20.000Z",
+          durationSeconds: 20,
+        },
+        { token: TOKEN },
+      ),
+      params(),
+    );
+    expect(complete.status).toBe(200);
+    expect(mocks.completeDialCommand).toHaveBeenCalledWith(
+      mocks.prisma,
+      expect.objectContaining({
+        commandId: "command-a",
+        technicalResult: "CONNECTED",
+        durationSeconds: 20,
+      }),
+    );
+  });
+
+  it("非法状态转换和其他用户/设备指令返回可识别的 409/403", async () => {
+    mocks.ackDialCommand.mockRejectedValue(
+      new DialerApiError(
+        "ILLEGAL_COMMAND_TRANSITION",
+        409,
+        "指令状态不允许此操作",
+      ),
+    );
+    const illegal = await acknowledgeCommand(
+      jsonRequest(
+        "https://firm.test/api/dialer/commands/command-a/ack",
+        { deviceId: DEVICE_ID },
+        { token: TOKEN },
+      ),
+      params(),
+    );
+    expect(illegal.status).toBe(409);
+    await expect(illegal.json()).resolves.toEqual({
+      error: "ILLEGAL_COMMAND_TRANSITION",
+      message: "指令状态不允许此操作",
+    });
+
+    mocks.completeDialCommand.mockRejectedValue(
+      new DialerApiError(
+        "FORBIDDEN",
+        403,
+        "无权操作其他设备指令",
+      ),
+    );
+    const forbidden = await completeCommand(
+      jsonRequest(
+        "https://firm.test/api/dialer/commands/command-a/complete",
+        {
+          deviceId: DEVICE_ID,
+          technicalResult: "CONNECTED",
+          durationSeconds: 20,
+        },
+        { token: TOKEN },
+      ),
+      params(),
+    );
+    expect(forbidden.status).toBe(403);
+  });
+
+  it("无效 JSON、缺失 deviceId 和非法进度返回 400", async () => {
+    const invalidJson = await heartbeat(
+      new Request(
+        "https://firm.test/api/dialer/device/heartbeat",
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${TOKEN}`,
+            "content-type": "application/json",
+          },
+          body: "{",
+        },
+      ),
+    );
+    expect(invalidJson.status).toBe(400);
+
+    const missingDevice = await nextCommand(
+      new Request(
+        "https://firm.test/api/dialer/commands/next",
+        {
+          headers: {
+            authorization: `Bearer ${TOKEN}`,
+          },
+        },
+      ),
+    );
+    expect(missingDevice.status).toBe(400);
+
+    const invalidProgress = await reportProgress(
+      jsonRequest(
+        "https://firm.test/api/dialer/commands/command-a/progress",
+        {
+          deviceId: DEVICE_ID,
+          event: "COMPLETE",
+        },
+        { token: TOKEN },
+      ),
+      params(),
+    );
+    expect(invalidProgress.status).toBe(400);
+  });
+});
