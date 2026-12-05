@@ -132,51 +132,6 @@ async function createCursorWindow(actorId: string) {
   return records;
 }
 
-async function createSinglePoolCandidate(actorId: string) {
-  const marker = randomUUID();
-  const clientId = `single-client-${marker}`;
-  const client = await prisma.client.create({
-    data: {
-      id: clientId,
-      name: `单条游标企业-${marker}`,
-      type: "COMPANY",
-      idNumberBlind: `blind-${clientId}`,
-    },
-    select: { id: true },
-  });
-  const lead = await prisma.salesLead.create({
-    data: {
-      clientId: client.id,
-      title: `单条游标机会-${marker}`,
-      createdById: actorId,
-      ownerId: null,
-      poolStatus: "POOL",
-      poolEnteredAt: NOW,
-      closedAt: null,
-    },
-    select: { id: true },
-  });
-  const phoneKey = deriveDialPhoneKey("13900000555");
-  if (!phoneKey) throw new Error("测试号码无法生成盲索引");
-  const phone = await prisma.crmPhoneNumber.create({
-    data: {
-      clientId: client.id,
-      companyKey: companyKeyFromClientId(client.id),
-      phoneKey,
-      normalizedPhone: "13900000555",
-      phoneLast4: "0555",
-      phoneType: "MOBILE",
-      role: "CONTACT",
-      source: "INTEGRATION_TEST",
-      sourceConfidence: 70,
-      autoDialAllowed: true,
-      active: true,
-    },
-    select: { id: true },
-  });
-  return { clientId: client.id, leadId: lead.id, phoneId: phone.id };
-}
-
 async function createExpiredPrefix(input: {
   actorId: string;
   deviceId: string;
@@ -283,7 +238,7 @@ describe.skipIf(!configuredUrl)(
       await prisma?.$disconnect();
     });
 
-    it("2600 条无效前缀后保存 offset，第二次请求命中第 2601 条", async () => {
+    it("2600 条无效前缀后按 keyset 命中第 2601 条并在空页重置", async () => {
       const actor = await createActor();
       const device = await createDevice(actor.id, "持久游标设备");
       const session = await createSession(actor.id, device.id);
@@ -317,6 +272,34 @@ describe.skipIf(!configuredUrl)(
       expect(selected?.command.clientId).toBe(
         records.at(-1)?.clientId,
       );
+      expect(
+        await prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: session.id },
+          select: { candidateCursor: true },
+        }),
+      ).toEqual({
+        candidateCursor: expect.any(String),
+      });
+
+      await prisma.crmDialCommand.update({
+        where: { id: selected!.command.id },
+        data: {
+          status: "COMPLETED",
+          completedAt: NOW,
+        },
+      });
+      await prisma.crmCompanyLease.deleteMany({
+        where: { commandId: selected!.command.id },
+      });
+      await expect(
+        getNextDialCommand(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          maxWaitMs: 0,
+          candidateLeadLimit: 200,
+          now: () => NOW,
+        }),
+      ).resolves.toBeNull();
       expect(
         await prisma.crmDialSession.findUniqueOrThrow({
           where: { id: session.id },
@@ -496,11 +479,18 @@ describe.skipIf(!configuredUrl)(
       expect(selected?.command.clientId).toBe(clientId);
     }, 60_000);
 
-    it("cursor 从 null 到 null 不更新 session", async () => {
+    it("无候选时 cursor 从 null 到 null 不更新 session", async () => {
       const actor = await createActor();
       const device = await createDevice(actor.id, "无变化游标设备");
       const session = await createSession(actor.id, device.id);
-      await createSinglePoolCandidate(actor.id);
+      await prisma.salesLead.updateMany({
+        where: { poolStatus: "POOL" },
+        data: {
+          poolStatus: "OWNED",
+          ownerId: actor.id,
+          poolEnteredAt: null,
+        },
+      });
       const before = await prisma.crmDialSession.findUniqueOrThrow({
         where: { id: session.id },
         select: {
