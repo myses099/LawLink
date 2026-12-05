@@ -1,0 +1,164 @@
+package cn.hlhlawyer.lawlink.dialer
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class CallLogMatcherTest {
+    private val dialedAt = 1_800_000_000_000L
+    private val callEndedAt = dialedAt + 20_000L
+
+    private fun record(
+        number: String,
+        timestampMillis: Long = dialedAt,
+        durationSeconds: Long = 15,
+        type: Int = CallLogMatcher.OUTGOING_CALL_TYPE,
+        subscriptionId: Int? = 1,
+    ) = RecordedCall(
+        number = number,
+        timestampMillis = timestampMillis,
+        durationSeconds = durationSeconds,
+        type = type,
+        subscriptionId = subscriptionId,
+    )
+
+    @Test
+    fun matchesOneOutgoingCallAndClassifiesConnected() {
+        val match = CallLogMatcher.match(
+            expectedNumber = "138 0000 0001",
+            dialStartedAtMillis = dialedAt,
+            callEndedAtMillis = callEndedAt,
+            records = listOf(record("+86 138 0000 0001")),
+        )
+
+        assertEquals("CONNECTED", match.technicalResult)
+        assertEquals(15L, match.record?.durationSeconds)
+    }
+
+    @Test
+    fun duplicateOutgoingRowsProduceUnknownInsteadOfGuessing() {
+        val match = CallLogMatcher.match(
+            expectedNumber = "13800000001",
+            dialStartedAtMillis = dialedAt,
+            callEndedAtMillis = callEndedAt,
+            records = listOf(
+                record("13800000001", subscriptionId = 1),
+                record("13800000001", subscriptionId = 2),
+            ),
+        )
+
+        assertEquals("UNKNOWN", match.technicalResult)
+        assertNull(match.record)
+    }
+
+    @Test
+    fun ignoresCallsOutsideAttemptWindow() {
+        val match = CallLogMatcher.match(
+            expectedNumber = "13800000001",
+            dialStartedAtMillis = dialedAt,
+            callEndedAtMillis = callEndedAt,
+            records = listOf(
+                record(
+                    "13800000001",
+                    timestampMillis = dialedAt - 120_000L,
+                ),
+            ),
+        )
+
+        assertEquals("UNKNOWN", match.technicalResult)
+    }
+
+    @Test
+    fun normalizesCountryCodeAndIgnoresDialExtension() {
+        val match = CallLogMatcher.match(
+            expectedNumber = "+86 138-0000-0001,123#",
+            dialStartedAtMillis = dialedAt,
+            callEndedAtMillis = callEndedAt,
+            records = listOf(record("13800000001")),
+        )
+
+        assertEquals("CONNECTED", match.technicalResult)
+        assertEquals(
+            "13800000001",
+            CallLogMatcher.normalizeNumber("0086 138-0000-0001;123"),
+        )
+    }
+
+    @Test
+    fun dualSimCanBeResolvedOnlyWhenSubscriptionIsKnown() {
+        val rows = listOf(
+            record("13800000001", durationSeconds = 15, subscriptionId = 1),
+            record("13800000001", durationSeconds = 32, subscriptionId = 2),
+        )
+
+        val unknown = CallLogMatcher.match(
+            expectedNumber = "13800000001",
+            dialStartedAtMillis = dialedAt,
+            callEndedAtMillis = callEndedAt,
+            records = rows,
+        )
+        assertEquals("UNKNOWN", unknown.technicalResult)
+
+        val selected = CallLogMatcher.match(
+            expectedNumber = "13800000001",
+            dialStartedAtMillis = dialedAt,
+            callEndedAtMillis = callEndedAt,
+            records = rows,
+            expectedSubscriptionId = 2,
+        )
+        assertEquals("CONNECTED", selected.technicalResult)
+        assertEquals(32L, selected.record?.durationSeconds)
+    }
+
+    @Test
+    fun classifiesZeroAndShortCallsWithoutCallingThemConnected() {
+        val noAnswer = CallLogMatcher.match(
+            expectedNumber = "13800000001",
+            dialStartedAtMillis = dialedAt,
+            callEndedAtMillis = callEndedAt,
+            records = listOf(record("13800000001", durationSeconds = 0)),
+        )
+        val shortCall = CallLogMatcher.match(
+            expectedNumber = "13800000001",
+            dialStartedAtMillis = dialedAt,
+            callEndedAtMillis = callEndedAt,
+            records = listOf(record("13800000001", durationSeconds = 9)),
+        )
+
+        assertEquals("NO_ANSWER", noAnswer.technicalResult)
+        assertEquals("SHORT_CALL", shortCall.technicalResult)
+    }
+
+    @Test
+    fun basicModeUsesCallStateWhenCallLogPermissionIsUnavailable() {
+        val unknown = CallMatch("UNKNOWN")
+
+        assertEquals(
+            "NO_ANSWER",
+            CallLogMatcher.resolveTechnicalResult(
+                match = unknown,
+                callLogGranted = false,
+                observedActive = false,
+                elapsedSeconds = 0,
+            ),
+        )
+        assertEquals(
+            "CONNECTED",
+            CallLogMatcher.resolveTechnicalResult(
+                match = unknown,
+                callLogGranted = false,
+                observedActive = true,
+                elapsedSeconds = 42,
+            ),
+        )
+        assertEquals(
+            "UNKNOWN",
+            CallLogMatcher.resolveTechnicalResult(
+                match = unknown,
+                callLogGranted = true,
+                observedActive = true,
+                elapsedSeconds = 42,
+            ),
+        )
+    }
+}

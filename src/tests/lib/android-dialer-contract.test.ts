@@ -62,27 +62,23 @@ describe("Android 外呼终端工程契约", () => {
     const manifest = read(
       "android/app/src/main/AndroidManifest.xml",
     );
-    for (const permission of [
+    const declaredPermissions = [
+      ...manifest.matchAll(
+        /<uses-permission\s+android:name="([^"]+)"\s*\/>/g,
+      ),
+    ]
+      .map((match) => match[1])
+      .sort();
+    expect(declaredPermissions).toEqual([
       "android.permission.CALL_PHONE",
       "android.permission.READ_PHONE_STATE",
       "android.permission.READ_CALL_LOG",
       "android.permission.POST_NOTIFICATIONS",
       "android.permission.FOREGROUND_SERVICE",
-      "android.permission.FOREGROUND_SERVICE_PHONE_CALL",
+      "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
       "android.permission.INTERNET",
-    ]) {
-      expect(manifest).toContain(
-        `android:name="${permission}"`,
-      );
-    }
-    for (const forbidden of [
-      "android.permission.READ_CONTACTS",
-      "android.permission.READ_SMS",
-      "android.permission.RECEIVE_SMS",
-      "android.permission.SEND_SMS",
-    ]) {
-      expect(manifest).not.toContain(forbidden);
-    }
+    ].sort());
+    expect(manifest).not.toContain("FOREGROUND_SERVICE_PHONE_CALL");
   });
 
   it("部署文档涵盖内部分发、签名、权限及 Android SDK 前置条件", () => {
@@ -92,11 +88,66 @@ describe("Android 外呼终端工程契约", () => {
       "CALL_PHONE",
       "READ_CALL_LOG",
       "Android SDK",
+      "JDK 21",
       "签名",
       "内部分发",
       "默认 SIM",
+      "specialUse",
+      "MDM",
+      "READ_CALL_LOG",
+      "LAWLINK_ANDROID_BUILD_ROOT",
     ]) {
       expect(doc).toContain(requiredText);
     }
+  });
+
+  it("注册受控 Kotlin 插件、通话前台服务和纯单元测试", () => {
+    for (const relativePath of [
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerPlugin.kt",
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/OutboundDialService.kt",
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerApi.kt",
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/CallLogMatcher.kt",
+      "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/CallLogMatcherTest.kt",
+    ]) {
+      expect(
+        existsSync(path.join(root, relativePath)),
+        relativePath,
+      ).toBe(true);
+    }
+    expect(
+      read(
+        "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/MainActivity.kt",
+      ),
+    ).toContain("registerPlugin(DialerPlugin::class.java)");
+    const manifest = read(
+      "android/app/src/main/AndroidManifest.xml",
+    );
+    expect(manifest).toContain(
+      'android:name=".OutboundDialService"',
+    );
+    expect(manifest).toContain(
+      'android:foregroundServiceType="specialUse"',
+    );
+    expect(manifest).toContain('android:exported="false"');
+    expect(manifest).toContain(
+      "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE",
+    );
+  });
+
+  it("签名材料不入库，release 配置从本地属性读取签名", () => {
+    const ignore = read("android/.gitignore");
+    for (const pattern of [
+      "*.jks",
+      "*.keystore",
+      "keystore.properties",
+    ]) {
+      expect(ignore).toContain(pattern);
+    }
+    const gradle = read("android/app/build.gradle");
+    expect(gradle).toContain("keystore.properties");
+    expect(gradle).toContain("signingConfigs");
+    expect(gradle).toContain(
+      "signingConfig signingConfigs.release",
+    );
   });
 });

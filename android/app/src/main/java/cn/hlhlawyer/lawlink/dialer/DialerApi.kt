@@ -1,0 +1,271 @@
+package cn.hlhlawyer.lawlink.dialer
+
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+
+data class DeviceCredentials(
+    val serverUrl: String,
+    val deviceId: String,
+    val token: String,
+)
+
+data class PairResult(
+    val credentials: DeviceCredentials,
+    val deviceName: String,
+)
+
+data class DialCommand(
+    val id: String,
+    val clientName: String,
+    val phone: String,
+    val phoneLast4: String,
+    val status: String,
+    val expiresAt: String,
+    val dialingAt: String?,
+)
+
+class DialerApiException(
+    message: String,
+    val statusCode: Int? = null,
+    val errorCode: String? = null,
+) : Exception(message)
+
+class DialerApi(serverUrl: String) {
+    private val baseUrl = normalizeServerUrl(serverUrl)
+
+    fun pair(
+        code: String,
+        deviceName: String,
+        appVersion: String,
+    ): PairResult {
+        val response = postJson(
+            path = "/api/dialer/device/pair",
+            body = JSONObject()
+                .put("code", code)
+                .put("deviceName", deviceName)
+                .put("platform", "ANDROID")
+                .put("appVersion", appVersion),
+        )
+        val token = response.optString("token")
+        val device = response.optJSONObject("device")
+        val deviceId = device?.optString("id").orEmpty()
+        if (token.isBlank() || deviceId.isBlank()) {
+            throw DialerApiException("配对响应不完整")
+        }
+        return PairResult(
+            credentials = DeviceCredentials(
+                serverUrl = baseUrl,
+                deviceId = deviceId,
+                token = token,
+            ),
+            deviceName = device?.optString("name")
+                ?.takeIf(String::isNotBlank)
+                ?: deviceName,
+        )
+    }
+
+    fun heartbeat(credentials: DeviceCredentials, appVersion: String) {
+        postJson(
+            path = "/api/dialer/device/heartbeat",
+            token = credentials.token,
+            body = JSONObject()
+                .put("deviceId", credentials.deviceId)
+                .put("appVersion", appVersion),
+        )
+    }
+
+    fun nextCommand(credentials: DeviceCredentials): DialCommand? {
+        val encodedDeviceId = URLEncoder.encode(
+            credentials.deviceId,
+            StandardCharsets.UTF_8.name(),
+        )
+        val body = request(
+            method = "GET",
+            path = "/api/dialer/commands/next?deviceId=$encodedDeviceId",
+            token = credentials.token,
+            readTimeoutMillis = 35_000,
+        )
+        if (body.isBlank() || body == "null") return null
+        val response = JSONObject(body)
+        val command = response.optJSONObject("command")
+            ?: return null
+        val id = command.optString("id")
+        val phone = command.optString("phone")
+        if (id.isBlank() || phone.isBlank()) {
+            throw DialerApiException("拨号指令格式无效")
+        }
+        return DialCommand(
+            id = id,
+            clientName = command.optString("clientName", "客户"),
+            phone = phone,
+            phoneLast4 = command.optString("phoneLast4"),
+            status = command.optString("status"),
+            expiresAt = command.optString("expiresAt"),
+            dialingAt = command.optString("dialingAt")
+                .takeIf(String::isNotBlank),
+        )
+    }
+
+    fun acknowledge(
+        credentials: DeviceCredentials,
+        commandId: String,
+    ) {
+        postJson(
+            path = "/api/dialer/commands/${encodePath(commandId)}/ack",
+            token = credentials.token,
+            body = JSONObject().put("deviceId", credentials.deviceId),
+        )
+    }
+
+    fun reportProgress(
+        credentials: DeviceCredentials,
+        commandId: String,
+        event: String,
+        progressSeconds: Int? = null,
+        durationSeconds: Int? = null,
+        startedAt: String? = null,
+        endedAt: String? = null,
+    ) {
+        val body = JSONObject()
+            .put("deviceId", credentials.deviceId)
+            .put("event", event)
+        progressSeconds?.let { body.put("progressSeconds", it) }
+        durationSeconds?.let { body.put("durationSeconds", it) }
+        startedAt?.let { body.put("startedAt", it) }
+        endedAt?.let { body.put("endedAt", it) }
+        postJson(
+            path = "/api/dialer/commands/${encodePath(commandId)}/progress",
+            token = credentials.token,
+            body = body,
+        )
+    }
+
+    fun complete(
+        credentials: DeviceCredentials,
+        commandId: String,
+        technicalResult: String,
+        startedAt: String?,
+        endedAt: String?,
+        durationSeconds: Int,
+        failureCode: String? = null,
+    ) {
+        val body = JSONObject()
+            .put("deviceId", credentials.deviceId)
+            .put("technicalResult", technicalResult)
+            .put("durationSeconds", durationSeconds)
+        startedAt?.let { body.put("startedAt", it) }
+        endedAt?.let { body.put("endedAt", it) }
+        failureCode?.let { body.put("failureCode", it) }
+        postJson(
+            path = "/api/dialer/commands/${encodePath(commandId)}/complete",
+            token = credentials.token,
+            body = body,
+        )
+    }
+
+    private fun postJson(
+        path: String,
+        body: JSONObject,
+        token: String? = null,
+    ): JSONObject {
+        val response = request(
+            method = "POST",
+            path = path,
+            token = token,
+            body = body.toString(),
+        )
+        return if (response.isBlank()) JSONObject() else JSONObject(response)
+    }
+
+    private fun request(
+        method: String,
+        path: String,
+        body: String? = null,
+        token: String? = null,
+        readTimeoutMillis: Int = 15_000,
+    ): String {
+        val connection = URI("$baseUrl$path").toURL()
+            .openConnection() as HttpURLConnection
+        return try {
+            connection.requestMethod = method
+            connection.connectTimeout = 15_000
+            connection.readTimeout = readTimeoutMillis
+            connection.useCaches = false
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty(
+                "User-Agent",
+                "LawLink-Dialer/${BuildConfig.VERSION_NAME}",
+            )
+            token?.let {
+                connection.setRequestProperty(
+                    "Authorization",
+                    "Bearer $it",
+                )
+            }
+            if (body != null) {
+                connection.doOutput = true
+                connection.setRequestProperty(
+                    "Content-Type",
+                    "application/json; charset=utf-8",
+                )
+                connection.outputStream.use { output ->
+                    output.write(body.toByteArray(StandardCharsets.UTF_8))
+                }
+            }
+            val status = connection.responseCode
+            val payload = (
+                if (status in 200..299) {
+                    connection.inputStream
+                } else {
+                    connection.errorStream
+                }
+                )?.bufferedReader(StandardCharsets.UTF_8)?.use {
+                it.readText()
+            }.orEmpty()
+            if (status !in 200..299) {
+                val error = runCatching { JSONObject(payload) }
+                    .getOrNull()
+                throw DialerApiException(
+                    message = error?.optString("message")
+                        ?.takeIf(String::isNotBlank)
+                        ?: "外呼服务请求失败",
+                    statusCode = status,
+                    errorCode = error?.optString("error"),
+                )
+            }
+            payload
+        } catch (error: DialerApiException) {
+            throw error
+        } catch (error: Exception) {
+            throw DialerApiException(
+                message = "无法连接外呼服务",
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun normalizeServerUrl(raw: String): String {
+        val normalized = raw.trim().trimEnd('/')
+        val uri = runCatching { URI(normalized) }.getOrNull()
+        if (
+            uri?.scheme != "https" ||
+            uri.host.isNullOrBlank()
+        ) {
+            throw IllegalArgumentException(
+                "服务器地址必须使用 HTTPS",
+            )
+        }
+        return normalized
+    }
+
+    private fun encodePath(value: String): String {
+        return URLEncoder.encode(
+            value,
+            StandardCharsets.UTF_8.name(),
+        ).replace("+", "%20")
+    }
+}

@@ -32,34 +32,64 @@
 | `READ_CALL_LOG` | 通话结束后只匹配本次外呼对应的一条记录 |
 | `POST_NOTIFICATIONS` | 显示前台服务和当前外呼状态 |
 | `FOREGROUND_SERVICE` | 保持受控外呼服务运行 |
-| `FOREGROUND_SERVICE_PHONE_CALL` | 声明通话类前台服务 |
+| `FOREGROUND_SERVICE_SPECIAL_USE` | 声明用户主动启动的受控外呼前台服务 |
 | `INTERNET` | 与 LawLink HTTPS 服务通信 |
 
 严禁加入 `READ_CONTACTS`、`READ_SMS`、`RECEIVE_SMS` 或 `SEND_SMS`。
 如厂商系统要求额外的后台运行授权，应由管理员在受管手机上手工开启，
 不得通过申请更宽的隐私权限绕过。
 
+### Android 14 及以上的设备授权
+
+LawLink **不申请默认电话应用角色**。该角色会接管手机拨号盘、来电与系统通话
+界面，不适合律所 CRM，也不应成为部署前提。
+
+前台服务采用 Android 的 `specialUse` 类型，子类型明确为“用户从 LawLink CRM
+启动的受控外呼”，因此不依赖 `MANAGE_OWN_CALLS` 或默认电话应用角色。
+
+`READ_CALL_LOG` 在 Android 上是 hard-restricted 权限。部署分为两种模式：
+
+1. **基础外呼模式**：只授予电话和通知权限。自动拨号、暂停与 60 秒提醒可用；
+   未接/短通话/接通根据系统通话状态和计时估算，精度低于通话记录。
+2. **精确结果模式**：由公司 MDM / Device Owner 或受控安装器把应用加入
+   `READ_CALL_LOG` 白名单。手机随后授予通话记录权限，系统才能读取仅与本次
+   拨号匹配的一条 CallLog。
+
+不采用 ADB 长期绕过或 Google Play 政策豁免作为正式部署方案。精确结果模式
+必须由管理员在受管设备上完成；基础模式不会申请通讯录、短信或历史通话内容。
+
 ## 4. 开发环境
 
 - Node.js 20 以上。
-- JDK 17。
+- JDK 21（Capacitor 7 的 Android 库按 Java 21 编译）。
 - Android SDK Platform 35 和对应 Build Tools。
 - 设置 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT` 指向 Android SDK。
 - 将 `adb`、`sdkmanager` 和 Gradle 包装器所在环境加入 `PATH`。
 
-当前构建机已检测到 JDK 17，但尚未检测到 Android SDK。未安装 Android SDK
-时不可生成 APK，这是当前唯一已知的本机构建前置条件。
+当前项目已在 JDK 21、Android SDK Platform 35、Build Tools 35.0.0 和
+Android 命令行工具上完成 Kotlin 单元测试。新构建机仍须先安装这些依赖。
 
 当前仓库位于含中文的 Windows 路径。`android/gradle.properties` 已按 Android
 Gradle Plugin 的要求显式启用 `android.overridePathCheck=true`。如果换到其他
 构建机，建议优先使用纯 ASCII 路径；该覆盖参数只解决路径检查，不改变 Android
-对文件名和资源路径的限制。
+对文件名和资源路径的限制。Gradle 测试进程在含中文的构建输出路径上可能无法
+装载已编译测试类，因此本机验证统一把构建目录放到纯 ASCII 位置：
+
+```powershell
+$env:LAWLINK_ANDROID_BUILD_ROOT = "D:\LawLinkAndroidBuild"
+```
+
+该变量只改变 Gradle 输出目录，不改源码目录；不设置时仍使用 `android/*/build`。
 
 ## 5. 同步与构建
 
 ```powershell
 npm install
 npx cap sync android
+$env:JAVA_HOME = "C:\path\to\jdk-21"
+$env:ANDROID_HOME = "C:\path\to\android-sdk"
+$env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
+$env:LAWLINK_ANDROID_BUILD_ROOT = "D:\LawLinkAndroidBuild"
 cd android
 .\gradlew.bat testDebugUnitTest
 .\gradlew.bat assembleDebug
@@ -68,7 +98,7 @@ cd android
 调试 APK 输出：
 
 ```text
-android/app/build/outputs/apk/debug/app-debug.apk
+D:\LawLinkAndroidBuild\app\outputs\apk\debug\app-debug.apk
 ```
 
 正式内部分发必须使用公司固定签名，不能把分发版本与调试签名混用。
@@ -77,7 +107,9 @@ android/app/build/outputs/apk/debug/app-debug.apk
 
 1. 在受控管理员电脑生成公司外呼应用专用 keystore。
 2. keystore、口令和 `keystore.properties` 只保存在公司密码库，不提交 Git。
-3. 在 `android/app/build.gradle` 中从本机属性文件读取签名配置。
+3. `android/app/build.gradle` 会从 `android/keystore.properties` 读取
+   `storeFile`、`storePassword`、`keyAlias`、`keyPassword`；文件不存在时
+   release 构建不会伪装成已签名包。
 4. 每次升级保持同一 `applicationId` 和同一签名证书，避免覆盖安装失败。
 5. 通过公司文件服务器或 MDM 内部分发签名 APK，并记录版本号和 SHA-256。
 6. 设备遗失或销售离岗时，在电脑端撤销设备并远程停用外呼服务。

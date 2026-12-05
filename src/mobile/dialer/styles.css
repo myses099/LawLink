@@ -118,9 +118,13 @@ h2 {
 
 label {
   display: block;
-  margin-bottom: 7px;
+  margin: 12px 0 7px;
   font-size: 0.83rem;
   font-weight: 600;
+}
+
+label:first-of-type {
+  margin-top: 0;
 }
 
 input,
@@ -156,6 +160,27 @@ button {
 
 button:active {
   transform: scale(0.99);
+}
+
+button.secondary {
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink);
+}
+
+button.danger {
+  border: 1px solid #c98c84;
+  background: #fff;
+  color: #a33127;
+}
+
+.button-stack {
+  display: grid;
+  gap: 8px;
+}
+
+.button-stack button {
+  margin-top: 0;
 }
 
 .message {

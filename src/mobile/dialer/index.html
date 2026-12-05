@@ -24,11 +24,11 @@
         <div class="status-heading">
           <div>
             <p class="eyebrow">DEVICE</p>
-            <h2 id="status-title">尚未配对</h2>
+            <h2 id="status-title">正在读取设备状态</h2>
           </div>
           <span class="badge" id="service-status">服务未启动</span>
         </div>
-        <p class="description">
+        <p class="description" id="device-description">
           请在电脑端“自动外呼控制台”生成一次性配对码，再回到此手机完成绑定。
         </p>
       </section>
@@ -36,6 +36,13 @@
       <section class="panel" aria-labelledby="pair-title">
         <p class="eyebrow">PAIR</p>
         <h2 id="pair-title">设备配对</h2>
+        <label for="server-url">LawLink 服务器地址</label>
+        <input
+          id="server-url"
+          inputmode="url"
+          autocomplete="url"
+          placeholder="https://crm.example.com"
+        />
         <label for="pairing-code">一次性配对码</label>
         <input
           id="pairing-code"
@@ -46,6 +53,21 @@
         />
         <button id="pair-button" type="button">绑定这台手机</button>
         <p id="pair-message" class="message" role="status"></p>
+      </section>
+
+      <section class="panel" aria-labelledby="control-title">
+        <p class="eyebrow">CONTROL</p>
+        <h2 id="control-title">外呼服务</h2>
+        <div class="button-stack">
+          <button id="permissions-button" type="button" class="secondary">
+            授予电话与通知权限
+          </button>
+          <button id="start-button" type="button">启动外呼服务</button>
+          <button id="stop-button" type="button" class="danger">
+            应急暂停
+          </button>
+        </div>
+        <p id="service-message" class="message" role="status"></p>
       </section>
 
       <section class="limits">

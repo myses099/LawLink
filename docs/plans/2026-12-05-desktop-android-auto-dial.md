@@ -387,7 +387,11 @@ Run focused tests, `npm run lint` and `npm run typecheck`.
 - App name: `LawLink 外呼`.
 - Permissions: `CALL_PHONE`, `READ_PHONE_STATE`, `READ_CALL_LOG`,
   `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`,
-  `FOREGROUND_SERVICE_PHONE_CALL`, `INTERNET`.
+  `FOREGROUND_SERVICE_SPECIAL_USE`, `INTERNET`.
+- Do not request the default phone-app role. Use a `specialUse` foreground
+  service for user-started controlled dialing. `READ_CALL_LOG` is optional
+  exact-result capability and requires MDM/installer allowlisting; without it,
+  classify from call state while keeping the dialing flow available.
 - No contacts/SMS permission.
 - Default SIM is used; no attempt to select SIM silently.
 - Document internal signing, upgrade and device permission setup.
