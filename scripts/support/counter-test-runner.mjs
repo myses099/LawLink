@@ -45,6 +45,7 @@ export function buildCounterChildEnv(
     CI: "true",
     DATABASE_URL: testDatabaseUrl,
     CRM_COUNTER_TEST_DATABASE_URL: testDatabaseUrl,
+    CRM_DIALER_TEST_DATABASE_URL: testDatabaseUrl,
     STORAGE_ENCRYPTION_KEY: temporaryStorageEncryptionKey,
   };
   delete env.PGPASSWORD;

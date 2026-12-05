@@ -3,6 +3,10 @@ import { isManager } from "@/lib/permissions";
 
 const LAWYER_ROLES = new Set(["PRINCIPAL_LAWYER", "INDEPENDENT_LAWYER", "LAWYER"]);
 
+export function isConvertedSalesLeadStage(stage: string) {
+  return stage === "CONVERTED";
+}
+
 export function assertCanCreateIntakeFromSalesLead(user: {
   role: string;
   managerAuthorized?: boolean;

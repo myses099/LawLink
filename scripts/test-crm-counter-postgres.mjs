@@ -43,14 +43,39 @@ const prismaCliEntry = path.join(
   "build",
   "index.js",
 );
-const testFile =
+const defaultTestFile =
   "src/tests/integration/crm-customer-entry.postgres.test.ts";
-const counterSchemaPattern = /^crm_counter_test_[a-z0-9_]+$/;
+const configuredTestFile =
+  process.env.CRM_POSTGRES_TEST_FILE?.trim() || defaultTestFile;
+const testFile = path.resolve(repoRoot, configuredTestFile);
+if (
+  !testFile.startsWith(`${repoRoot}${path.sep}`) ||
+  !testFile.endsWith(".postgres.test.ts")
+) {
+  throw new Error(
+    "CRM_POSTGRES_TEST_FILE 必须是仓库内 .postgres.test.ts 文件",
+  );
+}
+const schemaPrefix =
+  process.env.CRM_POSTGRES_TEST_SCHEMA_PREFIX?.trim() ||
+  "crm_counter_test";
+if (
+  !/^[a-z][a-z0-9_]{2,48}$/.test(schemaPrefix) ||
+  /(^|[-_.])(production|prod|live|shared)([-_.]|$)/i.test(
+    schemaPrefix,
+  )
+) {
+  throw new Error("CRM_POSTGRES_TEST_SCHEMA_PREFIX 无效");
+}
+const counterSchemaPattern = new RegExp(
+  `^${schemaPrefix}_[a-z0-9_]+$`,
+);
 const productionMarker =
   /(^|[-_.])(production|prod|live|shared)([-_.]|$)/i;
 const protectedParentEnvKeys = Object.freeze([
   "DATABASE_URL",
   "CRM_COUNTER_TEST_DATABASE_URL",
+  "CRM_DIALER_TEST_DATABASE_URL",
   "STORAGE_ENCRYPTION_KEY",
   "PGPASSWORD",
   "PGPASSFILE",
@@ -129,7 +154,8 @@ function assertCounterSchemaName(schemaName) {
 }
 
 function newCounterSchemaName() {
-  const schemaName = `crm_counter_test_${randomBytes(8).toString("hex")}`;
+  const schemaName =
+    `${schemaPrefix}_${randomBytes(8).toString("hex")}`;
   assertCounterSchemaName(schemaName);
   return schemaName;
 }
@@ -146,7 +172,7 @@ async function counterSchemaPatternCount(prisma) {
   const rows = await prisma.$queryRawUnsafe(
     `SELECT count(*)::int AS "count"
      FROM pg_namespace
-     WHERE nspname LIKE 'crm_counter_test_%'`,
+     WHERE nspname LIKE '${schemaPrefix}_%'`,
   );
   return Number(rows[0]?.count ?? -1);
 }

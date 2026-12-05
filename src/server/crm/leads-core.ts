@@ -4,6 +4,8 @@ import type {
   SalesLeadStage,
 } from "@prisma/client";
 import { auditTx } from "@/server/audit";
+import { isConvertedSalesLeadStage } from "./conversion";
+import { syncPermanentDialBlocksForSalesLeadWon } from "./dialer/blocks";
 
 export type CreateSalesLeadCoreInput = {
   clientId: string;
@@ -69,5 +71,11 @@ export async function createSalesLeadCore(
       sourceId: input.sourceId ?? null,
     },
   });
+  if (isConvertedSalesLeadStage(input.stage)) {
+    await syncPermanentDialBlocksForSalesLeadWon(tx, {
+      salesLeadId: lead.id,
+      createdById: input.createdById,
+    });
+  }
   return lead;
 }

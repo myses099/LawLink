@@ -29,6 +29,11 @@ import {
   assertSalesLeadReadyForIntake,
 } from "@/server/crm/conversion";
 import {
+  syncPermanentDialBlocksForIntake,
+  syncPermanentDialBlocksForMatter,
+  syncPermanentDialBlocksForSalesLeadWon,
+} from "@/server/crm/dialer/blocks";
+import {
   intakeCreateSchema,
   intakeListQuerySchema,
   declineIntakeSchema,
@@ -575,6 +580,10 @@ export async function createIntake(input: IntakeCreateInput) {
       }
     }
   });
+    await syncPermanentDialBlocksForIntake(roleDb, {
+      intakeId: intake.id,
+      createdById: session.user.id,
+    });
     if (handoffLead && data.salesLeadId) {
       await auditTx(roleDb, {
         userId: session.user.id,
@@ -866,6 +875,10 @@ export async function convertIntakeToMatter(intakeId: string, note?: string) {
           data: { cooperationStatus: "SIGNED" },
         });
       }
+      await syncPermanentDialBlocksForSalesLeadWon(tx, {
+        salesLeadId: intake.salesLeadId,
+        createdById: session.user.id,
+      });
     }
 
     const procedurePartyRows: { partyId: string; standing: LitigationStanding; ordinal: number }[] = [];
@@ -927,6 +940,11 @@ export async function convertIntakeToMatter(intakeId: string, note?: string) {
         });
       }
     }
+
+    await syncPermanentDialBlocksForMatter(tx, {
+      matterId: m.id,
+      createdById: session.user.id,
+    });
 
     const firstProcedure = await tx.matterProcedure.create({
       data: {

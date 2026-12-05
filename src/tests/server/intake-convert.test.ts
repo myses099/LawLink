@@ -6,7 +6,10 @@ const {
   auditMock,
   seedDefaultFoldersMock,
   generateInternalCodeMock,
-  generateFirmCaseNoMock
+  generateFirmCaseNoMock,
+  syncPermanentDialBlocksForIntakeMock,
+  syncPermanentDialBlocksForMatterMock,
+  syncPermanentDialBlocksForSalesLeadWonMock
 } = vi.hoisted(() => {
   const tx = {
     matter: { create: vi.fn() },
@@ -37,7 +40,10 @@ const {
     auditMock: vi.fn(),
     seedDefaultFoldersMock: vi.fn(),
     generateInternalCodeMock: vi.fn(),
-    generateFirmCaseNoMock: vi.fn()
+    generateFirmCaseNoMock: vi.fn(),
+    syncPermanentDialBlocksForIntakeMock: vi.fn(),
+    syncPermanentDialBlocksForMatterMock: vi.fn(),
+    syncPermanentDialBlocksForSalesLeadWonMock: vi.fn()
   };
 });
 
@@ -70,6 +76,15 @@ vi.mock("@/server/notifications/approval", () => ({
 vi.mock("@/server/matters/code-generator", () => ({
   generateInternalCode: generateInternalCodeMock,
   generateFirmCaseNo: generateFirmCaseNoMock
+}));
+
+vi.mock("@/server/crm/dialer/blocks", () => ({
+  syncPermanentDialBlocksForIntake:
+    syncPermanentDialBlocksForIntakeMock,
+  syncPermanentDialBlocksForMatter:
+    syncPermanentDialBlocksForMatterMock,
+  syncPermanentDialBlocksForSalesLeadWon:
+    syncPermanentDialBlocksForSalesLeadWonMock
 }));
 
 import { convertIntakeToMatter } from "@/server/intakes/actions";
@@ -172,6 +187,19 @@ describe("convertIntakeToMatter", () => {
     expect(txMock.client.update).toHaveBeenCalledWith({
       where: { id: "client-1" },
       data: { cooperationStatus: "SIGNED" }
+    });
+    expect(syncPermanentDialBlocksForMatterMock).toHaveBeenCalledWith(
+      txMock,
+      {
+        matterId: "matter-1",
+        createdById: "approver-1"
+      }
+    );
+    expect(
+      syncPermanentDialBlocksForSalesLeadWonMock
+    ).toHaveBeenCalledWith(txMock, {
+      salesLeadId: "lead-1",
+      createdById: "approver-1"
     });
   });
 

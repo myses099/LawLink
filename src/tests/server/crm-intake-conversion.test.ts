@@ -5,6 +5,7 @@ import {
   assertCanCreateIntakeFromSalesLead,
   assertCanHandOffSalesLead,
   assertSalesLeadReadyForIntake,
+  isConvertedSalesLeadStage,
 } from "@/server/crm/conversion";
 
 describe("销售机会转收案", () => {
@@ -63,5 +64,11 @@ describe("销售机会转收案", () => {
         closedAt: new Date(),
       }),
     ).toThrow("销售机会已关闭");
+  });
+
+  it("只有成交阶段触发永久禁呼同步", () => {
+    expect(isConvertedSalesLeadStage("CONVERTED")).toBe(true);
+    expect(isConvertedSalesLeadStage("HANDED_TO_LAWYER")).toBe(false);
+    expect(isConvertedSalesLeadStage("LOST")).toBe(false);
   });
 });

@@ -17,7 +17,7 @@ const targetLabels: Record<string, string> = {
   ArchiveBorrowRequest: "案卷借阅申请", CommissionSettlement: "分成结算", DeadlineRule: "期限规则",
   FeeEntryList: "收付记录列表", FinanceCorrection: "财务更正", Holiday: "放假安排",
   Payment: "实收", Receivable: "应收", ReminderDelivery: "提醒送达台账",
-  UserIdentityDocument: "人员证件资料"
+  UserIdentityDocument: "人员证件资料", CrmDialBlock: "外呼禁呼"
 };
 const words: Record<string, string> = {
   BUILTIN: "内置", ROLE: "角色", PRESENTATION: "显示资料", DEFINITION: "定义",
@@ -66,7 +66,8 @@ const words: Record<string, string> = {
   REBIND: "重新绑定", RECEIVABLE: "应收", RECIPIENT: "接收人", RENDER: "渲染", RESET: "重置",
   RETURN: "归还", REVEAL: "查看明文", RULE: "规则", SAVED: "已保存", SCHEDULE: "日程",
   SIGN: "签署", TEXT: "正文", TOTP: "二次验证", VERSION: "版本", JANITOR: "清理",
-  EXACT: "精确", OPEN: "打开", EMAIL: "邮箱", PROGRESS: "进度"
+  EXACT: "精确", OPEN: "打开", EMAIL: "邮箱", PROGRESS: "进度",
+  DIAL: "外呼", BLOCK: "禁呼", REPAIR: "纠正"
 };
 export function auditActionLabel(code: string): string {
   const parts = code.split("_");
