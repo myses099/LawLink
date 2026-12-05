@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { progressDialCommand } from "@/server/crm/dialer/commands";
+import { dialerCommandHooks } from "@/server/crm/dialer/actions";
 import {
   dialerErrorResponse,
   dialerJson,
@@ -69,6 +70,7 @@ export async function POST(
       durationSeconds: parsed.data.durationSeconds,
       startedAt: parsed.data.startedAt,
       endedAt: parsed.data.endedAt,
+      hooks: await dialerCommandHooks(),
     });
     return dialerJson(
       result,
