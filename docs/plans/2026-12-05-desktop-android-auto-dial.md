@@ -29,9 +29,8 @@ Capacitor, Android Kotlin, Gradle, encrypted device-token storage.
 - Only mobile numbers enter the automatic queue.
 - Permanent blocks always beat temporary limits.
 - A company has at most one active dial command/lease.
-- Android SDK is not installed on the current Windows host. Kotlin/Gradle can be
-  authored and unit-tested where possible; APK build and device validation are a
-  separate release gate on a host with Android SDK.
+- Android SDK 35 and JDK 21 are available on the current Windows host; APK and
+  JVM tests run locally. Physical-device validation remains a separate gate.
 
 ## Task 1: Add domain values, phone classification and privacy-safe keys
 
@@ -386,12 +385,16 @@ Run focused tests, `npm run lint` and `npm run typecheck`.
 - Android application id: `cn.hlhlawyer.lawlink.dialer`.
 - App name: `LawLink 外呼`.
 - Permissions: `CALL_PHONE`, `READ_PHONE_STATE`, `READ_CALL_LOG`,
-  `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`,
+  `POST_NOTIFICATIONS`, `SYSTEM_ALERT_WINDOW`, `FOREGROUND_SERVICE`,
   `FOREGROUND_SERVICE_SPECIAL_USE`, `INTERNET`.
+- Android 10+ must let the user explicitly enable overlay-backed background
+  dialing so `ACTION_CALL` can be launched while the salesperson is on the
+  desktop console. The app does not draw overlays.
 - Do not request the default phone-app role. Use a `specialUse` foreground
   service for user-started controlled dialing. `READ_CALL_LOG` is optional
   exact-result capability and requires MDM/installer allowlisting; without it,
-  classify from call state while keeping the dialing flow available.
+  return technical `UNKNOWN` while keeping the dialing and manual pause flow
+  available; do not infer a connected call from ringing state.
 - No contacts/SMS permission.
 - Default SIM is used; no attempt to select SIM silently.
 - Document internal signing, upgrade and device permission setup.
@@ -436,11 +439,14 @@ for a machine with SDK.
 - Store long-lived pairing token in EncryptedSharedPreferences.
 - Foreground service polls commands with heartbeat/backoff.
 - Use `ACTION_CALL` only for validated `tel:` numbers.
-- Report RECEIVED, DIALING, 60-second progress and COMPLETED.
+- Report ACK/RECEIVED, DIALING, 60-second progress, CALL_ENDED and COMPLETED
+  in the server-enforced order.
 - After call end, find exactly one outgoing row matching normalized number and
   attempt time window; never upload unrelated rows.
 - Classify `0` seconds as NO_ANSWER, `<10` as SHORT_CALL, `>=10` as CONNECTED.
 - If no matching row, send UNKNOWN and do not auto-retry.
+- Without `READ_CALL_LOG`, wait for the call to return idle, send UNKNOWN and
+  never infer a connected call from ring state.
 - Revoked device, permission loss, invalid token and app upgrade all fail closed.
 
 **Step 1: Write failing Kotlin matcher tests**

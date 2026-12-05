@@ -17,7 +17,9 @@ const targetLabels: Record<string, string> = {
   ArchiveBorrowRequest: "案卷借阅申请", CommissionSettlement: "分成结算", DeadlineRule: "期限规则",
   FeeEntryList: "收付记录列表", FinanceCorrection: "财务更正", Holiday: "放假安排",
   Payment: "实收", Receivable: "应收", ReminderDelivery: "提醒送达台账",
-  UserIdentityDocument: "人员证件资料", CrmDialBlock: "外呼禁呼"
+  UserIdentityDocument: "人员证件资料", CrmDialBlock: "外呼禁呼",
+  CrmDialAttempt: "外呼通话", CrmDialCommand: "外呼指令",
+  CrmDialSession: "外呼会话"
 };
 const words: Record<string, string> = {
   BUILTIN: "内置", ROLE: "角色", PRESENTATION: "显示资料", DEFINITION: "定义",
@@ -67,7 +69,12 @@ const words: Record<string, string> = {
   RETURN: "归还", REVEAL: "查看明文", RULE: "规则", SAVED: "已保存", SCHEDULE: "日程",
   SIGN: "签署", TEXT: "正文", TOTP: "二次验证", VERSION: "版本", JANITOR: "清理",
   EXACT: "精确", OPEN: "打开", EMAIL: "邮箱", PROGRESS: "进度",
-  DIAL: "外呼", BLOCK: "禁呼", REPAIR: "纠正"
+  DIAL: "外呼", BLOCK: "禁呼", REPAIR: "纠正",
+  BUSINESS: "业务", RESULT: "结果", COMMAND: "指令",
+  COMPLETED: "已完成", DECISION: "负责人", MAKER: "标记",
+  CLAIMED: "已领取", SESSION: "会话", PAUSED: "已暂停",
+  WECHAT: "微信", START: "开始", PAUSE: "暂停", RESUME: "恢复",
+  END: "结束", DEVICE: "设备", PAIR: "配对"
 };
 export function auditActionLabel(code: string): string {
   const parts = code.split("_");

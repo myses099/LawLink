@@ -367,6 +367,10 @@ async function loadActiveCommandTx(
   device: AuthenticatedDialDevice,
   now: Date,
 ) {
+  const ownedSession = {
+    deviceId: device.id,
+    startedById: device.userId,
+  };
   return tx.crmDialCommand.findFirst({
     where: {
       deviceId: device.id,
@@ -375,6 +379,10 @@ async function loadActiveCommandTx(
         {
           status: "PENDING",
           expiresAt: { gt: now },
+          session: {
+            ...ownedSession,
+            status: "ACTIVE",
+          },
         },
         {
           status: {
@@ -382,13 +390,14 @@ async function loadActiveCommandTx(
               (status) => status !== "PENDING",
             ),
           },
+          session: {
+            ...ownedSession,
+            status: {
+              in: ["ACTIVE", "PAUSED", "PAUSED_WECHAT"],
+            },
+          },
         },
       ],
-      session: {
-        deviceId: device.id,
-        startedById: device.userId,
-        status: "ACTIVE",
-      },
     },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     select: commandSelect,

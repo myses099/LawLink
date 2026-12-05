@@ -8,8 +8,12 @@ const statusTitle = document.querySelector("#status-title");
 const serviceStatus = document.querySelector("#service-status");
 const deviceDescription = document.querySelector("#device-description");
 const permissionsButton = document.querySelector("#permissions-button");
+const backgroundDialButton = document.querySelector(
+  "#background-dial-button",
+);
 const startButton = document.querySelector("#start-button");
 const stopButton = document.querySelector("#stop-button");
+const unpairButton = document.querySelector("#unpair-button");
 
 function normalizeCode(value) {
   return value.trim().toUpperCase().replace(/\s+/g, "");
@@ -54,9 +58,11 @@ async function refreshStatus() {
       : "服务未启动";
     deviceDescription.textContent = status.paired
       ? status.permissionsGranted
-        ? status.callLogGranted
-          ? `设备编号 ${status.deviceId}，电话和通话记录权限已就绪。`
-          : `设备编号 ${status.deviceId}，基础外呼可用；精确结果需管理员授权通话记录权限。`
+        ? status.backgroundDialGranted
+          ? status.callLogGranted
+            ? `设备编号 ${status.deviceId}，电话、后台拨号和通话记录权限已就绪。`
+            : `设备编号 ${status.deviceId}，基础外呼可用；未授权通话记录时，接通结果将标记为未知。`
+          : "请开启“显示在其他应用上层”权限，否则回到电脑端后无法自动拉起拨号。"
         : "设备已绑定，但仍需授予电话和通知权限。"
       : "请在电脑端生成一次性配对码，再回到此手机完成绑定。";
     if (status.serverUrl && !serverInput.value) {
@@ -130,7 +136,7 @@ permissionsButton?.addEventListener("click", async () => {
       await nativePlugin.requestDialerPermissions();
     serviceMessage.textContent = result?.callLogGranted
       ? "电话、通知和通话记录权限已就绪。"
-      : "基础外呼权限已就绪；通话记录权限未授予，结果将使用通话状态估算。";
+      : "基础外呼权限已就绪；通话记录权限未授予，结果将标记为未知。";
     await refreshStatus();
   } catch (error) {
     serviceMessage.textContent = errorMessage(
@@ -139,6 +145,28 @@ permissionsButton?.addEventListener("click", async () => {
     );
   } finally {
     setBusy(permissionsButton, false);
+  }
+});
+
+backgroundDialButton?.addEventListener("click", async () => {
+  const nativePlugin = plugin();
+  if (!nativePlugin) {
+    serviceMessage.textContent = "请在安卓 App 内设置后台拨号权限。";
+    return;
+  }
+  setBusy(backgroundDialButton, true, "正在打开设置…");
+  serviceMessage.textContent = "";
+  try {
+    await nativePlugin.openBackgroundDialSettings();
+    serviceMessage.textContent =
+      "请在系统设置中允许“显示在其他应用上层”，返回后状态会自动刷新。";
+  } catch (error) {
+    serviceMessage.textContent = errorMessage(
+      error,
+      "无法打开后台拨号权限设置。",
+    );
+  } finally {
+    setBusy(backgroundDialButton, false);
   }
 });
 
@@ -183,6 +211,31 @@ stopButton?.addEventListener("click", async () => {
     );
   } finally {
     setBusy(stopButton, false);
+  }
+});
+
+unpairButton?.addEventListener("click", async () => {
+  const nativePlugin = plugin();
+  if (!nativePlugin) {
+    serviceMessage.textContent = "请在安卓 App 内解除设备绑定。";
+    return;
+  }
+  if (!window.confirm("解除后这台手机必须重新配对，是否继续？")) {
+    return;
+  }
+  setBusy(unpairButton, true, "正在解除…");
+  serviceMessage.textContent = "";
+  try {
+    await nativePlugin.clearPairing();
+    serviceMessage.textContent = "设备绑定已解除，可重新生成配对码。";
+    await refreshStatus();
+  } catch (error) {
+    serviceMessage.textContent = errorMessage(
+      error,
+      "解除设备绑定失败。",
+    );
+  } finally {
+    setBusy(unpairButton, false);
   }
 });
 

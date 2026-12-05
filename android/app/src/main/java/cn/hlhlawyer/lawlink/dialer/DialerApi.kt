@@ -31,6 +31,8 @@ class DialerApiException(
     message: String,
     val statusCode: Int? = null,
     val errorCode: String? = null,
+    val retryable: Boolean = false,
+    val retryAfterMillis: Long? = null,
 ) : Exception(message)
 
 class DialerApi(serverUrl: String) {
@@ -194,6 +196,7 @@ class DialerApi(serverUrl: String) {
             connection.connectTimeout = 15_000
             connection.readTimeout = readTimeoutMillis
             connection.useCaches = false
+            connection.instanceFollowRedirects = false
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty(
                 "User-Agent",
@@ -234,6 +237,10 @@ class DialerApi(serverUrl: String) {
                         ?: "外呼服务请求失败",
                     statusCode = status,
                     errorCode = error?.optString("error"),
+                    retryable = error?.optBoolean("retryable") == true,
+                    retryAfterMillis = parseRetryAfterMillis(
+                        connection.getHeaderField("Retry-After"),
+                    ),
                 )
             }
             payload
@@ -253,13 +260,24 @@ class DialerApi(serverUrl: String) {
         val uri = runCatching { URI(normalized) }.getOrNull()
         if (
             uri?.scheme != "https" ||
-            uri.host.isNullOrBlank()
+            uri.host.isNullOrBlank() ||
+            uri.rawUserInfo != null ||
+            uri.rawQuery != null ||
+            uri.rawFragment != null ||
+            uri.rawPath
+                ?.split('/')
+                ?.any { it == "." || it == ".." } == true
         ) {
             throw IllegalArgumentException(
-                "服务器地址必须使用 HTTPS",
+                "服务器地址必须是不含账号、参数或片段的 HTTPS 地址",
             )
         }
         return normalized
+    }
+
+    private fun parseRetryAfterMillis(value: String?): Long? {
+        val seconds = value?.trim()?.toLongOrNull() ?: return null
+        return (seconds * 1_000L).coerceAtLeast(0L)
     }
 
     private fun encodePath(value: String): String {

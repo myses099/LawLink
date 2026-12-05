@@ -111,6 +111,32 @@ class CallLogMatcherTest {
     }
 
     @Test
+    fun unspecifiedSubscriptionIsAcceptedOnlyWhenItIsTheSingleMatch() {
+        val single = CallLogMatcher.match(
+            expectedNumber = "13800000001",
+            dialStartedAtMillis = dialedAt,
+            callEndedAtMillis = callEndedAt,
+            records = listOf(
+                record("13800000001", subscriptionId = null),
+            ),
+            expectedSubscriptionId = 2,
+        )
+        assertEquals("CONNECTED", single.technicalResult)
+
+        val ambiguous = CallLogMatcher.match(
+            expectedNumber = "13800000001",
+            dialStartedAtMillis = dialedAt,
+            callEndedAtMillis = callEndedAt,
+            records = listOf(
+                record("13800000001", subscriptionId = null),
+                record("13800000001", subscriptionId = null),
+            ),
+            expectedSubscriptionId = 2,
+        )
+        assertEquals("UNKNOWN", ambiguous.technicalResult)
+    }
+
+    @Test
     fun classifiesZeroAndShortCallsWithoutCallingThemConnected() {
         val noAnswer = CallLogMatcher.match(
             expectedNumber = "13800000001",
@@ -130,34 +156,19 @@ class CallLogMatcherTest {
     }
 
     @Test
-    fun basicModeUsesCallStateWhenCallLogPermissionIsUnavailable() {
+    fun unknownResultIsNeverUpgradedWithoutCallLogEvidence() {
         val unknown = CallMatch("UNKNOWN")
 
         assertEquals(
-            "NO_ANSWER",
+            "UNKNOWN",
             CallLogMatcher.resolveTechnicalResult(
                 match = unknown,
-                callLogGranted = false,
-                observedActive = false,
-                elapsedSeconds = 0,
             ),
         )
         assertEquals(
             "CONNECTED",
             CallLogMatcher.resolveTechnicalResult(
-                match = unknown,
-                callLogGranted = false,
-                observedActive = true,
-                elapsedSeconds = 42,
-            ),
-        )
-        assertEquals(
-            "UNKNOWN",
-            CallLogMatcher.resolveTechnicalResult(
-                match = unknown,
-                callLogGranted = true,
-                observedActive = true,
-                elapsedSeconds = 42,
+                match = CallMatch("CONNECTED"),
             ),
         )
     }

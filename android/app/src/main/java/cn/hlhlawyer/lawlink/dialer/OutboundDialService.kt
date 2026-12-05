@@ -14,6 +14,8 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.provider.CallLog
+import android.provider.Settings
+import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -23,12 +25,19 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Suppress("DEPRECATION")
 class OutboundDialService : Service() {
     private val running = AtomicBoolean(false)
     private val executor = Executors.newSingleThreadExecutor()
+    private val heartbeatExecutor: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor()
+    private val heartbeatLock = Any()
+    private var callHeartbeatFuture: ScheduledFuture<*>? = null
     private lateinit var secureStore: DialerSecureStore
     private lateinit var telephonyManager: TelephonyManager
 
@@ -71,6 +80,8 @@ class OutboundDialService : Service() {
         running.set(false)
         serviceRunning.set(false)
         executor.shutdownNow()
+        stopCallHeartbeat()
+        heartbeatExecutor.shutdownNow()
         stopForeground(true)
         super.onDestroy()
     }
@@ -107,6 +118,8 @@ class OutboundDialService : Service() {
                 } catch (_: PermissionLostException) {
                     updateNotification("外呼权限已关闭，服务已停止")
                     break
+                } catch (_: ServiceStoppedException) {
+                    break
                 } catch (error: DialerApiException) {
                     if (
                         error.statusCode == 401 ||
@@ -116,10 +129,22 @@ class OutboundDialService : Service() {
                         updateNotification("设备已失效，请重新配对")
                         break
                     }
+                    if (!DialErrorPolicy.isRetryable(error)) {
+                        updateNotification(
+                            "外呼指令状态异常，服务已停止",
+                        )
+                        break
+                    }
                     updateNotification("网络异常，稍后自动重试")
-                    sleepInterruptibly(backoffMillis)
-                    backoffMillis =
-                        (backoffMillis * 2).coerceAtMost(60_000L)
+                    sleepInterruptibly(
+                        DialErrorPolicy.retryDelayMillis(
+                            error,
+                            backoffMillis,
+                        ),
+                    )
+                    backoffMillis = (backoffMillis * 2).coerceAtMost(
+                        60_000L,
+                    )
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     break
@@ -144,39 +169,42 @@ class OutboundDialService : Service() {
         command: DialCommand,
     ) {
         ensurePhonePermissions()
-        updateNotification(
-            "正在外呼 ${command.clientName} · 尾号 ${command.phoneLast4}",
-        )
-        when (command.status) {
-            "PENDING" -> startNewCall(api, credentials, command)
-            "RECEIVED" -> {
-                if (command.dialingAt == null) {
-                    completeWithRetry(
-                        api = api,
-                        credentials = credentials,
-                        commandId = command.id,
-                        technicalResult = "FAILED",
-                        startedAt = null,
-                        endedAt = isoNow(),
-                        durationSeconds = 0,
-                        failureCode = "CALL_NOT_STARTED",
-                    )
-                } else {
-                    recoverExistingCall(
-                        api,
-                        credentials,
-                        command,
-                        parseIso(command.dialingAt),
-                    )
+        updateNotification("正在执行外呼任务")
+        startCallHeartbeat(api, credentials)
+        try {
+            when (command.status) {
+                "PENDING" -> startNewCall(api, credentials, command)
+                "RECEIVED" -> {
+                    if (command.dialingAt == null) {
+                        completeWithRetry(
+                            api = api,
+                            credentials = credentials,
+                            commandId = command.id,
+                            technicalResult = "FAILED",
+                            startedAt = null,
+                            endedAt = isoNow(),
+                            durationSeconds = 0,
+                            failureCode = "CALL_NOT_STARTED",
+                        )
+                    } else {
+                        recoverExistingCall(
+                            api,
+                            credentials,
+                            command,
+                            parseIso(command.dialingAt),
+                        )
+                    }
                 }
+                "DIALING", "CALL_ENDED" -> recoverExistingCall(
+                    api,
+                    credentials,
+                    command,
+                    parseIso(command.dialingAt),
+                )
+                else -> return
             }
-            "DIALING", "CALL_ENDED" -> recoverExistingCall(
-                api,
-                credentials,
-                command,
-                parseIso(command.dialingAt),
-            )
-            else -> return
+        } finally {
+            stopCallHeartbeat()
         }
     }
 
@@ -202,7 +230,13 @@ class OutboundDialService : Service() {
 
         api.acknowledge(credentials, command.id)
         val startedAtMillis = System.currentTimeMillis()
-        val startedAtElapsed = SystemClock.elapsedRealtime()
+        reportProgressWithRetry(
+            api = api,
+            credentials = credentials,
+            commandId = command.id,
+            event = "DIALING",
+            startedAt = iso(startedAtMillis),
+        )
         val callIntent = Intent(
             Intent.ACTION_CALL,
             Uri.fromParts("tel", normalizedPhone, null),
@@ -223,20 +257,11 @@ class OutboundDialService : Service() {
             return
         }
 
-        runCatching {
-            api.reportProgress(
-                credentials = credentials,
-                commandId = command.id,
-                event = "DIALING",
-                startedAt = iso(startedAtMillis),
-            )
-        }
         monitorCallAndComplete(
             api = api,
             credentials = credentials,
             command = command,
             startedAtMillis = startedAtMillis,
-            offhookElapsedMillis = startedAtElapsed,
         )
     }
 
@@ -253,7 +278,6 @@ class OutboundDialService : Service() {
             credentials = credentials,
             command = command,
             startedAtMillis = startedAtMillis,
-            offhookElapsedMillis = SystemClock.elapsedRealtime(),
         )
     }
 
@@ -262,8 +286,13 @@ class OutboundDialService : Service() {
         credentials: DeviceCredentials,
         command: DialCommand,
         startedAtMillis: Long,
-        offhookElapsedMillis: Long,
     ) {
+        val offhookElapsedMillis =
+            CallTiming.restoredElapsedBaseline(
+                nowElapsedMillis = SystemClock.elapsedRealtime(),
+                nowWallMillis = System.currentTimeMillis(),
+                dialingAtMillis = startedAtMillis,
+            )
         var observedActive = false
         val waitDeadline =
             SystemClock.elapsedRealtime() + CALL_START_TIMEOUT_MS
@@ -281,9 +310,14 @@ class OutboundDialService : Service() {
             sleepInterruptibly(500L)
         }
 
+        val callLogGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_CALL_LOG,
+        ) == PackageManager.PERMISSION_GRANTED
         var sentSixtySecondProgress = false
-        if (observedActive) {
+        if (CallMonitorPolicy.shouldWaitForIdle(observedActive)) {
             while (running.get()) {
+                ensurePhonePermissions()
                 val state = runCatching {
                     telephonyManager.callState
                 }.getOrDefault(TelephonyManager.CALL_STATE_IDLE)
@@ -294,9 +328,12 @@ class OutboundDialService : Service() {
                     (SystemClock.elapsedRealtime() -
                         offhookElapsedMillis) / 1_000L
                     ).toInt()
-                if (
-                    !sentSixtySecondProgress &&
-                    elapsedSeconds >= WECHAT_PAUSE_SECONDS
+                if (CallMonitorPolicy.shouldReportProgress(
+                        callLogGranted = callLogGranted,
+                        alreadyReported = sentSixtySecondProgress,
+                        elapsedSeconds = elapsedSeconds.toLong(),
+                        thresholdSeconds = WECHAT_PAUSE_SECONDS.toLong(),
+                    )
                 ) {
                     runCatching {
                         api.reportProgress(
@@ -313,28 +350,26 @@ class OutboundDialService : Service() {
         }
 
         val endedAtMillis = System.currentTimeMillis()
+        val elapsedSeconds = CallTiming.elapsedSeconds(
+            startedAtMillis,
+            endedAtMillis,
+        )
+        reportProgressWithRetry(
+            api = api,
+            credentials = credentials,
+            commandId = command.id,
+            event = "CALL_ENDED",
+            durationSeconds = elapsedSeconds.toInt(),
+            endedAt = iso(endedAtMillis),
+        )
         sleepInterruptibly(2_000L)
         val match = waitForCallLogMatch(
             expectedNumber = command.phone,
             dialStartedAtMillis = startedAtMillis,
             callEndedAtMillis = endedAtMillis,
         )
-        val elapsedSeconds = maxOf(
-            0L,
-            (
-                SystemClock.elapsedRealtime() -
-                    offhookElapsedMillis
-                ) / 1_000L,
-        )
-        val callLogGranted = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.READ_CALL_LOG,
-        ) == PackageManager.PERMISSION_GRANTED
         val technicalResult = CallLogMatcher.resolveTechnicalResult(
             match = match,
-            callLogGranted = callLogGranted,
-            observedActive = observedActive,
-            elapsedSeconds = elapsedSeconds,
         )
         completeWithRetry(
             api = api,
@@ -361,8 +396,10 @@ class OutboundDialService : Service() {
         dialStartedAtMillis: Long,
         callEndedAtMillis: Long,
     ): CallMatch {
+        val expectedSubscriptionId = defaultVoiceSubscriptionId()
         repeat(CALL_LOG_LOOKUP_ATTEMPTS) { attempt ->
             val records = readCallLog(
+                expectedNumber,
                 dialStartedAtMillis,
                 callEndedAtMillis,
             )
@@ -371,6 +408,7 @@ class OutboundDialService : Service() {
                 dialStartedAtMillis = dialStartedAtMillis,
                 callEndedAtMillis = callEndedAtMillis,
                 records = records,
+                expectedSubscriptionId = expectedSubscriptionId,
             )
             if (match.technicalResult != "UNKNOWN") {
                 return match
@@ -383,6 +421,7 @@ class OutboundDialService : Service() {
     }
 
     private fun readCallLog(
+        expectedNumber: String,
         dialStartedAtMillis: Long,
         callEndedAtMillis: Long,
     ): List<RecordedCall> {
@@ -392,14 +431,29 @@ class OutboundDialService : Service() {
             CallLog.Calls.DATE,
             CallLog.Calls.DURATION,
         )
+        val normalizedNumber =
+            CallLogMatcher.normalizeNumber(expectedNumber)
+        val numberVariants = linkedSetOf(
+            normalizedNumber,
+            "+86$normalizedNumber",
+            "86$normalizedNumber",
+        )
+        val numberSelection = numberVariants.joinToString(
+            separator = " OR ",
+        ) {
+            "${CallLog.Calls.NUMBER} = ?"
+        }
         val selection =
             "${CallLog.Calls.TYPE} = ? AND " +
-                "${CallLog.Calls.DATE} BETWEEN ? AND ?"
-        val args = arrayOf(
+                "${CallLog.Calls.DATE} BETWEEN ? AND ? AND " +
+                "($numberSelection)"
+        val args = (
+            listOf(
             CallLog.Calls.OUTGOING_TYPE.toString(),
             (dialStartedAtMillis - 5_000L).toString(),
             (callEndedAtMillis + 5_000L).toString(),
-        )
+            ) + numberVariants
+            ).toTypedArray()
         fun query(projection: Array<String>): List<RecordedCall> {
             return runCatching {
                 contentResolver.query(
@@ -460,6 +514,69 @@ class OutboundDialService : Service() {
         }
     }
 
+    private fun defaultVoiceSubscriptionId(): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return null
+        }
+        return runCatching {
+            SubscriptionManager.getDefaultVoiceSubscriptionId()
+        }.getOrNull()?.takeIf {
+            it != SubscriptionManager.INVALID_SUBSCRIPTION_ID
+        }
+    }
+
+    private fun reportProgressWithRetry(
+        api: DialerApi,
+        credentials: DeviceCredentials,
+        commandId: String,
+        event: String,
+        progressSeconds: Int? = null,
+        durationSeconds: Int? = null,
+        startedAt: String? = null,
+        endedAt: String? = null,
+    ) {
+        var retryDelay = 2_000L
+        while (running.get()) {
+            try {
+                api.reportProgress(
+                    credentials = credentials,
+                    commandId = commandId,
+                    event = event,
+                    progressSeconds = progressSeconds,
+                    durationSeconds = durationSeconds,
+                    startedAt = startedAt,
+                    endedAt = endedAt,
+                )
+                return
+            } catch (error: DialerApiException) {
+                if (
+                    CallMonitorPolicy.isIdempotentProgressConflict(
+                        event,
+                        error,
+                    )
+                ) {
+                    return
+                }
+                if (
+                    error.statusCode == 401 ||
+                    error.statusCode == 403 ||
+                    !DialErrorPolicy.isRetryable(error)
+                ) {
+                    throw error
+                }
+                sleepInterruptibly(
+                    DialErrorPolicy.retryDelayMillis(
+                        error,
+                        retryDelay,
+                    ),
+                )
+                retryDelay =
+                    (retryDelay * 2).coerceAtMost(60_000L)
+            }
+        }
+        throw ServiceStoppedException()
+    }
+
     private fun completeWithRetry(
         api: DialerApi,
         credentials: DeviceCredentials,
@@ -487,27 +604,99 @@ class OutboundDialService : Service() {
             } catch (error: DialerApiException) {
                 if (
                     error.statusCode == 401 ||
-                    error.statusCode == 403
+                    error.statusCode == 403 ||
+                    !DialErrorPolicy.isRetryable(error)
                 ) {
                     throw error
                 }
-                sleepInterruptibly(retryDelay)
+                sleepInterruptibly(
+                    DialErrorPolicy.retryDelayMillis(
+                        error,
+                        retryDelay,
+                    ),
+                )
                 retryDelay =
                     (retryDelay * 2).coerceAtMost(60_000L)
             }
         }
+        throw ServiceStoppedException()
+    }
+
+    private fun startCallHeartbeat(
+        api: DialerApi,
+        credentials: DeviceCredentials,
+    ) {
+        synchronized(heartbeatLock) {
+            if (callHeartbeatFuture?.isDone == false) return
+            callHeartbeatFuture = heartbeatExecutor
+                .scheduleWithFixedDelay(
+                    {
+                        if (!running.get()) return@scheduleWithFixedDelay
+                        try {
+                            ensurePhonePermissions()
+                        } catch (_: PermissionLostException) {
+                            updateNotification(
+                                "外呼权限已关闭，服务已停止",
+                            )
+                            running.set(false)
+                            serviceRunning.set(false)
+                            stopSelf()
+                            return@scheduleWithFixedDelay
+                        }
+                        runCatching {
+                            api.heartbeat(
+                                credentials,
+                                BuildConfig.VERSION_NAME,
+                            )
+                        }.onFailure { error ->
+                            if (
+                                error is DialerApiException &&
+                                (
+                                    error.statusCode == 401 ||
+                                        error.statusCode == 403
+                                    )
+                            ) {
+                                secureStore.clear()
+                                updateNotification(
+                                    "设备已失效，请重新配对",
+                                )
+                                running.set(false)
+                                serviceRunning.set(false)
+                                stopSelf()
+                            }
+                        }
+                    },
+                    HEARTBEAT_INTERVAL_MS,
+                    HEARTBEAT_INTERVAL_MS,
+                    TimeUnit.MILLISECONDS,
+                )
+        }
+    }
+
+    private fun stopCallHeartbeat() {
+        synchronized(heartbeatLock) {
+            callHeartbeatFuture?.cancel(false)
+            callHeartbeatFuture = null
+        }
     }
 
     private fun ensurePhonePermissions() {
-        val required = listOf(
+        val required = mutableListOf(
             Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_PHONE_STATE,
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            required += Manifest.permission.POST_NOTIFICATIONS
+        }
         if (
             required.any {
                 ContextCompat.checkSelfPermission(this, it) !=
                     PackageManager.PERMISSION_GRANTED
-            }
+            } ||
+            (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    !Settings.canDrawOverlays(this)
+                )
         ) {
             throw PermissionLostException()
         }
@@ -604,6 +793,7 @@ class OutboundDialService : Service() {
     }
 
     private class PermissionLostException : Exception()
+    private class ServiceStoppedException : Exception()
 
     companion object {
         const val ACTION_START = "cn.hlhlawyer.lawlink.dialer.START"

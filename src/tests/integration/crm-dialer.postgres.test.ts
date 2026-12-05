@@ -237,6 +237,8 @@ describe.skipIf(!configuredUrl)(
       });
       expect(earlyResult.changed).toBe(true);
       expect(earlyResult.sessionStatus).toBe("PAUSED_WECHAT");
+      const recoverable = await nextCommand(device);
+      expect(recoverable?.id).toBe(command.id);
 
       await progressDialCommand(prisma, {
         deviceId: device.id,

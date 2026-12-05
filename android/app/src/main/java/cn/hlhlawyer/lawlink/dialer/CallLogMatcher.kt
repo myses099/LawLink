@@ -53,41 +53,40 @@ object CallLogMatcher {
         }
         val windowStart = dialStartedAtMillis - START_TOLERANCE_MILLIS
         val windowEnd = callEndedAtMillis + END_TOLERANCE_MILLIS
-        val matches = records.filter { record ->
+        val numberMatches = records.filter { record ->
             record.type == OUTGOING_CALL_TYPE &&
                 record.timestampMillis in windowStart..windowEnd &&
-                normalizeNumber(record.number) == normalizedExpected &&
-                (
-                    expectedSubscriptionId == null ||
-                        record.subscriptionId == expectedSubscriptionId
-                    )
+                normalizeNumber(record.number) == normalizedExpected
         }
-        if (matches.size != 1) {
+        val matches = numberMatches.filter { record ->
+            expectedSubscriptionId == null ||
+                record.subscriptionId == null ||
+                record.subscriptionId == expectedSubscriptionId
+        }
+        val knownSubscriptionMatches =
+            if (expectedSubscriptionId == null) {
+                emptyList()
+            } else {
+                matches.filter {
+                    it.subscriptionId == expectedSubscriptionId
+                }
+            }
+        val candidates = if (knownSubscriptionMatches.isNotEmpty()) {
+            knownSubscriptionMatches
+        } else {
+            matches
+        }
+        if (candidates.size != 1) {
             return CallMatch("UNKNOWN")
         }
-        val record = matches.single()
+        val record = candidates.single()
         return CallMatch(
             technicalResult = classifyDuration(record.durationSeconds),
             record = record,
         )
     }
 
-    fun resolveTechnicalResult(
-        match: CallMatch,
-        callLogGranted: Boolean,
-        observedActive: Boolean,
-        elapsedSeconds: Long,
-    ): String {
-        if (match.technicalResult != "UNKNOWN") {
-            return match.technicalResult
-        }
-        if (callLogGranted) {
-            return "UNKNOWN"
-        }
-        return if (!observedActive) {
-            "NO_ANSWER"
-        } else {
-            classifyDuration(elapsedSeconds)
-        }
+    fun resolveTechnicalResult(match: CallMatch): String {
+        return match.technicalResult
     }
 }

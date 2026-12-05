@@ -58,7 +58,7 @@ describe("Android 外呼终端工程契约", () => {
     );
   });
 
-  it("只申请外呼必需权限，不申请通讯录或短信权限", () => {
+  it("只申请受控外呼必需权限，不申请通讯录或短信权限", () => {
     const manifest = read(
       "android/app/src/main/AndroidManifest.xml",
     );
@@ -74,6 +74,7 @@ describe("Android 外呼终端工程契约", () => {
       "android.permission.READ_PHONE_STATE",
       "android.permission.READ_CALL_LOG",
       "android.permission.POST_NOTIFICATIONS",
+      "android.permission.SYSTEM_ALERT_WINDOW",
       "android.permission.FOREGROUND_SERVICE",
       "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
       "android.permission.INTERNET",
@@ -87,6 +88,7 @@ describe("Android 外呼终端工程契约", () => {
       "cn.hlhlawyer.lawlink.dialer",
       "CALL_PHONE",
       "READ_CALL_LOG",
+      "SYSTEM_ALERT_WINDOW",
       "Android SDK",
       "JDK 21",
       "签名",
@@ -107,21 +109,67 @@ describe("Android 外呼终端工程契约", () => {
       "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/OutboundDialService.kt",
       "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerApi.kt",
       "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/CallLogMatcher.kt",
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/CallMonitorPolicy.kt",
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/CallTiming.kt",
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialErrorPolicy.kt",
       "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/CallLogMatcherTest.kt",
+      "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/CallMonitorPolicyTest.kt",
+      "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/CallTimingTest.kt",
+      "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialerApiTest.kt",
+      "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialErrorPolicyTest.kt",
     ]) {
       expect(
         existsSync(path.join(root, relativePath)),
         relativePath,
       ).toBe(true);
     }
+    const mainActivity = read(
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/MainActivity.kt",
+    );
+    expect(mainActivity).toContain(
+      "registerPlugin(DialerPlugin::class.java)",
+    );
     expect(
-      read(
-        "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/MainActivity.kt",
+      mainActivity.indexOf(
+        "registerPlugin(DialerPlugin::class.java)",
       ),
-    ).toContain("registerPlugin(DialerPlugin::class.java)");
+    ).toBeLessThan(
+      mainActivity.indexOf("super.onCreate(savedInstanceState)"),
+    );
+    const service = read(
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/OutboundDialService.kt",
+    );
+    expect(service).toContain('event = "DIALING"');
+    expect(service).toContain('event = "CALL_ENDED"');
+    expect(service).toContain(
+      '"${CallLog.Calls.NUMBER} = ?"',
+    );
+    expect(service).toContain(
+      "CallMonitorPolicy.isIdempotentProgressConflict",
+    );
+    const api = read(
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerApi.kt",
+    );
+    expect(api).toContain("instanceFollowRedirects = false");
+    expect(api).toContain("uri.rawUserInfo != null");
+    expect(api).toContain("uri.rawQuery != null");
+    expect(api).toContain("uri.rawFragment != null");
+    const plugin = read(
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerPlugin.kt",
+    );
+    expect(plugin).toContain("openBackgroundDialSettings");
+    expect(plugin).toContain("Settings.canDrawOverlays(context)");
+    const secureStore = read(
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerSecureStore.kt",
+    );
+    expect(secureStore).toContain("resetLocalPreferences()");
+    expect(read("src/mobile/dialer/app.js")).toContain(
+      "clearPairing",
+    );
     const manifest = read(
       "android/app/src/main/AndroidManifest.xml",
     );
+    expect(manifest).toContain('android:allowBackup="false"');
     expect(manifest).toContain(
       'android:name=".OutboundDialService"',
     );

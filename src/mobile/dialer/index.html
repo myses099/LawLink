@@ -62,9 +62,19 @@
           <button id="permissions-button" type="button" class="secondary">
             授予电话与通知权限
           </button>
+          <button
+            id="background-dial-button"
+            type="button"
+            class="secondary"
+          >
+            开启后台拨号权限
+          </button>
           <button id="start-button" type="button">启动外呼服务</button>
           <button id="stop-button" type="button" class="danger">
             应急暂停
+          </button>
+          <button id="unpair-button" type="button" class="danger">
+            解除本机绑定
           </button>
         </div>
         <p id="service-message" class="message" role="status"></p>
@@ -76,6 +86,7 @@
           <li>仅读取本次外呼匹配到的一条通话记录。</li>
           <li>不读取通讯录、短信或无关历史通话。</li>
           <li>不录音，不上传真实通话内容。</li>
+          <li>后台拨号权限仅用于从电脑端发起已受控的电话呼出。</li>
         </ul>
       </section>
     </main>

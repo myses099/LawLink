@@ -577,6 +577,19 @@ describe("外呼长轮询", () => {
             {
               status: "PENDING",
               expiresAt: { gt: NOW },
+              session: expect.objectContaining({
+                status: "ACTIVE",
+              }),
+            },
+            {
+              status: {
+                in: ["RECEIVED", "DIALING", "CALL_ENDED"],
+              },
+              session: expect.objectContaining({
+                status: {
+                  in: ["ACTIVE", "PAUSED", "PAUSED_WECHAT"],
+                },
+              }),
             },
           ]),
         }),

@@ -3,7 +3,9 @@ package cn.hlhlawyer.lawlink.dialer
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -83,6 +85,10 @@ class DialerPlugin : Plugin() {
             "callLogGranted",
             isPermissionGranted(Manifest.permission.READ_CALL_LOG),
         )
+        payload.put(
+            "backgroundDialGranted",
+            hasBackgroundDialPermission(),
+        )
         call.resolve(payload)
     }
 
@@ -109,7 +115,33 @@ class DialerPlugin : Plugin() {
             "callLogGranted",
             isPermissionGranted(Manifest.permission.READ_CALL_LOG),
         )
+        payload.put(
+            "backgroundDialGranted",
+            hasBackgroundDialPermission(),
+        )
         call.resolve(payload)
+    }
+
+    @PluginMethod
+    fun openBackgroundDialSettings(call: PluginCall) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            call.resolve()
+            return
+        }
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }.onSuccess {
+            call.resolve()
+        }.onFailure {
+            call.reject(
+                "无法打开后台拨号权限设置",
+                "SETTINGS_UNAVAILABLE",
+            )
+        }
     }
 
     @PluginMethod
@@ -120,8 +152,15 @@ class DialerPlugin : Plugin() {
         }
         if (!allRequiredPermissionsGranted()) {
             call.reject(
-                "请先授予电话、通话记录和通知权限",
+                "请先授予电话和通知权限",
                 "PERMISSION_REQUIRED",
+            )
+            return
+        }
+        if (!hasBackgroundDialPermission()) {
+            call.reject(
+                "请先开启“显示在其他应用上层”权限，允许回到电脑端后自动拨号",
+                "BACKGROUND_DIAL_PERMISSION_REQUIRED",
             )
             return
         }
@@ -166,6 +205,11 @@ class DialerPlugin : Plugin() {
     private fun isPermissionGranted(permission: String): Boolean {
         return ContextCompat.checkSelfPermission(context, permission) ==
             PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasBackgroundDialPermission(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            Settings.canDrawOverlays(context)
     }
 
     override fun handleOnDestroy() {

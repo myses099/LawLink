@@ -1,6 +1,7 @@
 package cn.hlhlawyer.lawlink.dialer
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
@@ -8,11 +9,12 @@ import androidx.security.crypto.MasterKey
 @Suppress("DEPRECATION")
 class DialerSecureStore(context: Context) {
     private val appContext = context.applicationContext
-    private val preferences by lazy {
+
+    private fun openPreferences(): SharedPreferences {
         val masterKey = MasterKey.Builder(appContext)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
-        EncryptedSharedPreferences.create(
+        return EncryptedSharedPreferences.create(
             appContext,
             FILE_NAME,
             masterKey,
@@ -23,16 +25,18 @@ class DialerSecureStore(context: Context) {
 
     @Synchronized
     fun save(credentials: DeviceCredentials) {
-        preferences.edit()
-            .putString(KEY_SERVER_URL, credentials.serverUrl.trimEnd('/'))
-            .putString(KEY_DEVICE_ID, credentials.deviceId)
-            .putString(KEY_TOKEN, credentials.token)
-            .apply()
+        try {
+            writeCredentials(credentials, openPreferences())
+        } catch (_: Exception) {
+            resetLocalPreferences()
+            writeCredentials(credentials, openPreferences())
+        }
     }
 
     @Synchronized
     fun load(): DeviceCredentials? {
         return try {
+            val preferences = openPreferences()
             val serverUrl = preferences.getString(KEY_SERVER_URL, null)
             val deviceId = preferences.getString(KEY_DEVICE_ID, null)
             val token = preferences.getString(KEY_TOKEN, null)
@@ -53,17 +57,36 @@ class DialerSecureStore(context: Context) {
     @Synchronized
     fun clear() {
         try {
-            preferences.edit().clear().apply()
+            openPreferences().edit().clear().commit()
         } catch (_: Exception) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                appContext.deleteSharedPreferences(FILE_NAME)
-            } else {
-                runCatching {
-                    appContext.getSharedPreferences(
-                        FILE_NAME,
-                        Context.MODE_PRIVATE,
-                    ).edit().clear().apply()
-                }
+            resetLocalPreferences()
+        }
+    }
+
+    private fun writeCredentials(
+        credentials: DeviceCredentials,
+        preferences: SharedPreferences,
+    ) {
+        val saved = preferences.edit()
+            .putString(
+                KEY_SERVER_URL,
+                credentials.serverUrl.trimEnd('/'),
+            )
+            .putString(KEY_DEVICE_ID, credentials.deviceId)
+            .putString(KEY_TOKEN, credentials.token)
+            .commit()
+        check(saved) { "无法保存设备凭证" }
+    }
+
+    private fun resetLocalPreferences() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            appContext.deleteSharedPreferences(FILE_NAME)
+        } else {
+            runCatching {
+                appContext.getSharedPreferences(
+                    FILE_NAME,
+                    Context.MODE_PRIVATE,
+                ).edit().clear().commit()
             }
         }
     }
