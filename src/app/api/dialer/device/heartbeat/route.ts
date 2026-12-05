@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { recoverStaleActiveDialCommand } from "@/server/crm/dialer/commands";
 import { recordDialDeviceHeartbeat } from "@/server/crm/dialer/devices";
+import { createDialerCommandHooks } from "@/server/crm/dialer/hooks";
 import {
   dialerErrorResponse,
   dialerJson,
@@ -45,12 +47,22 @@ export async function POST(request: Request) {
   }
 
   try {
+    const recoveredCommand =
+      await recoverStaleActiveDialCommand(prisma, {
+        deviceId: parsed.data.deviceId,
+        token,
+        hooks: createDialerCommandHooks(),
+      });
     const result = await recordDialDeviceHeartbeat(prisma, {
       ...parsed.data,
       token,
     });
     return dialerJson(
-      result,
+      {
+        ...result,
+        recoveredCommandId:
+          recoveredCommand?.command.id ?? null,
+      },
       200,
       dialerRequestHeaders(requestContext),
     );

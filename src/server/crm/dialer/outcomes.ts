@@ -222,6 +222,7 @@ export async function recordDialBusinessResultTx(
     86_400,
     manualDurationSeconds,
   );
+  const isManualConfirmation = command.attempt === null;
   let attemptId: string;
   if (command.attempt) {
     attemptId = command.attempt.id;
@@ -349,6 +350,20 @@ export async function recordDialBusinessResultTx(
       data: {
         status: "PAUSED",
         pauseReason: input.result,
+        pausedAt: now,
+        lastActivityAt: now,
+      },
+    });
+    sessionStatus = "PAUSED";
+  } else if (
+    isManualConfirmation &&
+    input.result === "FOLLOW_UP"
+  ) {
+    await tx.crmDialSession.update({
+      where: { id: command.sessionId },
+      data: {
+        status: "PAUSED",
+        pauseReason: "WECHAT_NOT_ADDED",
         pausedAt: now,
         lastActivityAt: now,
       },

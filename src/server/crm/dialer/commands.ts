@@ -20,6 +20,7 @@ import { lockDialerStateTx } from "./locks";
 
 export const DIALER_COMMAND_TTL_MS = 30_000;
 export const DIALER_COMMAND_LEASE_SAFETY_MS = 30_000;
+export const DIAL_ACTIVE_COMMAND_RECOVERY_MS = 2 * 60_000;
 export const DIALER_LONG_POLL_MAX_MS = 25_000;
 export const DIALER_LONG_POLL_RETRY_MS = 2_000;
 export const DIALER_LONG_POLL_MAX_ROUNDS = 13;
@@ -949,4 +950,56 @@ export async function completeDialCommand(
       return { command: dto };
     },
   );
+}
+
+export async function recoverStaleActiveDialCommand(
+  prisma: PrismaClient,
+  input: {
+    deviceId: string;
+    token: string;
+    now?: Date;
+    hooks?: DialerCommandHooks;
+  },
+) {
+  const now = input.now ?? new Date();
+  const device = await authenticateDialDevice(prisma, {
+    deviceId: input.deviceId,
+    token: input.token,
+    now,
+  });
+  if (
+    device.lastHeartbeatAt &&
+    now.getTime() - device.lastHeartbeatAt.getTime() <
+      DIAL_ACTIVE_COMMAND_RECOVERY_MS
+  ) {
+    return null;
+  }
+  const command = await prisma.crmDialCommand.findFirst({
+    where: {
+      deviceId: device.id,
+      requestedById: device.userId,
+      status: {
+        in: ["RECEIVED", "DIALING", "CALL_ENDED"],
+      },
+      session: {
+        deviceId: device.id,
+        startedById: device.userId,
+      },
+    },
+    orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+    select: { id: true },
+  });
+  if (!command) return null;
+  return completeDialCommand(prisma, {
+    deviceId: device.id,
+    token: input.token,
+    commandId: command.id,
+    technicalResult: "FAILED",
+    startedAt: null,
+    endedAt: now,
+    durationSeconds: 0,
+    failureCode: "DEVICE_RECONNECT_TIMEOUT",
+    now,
+    hooks: input.hooks,
+  });
 }

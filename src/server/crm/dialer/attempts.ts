@@ -374,6 +374,9 @@ export async function applyDialCompletionTx(
     isConnectedDialResult(input.technicalResult) &&
     completionTimingReliable &&
     durationSeconds >= settings.wechatPauseSeconds;
+  const pauseForDeviceRecovery =
+    command.session.status === "ACTIVE" &&
+    input.failureCode === "DEVICE_RECONNECT_TIMEOUT";
   const endForComplaint =
     existing?.businessResult === "COMPLAINT" &&
     command.session.status !== "ENDED";
@@ -401,6 +404,13 @@ export async function applyDialCompletionTx(
             ...(command.session.status !== "PAUSED_WECHAT"
               ? { wechatCount: { increment: 1 } }
               : {}),
+          }
+        : {}),
+      ...(pauseForDeviceRecovery
+        ? {
+            status: "PAUSED",
+            pauseReason: "DEVICE_OFFLINE",
+            pausedAt: now,
           }
         : {}),
     },

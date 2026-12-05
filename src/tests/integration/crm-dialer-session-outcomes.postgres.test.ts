@@ -904,6 +904,100 @@ describe.skipIf(!configuredUrl)(
       );
     }, 30_000);
 
+    it("满 60 秒人工确认暂未加微信后保持暂停", async () => {
+      const actor = await createActor();
+      const device = await createDevice(actor.id, "暂未加微信手机");
+      const candidate = await createCandidate({
+        actorId: actor.id,
+        name: "暂未加微信企业",
+        phone: "13900001999",
+      });
+      await prisma.salesLead.updateMany({
+        where: {
+          poolStatus: "POOL",
+          id: { not: candidate.lead.id },
+        },
+        data: {
+          poolStatus: "OWNED",
+          ownerId: actor.id,
+          poolEnteredAt: null,
+        },
+      });
+      const command = await getCommand(actor.id, device);
+      expect(command.clientId).toBe(candidate.client.id);
+      await ackDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        now: NOW,
+      });
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        event: "DIALING",
+        now: NOW,
+        hooks: createDialerCommandHooks(),
+      });
+      await recordDialBusinessResult(prisma, {
+        actorId: actor.id,
+        commandId: command.id,
+        result: "FOLLOW_UP",
+        now: new Date(NOW.getTime() + 60_500),
+      });
+      expect(
+        await prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: command.sessionId },
+          select: { status: true, pauseReason: true },
+        }),
+      ).toEqual({
+        status: "PAUSED",
+        pauseReason: "WECHAT_NOT_ADDED",
+      });
+
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        event: "CALL_ENDED",
+        endedAt: new Date(NOW.getTime() + 65_000),
+        now: new Date(NOW.getTime() + 65_000),
+        hooks: createDialerCommandHooks(),
+      });
+      await completeDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        technicalResult: "CONNECTED",
+        startedAt: NOW,
+        endedAt: new Date(NOW.getTime() + 65_000),
+        durationSeconds: 65,
+        now: new Date(NOW.getTime() + 65_000),
+        hooks: createDialerCommandHooks(),
+      });
+      expect(
+        await prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: command.sessionId },
+          select: { status: true, pauseReason: true },
+        }),
+      ).toEqual({
+        status: "PAUSED",
+        pauseReason: "WECHAT_NOT_ADDED",
+      });
+      expect(
+        await prisma.crmDialAttempt.findUniqueOrThrow({
+          where: { commandId: command.id },
+          select: {
+            technicalResult: true,
+            businessResult: true,
+          },
+        }),
+      ).toEqual({
+        technicalResult: "CONNECTED",
+        businessResult: "FOLLOW_UP",
+      });
+    }, 30_000);
+
     it("投诉永久停呼企业与精确号码并结束会话", async () => {
       const actor = await createActor();
       const device = await createDevice(actor.id, "投诉停呼手机");

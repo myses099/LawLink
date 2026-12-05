@@ -9,6 +9,7 @@ import {
   completeDialCommand,
   getNextDialCommand,
   progressDialCommand,
+  recoverStaleActiveDialCommand,
 } from "@/server/crm/dialer/commands";
 import { hashDialDeviceToken } from "@/server/crm/dialer/devices";
 import { createDialerCommandHooks } from "@/server/crm/dialer/hooks";
@@ -519,6 +520,93 @@ describe.skipIf(!configuredUrl)(
           select: { status: true },
         }),
       ).toEqual({ status: "ACTIVE" });
+    }, 30_000);
+
+    it("设备掉线后重新心跳会收敛悬挂指令并暂停会话", async () => {
+      const actor = await createActor("掉线恢复销售");
+      const device = await createDevice(actor.id, "掉线恢复手机");
+      const candidate = await createCandidate({
+        actorId: actor.id,
+        name: "掉线恢复企业",
+        phone: "13900002005",
+      });
+      await isolatePoolLead(actor.id, candidate.lead.id);
+      await beginSession(actor.id, device);
+      const command = await nextCommand(device);
+      if (!command) throw new Error("未取得掉线恢复外呼指令");
+      await ackDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        now: NOW,
+      });
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        event: "DIALING",
+        now: NOW,
+        hooks: createDialerCommandHooks(),
+      });
+      await prisma.crmDialDevice.update({
+        where: { id: device.id },
+        data: {
+          lastHeartbeatAt: new Date(
+            NOW.getTime() - 3 * 60_000,
+          ),
+        },
+      });
+
+      const recovered = await recoverStaleActiveDialCommand(
+        prisma,
+        {
+          deviceId: device.id,
+          token: device.token,
+          now: NOW,
+          hooks: createDialerCommandHooks(),
+        },
+      );
+      expect(recovered?.command.id).toBe(command.id);
+      expect(
+        await prisma.crmDialCommand.findUniqueOrThrow({
+          where: { id: command.id },
+          select: { status: true, failureCode: true },
+        }),
+      ).toEqual({
+        status: "COMPLETED",
+        failureCode: "DEVICE_RECONNECT_TIMEOUT",
+      });
+      expect(
+        await prisma.crmDialAttempt.findUniqueOrThrow({
+          where: { commandId: command.id },
+          select: {
+            technicalResult: true,
+            durationSeconds: true,
+          },
+        }),
+      ).toEqual({
+        technicalResult: "FAILED",
+        durationSeconds: 0,
+      });
+      expect(
+        await prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: command.sessionId },
+          select: {
+            status: true,
+            pauseReason: true,
+            currentCommandId: true,
+          },
+        }),
+      ).toEqual({
+        status: "PAUSED",
+        pauseReason: "DEVICE_OFFLINE",
+        currentCommandId: null,
+      });
+      expect(
+        await prisma.crmCompanyLease.count({
+          where: { commandId: command.id },
+        }),
+      ).toBe(0);
     }, 30_000);
 
     it("固话不会进入自动外呼候选", async () => {

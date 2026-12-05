@@ -35,6 +35,49 @@ class DialerApiException(
     val retryAfterMillis: Long? = null,
 ) : Exception(message)
 
+private val DIAL_COMMAND_STATUSES = setOf(
+    "PENDING",
+    "RECEIVED",
+    "DIALING",
+    "CALL_ENDED",
+    "COMPLETED",
+    "EXPIRED",
+    "CANCELED",
+)
+
+internal fun parseDialCommandResponse(body: String): DialCommand? {
+    if (body.isBlank()) {
+        throw DialerApiException("外呼服务返回空响应")
+    }
+    if (body.trim() == "null") return null
+    val response = runCatching { JSONObject(body) }
+        .getOrElse {
+            throw DialerApiException("外呼指令响应格式无效")
+        }
+    val command = response.optJSONObject("command")
+        ?: throw DialerApiException("外呼指令响应缺少命令")
+    val id = command.optString("id")
+    val phone = command.optString("phone")
+    val status = command.optString("status")
+    if (
+        id.isBlank() ||
+        phone.isBlank() ||
+        status !in DIAL_COMMAND_STATUSES
+    ) {
+        throw DialerApiException("拨号指令格式无效")
+    }
+    return DialCommand(
+        id = id,
+        clientName = command.optString("clientName", "客户"),
+        phone = phone,
+        phoneLast4 = command.optString("phoneLast4"),
+        status = status,
+        expiresAt = command.optString("expiresAt"),
+        dialingAt = command.optString("dialingAt")
+            .takeIf(String::isNotBlank),
+    )
+}
+
 class DialerApi(serverUrl: String) {
     private val baseUrl = normalizeServerUrl(serverUrl)
 
@@ -90,25 +133,7 @@ class DialerApi(serverUrl: String) {
             token = credentials.token,
             readTimeoutMillis = 35_000,
         )
-        if (body.isBlank() || body == "null") return null
-        val response = JSONObject(body)
-        val command = response.optJSONObject("command")
-            ?: return null
-        val id = command.optString("id")
-        val phone = command.optString("phone")
-        if (id.isBlank() || phone.isBlank()) {
-            throw DialerApiException("拨号指令格式无效")
-        }
-        return DialCommand(
-            id = id,
-            clientName = command.optString("clientName", "客户"),
-            phone = phone,
-            phoneLast4 = command.optString("phoneLast4"),
-            status = command.optString("status"),
-            expiresAt = command.optString("expiresAt"),
-            dialingAt = command.optString("dialingAt")
-                .takeIf(String::isNotBlank),
-        )
+        return parseDialCommandResponse(body)
     }
 
     fun acknowledge(

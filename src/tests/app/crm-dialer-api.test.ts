@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   ackDialCommand: vi.fn(),
   progressDialCommand: vi.fn(),
   completeDialCommand: vi.fn(),
+  recoverStaleActiveDialCommand: vi.fn(),
 }));
 
 vi.mock("@/lib/prisma", () => ({ prisma: mocks.prisma }));
@@ -29,6 +30,8 @@ vi.mock("@/server/crm/dialer/commands", () => ({
   ackDialCommand: mocks.ackDialCommand,
   progressDialCommand: mocks.progressDialCommand,
   completeDialCommand: mocks.completeDialCommand,
+  recoverStaleActiveDialCommand:
+    mocks.recoverStaleActiveDialCommand,
 }));
 
 import { POST as pairDevice } from "@/app/api/dialer/device/pair/route";
@@ -81,6 +84,7 @@ function params(id = "command-a") {
 describe("外呼设备与指令 API", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.recoverStaleActiveDialCommand.mockResolvedValue(null);
   });
 
   afterEach(() => {
@@ -168,6 +172,38 @@ describe("外呼设备与指令 API", () => {
     expect(forged.status).toBe(401);
     expect(JSON.stringify(await forged.json())).not.toContain(
       "forged-token",
+    );
+  });
+
+  it("心跳前收敛掉线期间悬挂的活动指令", async () => {
+    mocks.recoverStaleActiveDialCommand.mockResolvedValue({
+      command: { id: "command-recovered" },
+    });
+    mocks.recordDialDeviceHeartbeat.mockResolvedValue({
+      device: { id: DEVICE_ID },
+      serverTime: new Date().toISOString(),
+    });
+
+    const response = await heartbeat(
+      jsonRequest(
+        "https://firm.test/api/dialer/device/heartbeat",
+        { deviceId: DEVICE_ID, appVersion: "1.0.0" },
+        { token: TOKEN },
+      ),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      recoveredCommandId: "command-recovered",
+    });
+    expect(
+      mocks.recoverStaleActiveDialCommand,
+    ).toHaveBeenCalledWith(
+      mocks.prisma,
+      expect.objectContaining({
+        deviceId: DEVICE_ID,
+        token: TOKEN,
+      }),
     );
   });
 
