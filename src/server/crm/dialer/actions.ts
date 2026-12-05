@@ -3,7 +3,14 @@
 import { z } from "zod/v3";
 import { requireCrmSession } from "@/lib/crm/session";
 import { prisma } from "@/lib/prisma";
-import { recordDialBusinessResult } from "./outcomes";
+import {
+  createDialDevicePairingCode,
+  revokeDialDevice,
+} from "./devices";
+import {
+  markDialAttemptDecisionMaker,
+  recordDialBusinessResult,
+} from "./outcomes";
 import {
   endDialSession,
   pauseDialSession,
@@ -13,6 +20,23 @@ import {
 
 const sessionIdSchema = z.string().cuid();
 const deviceIdSchema = z.string().cuid();
+
+export async function createDialDevicePairingCodeAction() {
+  const { session } = await requireCrmSession("crm.write");
+  return createDialDevicePairingCode(prisma, {
+    userId: session.user.id,
+  });
+}
+
+export async function revokeDialDeviceAction(input: {
+  deviceId: string;
+}) {
+  const { session } = await requireCrmSession("crm.write");
+  return revokeDialDevice(prisma, {
+    deviceId: deviceIdSchema.parse(input.deviceId),
+    byUserId: session.user.id,
+  });
+}
 
 export async function startDialSessionAction(input: {
   deviceId: string;
@@ -77,5 +101,15 @@ export async function recordDialBusinessResultAction(input: {
     commandId: z.string().cuid().parse(input.commandId),
     result: businessResultSchema.parse(input.result),
     reachedDecisionMaker: input.reachedDecisionMaker,
+  });
+}
+
+export async function markDialDecisionMakerAction(input: {
+  commandId: string;
+}) {
+  const { session } = await requireCrmSession("crm.write");
+  return markDialAttemptDecisionMaker(prisma, {
+    actorId: session.user.id,
+    commandId: z.string().cuid().parse(input.commandId),
   });
 }

@@ -15,6 +15,7 @@ import {
   Megaphone,
   BookText,
   Building2,
+  PhoneOutgoing,
 } from "lucide-react";
 import type { NavCounts } from "@/server/layout/nav-counts";
 import {
@@ -50,6 +51,7 @@ export const primaryNav: NavItem[] = [
     workspace: "customer",
   },
   { label: "企业档案", href: "/enterprise", icon: Building2 },
+  { label: "外呼", href: "/crm/call-console", icon: PhoneOutgoing },
   { label: "财务", href: "/finance", icon: CreditCard },
   { label: "报表", href: "/reports", icon: ChartColumn }
 ];
@@ -82,6 +84,12 @@ export function resolvePrimaryNav(
   user: RoleUser | null | undefined,
 ): NavItem[] {
   return primaryNav.flatMap((item) => {
+    if (
+      item.href === "/crm/call-console" &&
+      (!user || !hasCrmPermission(user, "crm.read"))
+    ) {
+      return [];
+    }
     if (item.workspace !== "customer") return [item];
     const href = customerWorkspaceHome(user);
     if (!href) return [];

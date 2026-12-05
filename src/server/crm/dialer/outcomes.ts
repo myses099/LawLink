@@ -365,3 +365,76 @@ export async function recordDialBusinessResult(
     },
   );
 }
+
+export async function markDialAttemptDecisionMaker(
+  prisma: PrismaClient,
+  input: {
+    actorId: string;
+    commandId: string;
+    now?: Date;
+  },
+) {
+  const now = input.now ?? new Date();
+  return prisma.$transaction(
+    async (tx) => {
+      await lockDialerStateTx(tx);
+      const command = await tx.crmDialCommand.findUnique({
+        where: { id: input.commandId },
+        select: {
+          id: true,
+          requestedById: true,
+          phoneNumberId: true,
+          attempt: {
+            select: {
+              id: true,
+              technicalResult: true,
+              reachedDecisionMaker: true,
+            },
+          },
+        },
+      });
+      if (!command) throw new ActionError("外呼指令不存在");
+      if (command.requestedById !== input.actorId) {
+        throw new ActionError("无权标记其他销售的通话结果");
+      }
+      if (command.attempt?.technicalResult !== "CONNECTED") {
+        throw new ActionError("仅已接通的通话可标记为负责人号码");
+      }
+      if (command.attempt.reachedDecisionMaker) {
+        return {
+          changed: false,
+          attemptId: command.attempt.id,
+        };
+      }
+      await tx.crmDialAttempt.update({
+        where: { id: command.attempt.id },
+        data: {
+          reachedDecisionMaker: true,
+          resultRecordedAt: now,
+        },
+      });
+      await tx.crmPhoneNumber.update({
+        where: { id: command.phoneNumberId },
+        data: {
+          role: "DECISION_MAKER",
+          sourceConfidence: 95,
+        },
+      });
+      await auditTx(tx, {
+        userId: input.actorId,
+        action: "CRM_DIAL_DECISION_MAKER",
+        targetType: "CrmDialAttempt",
+        targetId: command.attempt.id,
+        detail: { commandId: command.id },
+      });
+      return {
+        changed: true,
+        attemptId: command.attempt.id,
+      };
+    },
+    {
+      isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+      timeout: 15_000,
+    },
+  );
+}

@@ -1,0 +1,387 @@
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  startDialSessionAction: vi.fn(),
+  pauseDialSessionAction: vi.fn(),
+  resumeDialSessionAction: vi.fn(),
+  endDialSessionAction: vi.fn(),
+  confirmDialog: vi.fn(async () => true),
+  createDialDevicePairingCodeAction: vi.fn(),
+  revokeDialDeviceAction: vi.fn(),
+  recordDialBusinessResultAction: vi.fn(),
+  markDialDecisionMakerAction: vi.fn(),
+  refresh: vi.fn(),
+}));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: mocks.refresh }),
+}));
+vi.mock("@/components/patterns/confirm-dialog", () => ({
+  confirmDialog: mocks.confirmDialog,
+}));
+vi.mock("@/server/crm/dialer/actions", () => ({
+  startDialSessionAction: mocks.startDialSessionAction,
+  pauseDialSessionAction: mocks.pauseDialSessionAction,
+  resumeDialSessionAction: mocks.resumeDialSessionAction,
+  endDialSessionAction: mocks.endDialSessionAction,
+  createDialDevicePairingCodeAction:
+    mocks.createDialDevicePairingCodeAction,
+  revokeDialDeviceAction: mocks.revokeDialDeviceAction,
+  recordDialBusinessResultAction:
+    mocks.recordDialBusinessResultAction,
+  markDialDecisionMakerAction:
+    mocks.markDialDecisionMakerAction,
+}));
+
+import {
+  CallConsole,
+  type DialConsoleCall,
+  type DialConsoleSession,
+} from "@/app/(app)/crm/call-console/_components/call-console";
+import type { DialConsoleDevice } from "@/app/(app)/crm/call-console/_components/device-pairing";
+
+const DEVICE: DialConsoleDevice = {
+  id: "cmdevice00000000000000001",
+  name: "销售外呼手机",
+  platform: "ANDROID",
+  appVersion: "1.0.0",
+  online: true,
+  lastHeartbeatAt: "2026-12-07T03:00:00.000Z",
+};
+
+const SESSION: DialConsoleSession = {
+  id: "cmsession000000000000001",
+  deviceId: DEVICE.id,
+  status: "ACTIVE",
+  processedCount: 8,
+  connectedCount: 2,
+  wechatCount: 1,
+  pauseReason: null,
+};
+
+const CALL: DialConsoleCall = {
+  commandId: "cmcommand000000000000001",
+  clientName: "示例科技有限公司",
+  phoneMasked: "138****0001",
+  phoneLast4: "0001",
+  commandStatus: "DIALING",
+  technicalResult: null,
+  durationSeconds: 18,
+  reachedDecisionMaker: false,
+  businessResult: null,
+  permanentlyBlocked: false,
+  canMarkOutcome: false,
+};
+
+describe("电脑端自动外呼控制台", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.confirmDialog.mockResolvedValue(true);
+    mocks.recordDialBusinessResultAction.mockResolvedValue({
+      changed: true,
+    });
+    mocks.markDialDecisionMakerAction.mockResolvedValue({
+      changed: true,
+    });
+  });
+
+  it("显示设备在线状态、当前客户、脱敏号码、会话计数和控制按钮", () => {
+    render(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={SESSION}
+        call={CALL}
+      />,
+    );
+
+    expect(screen.getByText("手机在线")).toBeVisible();
+    expect(screen.getByText(/最近心跳/)).toBeVisible();
+    expect(screen.getByText("示例科技有限公司")).toBeVisible();
+    expect(screen.getByText("138****0001")).toBeVisible();
+    expect(screen.getByText("本次已处理")).toBeVisible();
+    expect(screen.getByText("8")).toBeVisible();
+    expect(screen.getByRole("button", { name: "暂停" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "结束" })).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: /拨号|拨打/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("手机离线时禁止继续，恢复在线后允许继续", () => {
+    const { rerender } = render(
+      <CallConsole
+        canWrite
+        devices={[{ ...DEVICE, online: false }]}
+        session={{ ...SESSION, status: "PAUSED" }}
+        call={null}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "继续" }),
+    ).toBeDisabled();
+
+    rerender(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={{ ...SESSION, status: "PAUSED" }}
+        call={null}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "继续" }),
+    ).toBeEnabled();
+  });
+
+  it("未选择在线手机时禁止开始自动外呼", () => {
+    render(
+      <CallConsole
+        canWrite
+        devices={[{ ...DEVICE, online: false }]}
+        session={null}
+        call={null}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "开始自动外呼" }),
+    ).toBeDisabled();
+  });
+
+  it("首次绑定手机并刷新后自动选中在线设备", () => {
+    const { rerender } = render(
+      <CallConsole
+        canWrite
+        devices={[]}
+        session={null}
+        call={null}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "开始自动外呼" }),
+    ).toBeDisabled();
+
+    rerender(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={null}
+        call={null}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "开始自动外呼" }),
+    ).toBeEnabled();
+  });
+
+  it("开始、暂停、继续和结束都调用对应服务动作", async () => {
+    mocks.startDialSessionAction.mockResolvedValue({});
+    mocks.pauseDialSessionAction.mockResolvedValue({});
+    mocks.resumeDialSessionAction.mockResolvedValue({});
+    mocks.endDialSessionAction.mockResolvedValue({});
+
+    const { rerender } = render(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={null}
+        call={null}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "开始自动外呼" }),
+    );
+    await waitFor(() =>
+      expect(mocks.startDialSessionAction).toHaveBeenCalledWith({
+        deviceId: DEVICE.id,
+      }),
+    );
+
+    rerender(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={SESSION}
+        call={null}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "暂停" }),
+    );
+    await waitFor(() =>
+      expect(mocks.pauseDialSessionAction).toHaveBeenCalledWith({
+        sessionId: SESSION.id,
+        pauseReason: "销售手动暂停",
+      }),
+    );
+
+    rerender(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={{ ...SESSION, status: "PAUSED" }}
+        call={null}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "继续" }),
+    );
+    await waitFor(() =>
+      expect(mocks.resumeDialSessionAction).toHaveBeenCalledWith({
+        sessionId: SESSION.id,
+      }),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "结束" }),
+    );
+    await waitFor(() =>
+      expect(mocks.endDialSessionAction).toHaveBeenCalledWith({
+        sessionId: SESSION.id,
+      }),
+    );
+  });
+
+  it("只读账号可查看状态，但不能控制会话、配对或撤销设备", () => {
+    render(
+      <CallConsole
+        canWrite={false}
+        devices={[DEVICE]}
+        session={null}
+        call={null}
+      />,
+    );
+
+    expect(screen.getByText("手机在线")).toBeVisible();
+    expect(
+      screen.getByText(/当前账号可查看外呼状态/),
+    ).toBeVisible();
+    for (const name of [
+      "开始自动外呼",
+      "生成配对码",
+      "刷新设备状态",
+      "撤销 销售外呼手机",
+    ]) {
+      expect(
+        screen.queryByRole("button", { name }),
+      ).not.toBeInTheDocument();
+    }
+  });
+
+  it("撤销设备先使用统一确认框，确认后再调用服务", async () => {
+    mocks.revokeDialDeviceAction.mockResolvedValue({});
+    render(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={null}
+        call={null}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "撤销 销售外呼手机",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(mocks.confirmDialog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "撤销销售外呼手机？",
+          confirmText: "撤销设备",
+          danger: true,
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(mocks.revokeDialDeviceAction).toHaveBeenCalledWith({
+        deviceId: DEVICE.id,
+      }),
+    );
+  });
+
+  it("60 秒微信暂停时一键标记结果和负责人", async () => {
+    render(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={{ ...SESSION, status: "PAUSED_WECHAT" }}
+        call={{
+          ...CALL,
+          commandStatus: "COMPLETED",
+          technicalResult: "CONNECTED",
+          durationSeconds: 63,
+          canMarkOutcome: true,
+        }}
+      />,
+    );
+
+    expect(screen.getByText("接通后快捷处理")).toBeVisible();
+    for (const label of [
+      "已加微信",
+      "客户拒绝",
+      "投诉",
+      "这是负责人",
+      "继续跟进",
+    ]) {
+      expect(
+        screen.getByRole("button", { name: label }),
+      ).toBeVisible();
+    }
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "已加微信" }),
+    );
+    await waitFor(() =>
+      expect(
+        mocks.recordDialBusinessResultAction,
+      ).toHaveBeenCalledWith({
+        commandId: CALL.commandId,
+        result: "WECHAT_ADDED",
+      }),
+    );
+    const decisionMakerButton = screen.getByRole("button", {
+      name: "这是负责人",
+    });
+    await waitFor(() =>
+      expect(decisionMakerButton).toBeEnabled(),
+    );
+    fireEvent.click(decisionMakerButton);
+    await waitFor(() =>
+      expect(
+        mocks.markDialDecisionMakerAction,
+      ).toHaveBeenCalledWith({
+        commandId: CALL.commandId,
+      }),
+    );
+  });
+
+  it("永久禁呼或成交客户不显示外呼入口", () => {
+    render(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={{ ...SESSION, status: "PAUSED" }}
+        call={{
+          ...CALL,
+          permanentlyBlocked: true,
+          commandStatus: "COMPLETED",
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByText(/系统不展示外呼入口/),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /拨号|拨打/ }),
+    ).not.toBeInTheDocument();
+  });
+});

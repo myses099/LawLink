@@ -15,7 +15,10 @@ import {
   hashDialDeviceToken,
   revokeDialDevice,
 } from "@/server/crm/dialer/devices";
-import { recordDialBusinessResult } from "@/server/crm/dialer/outcomes";
+import {
+  markDialAttemptDecisionMaker,
+  recordDialBusinessResult,
+} from "@/server/crm/dialer/outcomes";
 import {
   endDialSession,
   pauseDialSession,
@@ -693,6 +696,46 @@ describe.skipIf(!configuredUrl)(
           where: { salesLeadId: preowned.lead.id },
         }),
       ).toBe(1);
+      await markDialAttemptDecisionMaker(prisma, {
+        actorId: actor.id,
+        commandId: preownedCommand.id,
+        now: new Date(NOW.getTime() + 21_000),
+      });
+      await expect(
+        markDialAttemptDecisionMaker(prisma, {
+          actorId: actor.id,
+          commandId: preownedCommand.id,
+          now: new Date(NOW.getTime() + 22_000),
+        }),
+      ).resolves.toMatchObject({ changed: false });
+      expect(
+        await prisma.crmDialAttempt.findUnique({
+          where: { commandId: preownedCommand.id },
+          select: { id: true, reachedDecisionMaker: true },
+        }),
+      ).toMatchObject({ reachedDecisionMaker: true });
+      const decisionMakerAttempt =
+        await prisma.crmDialAttempt.findUniqueOrThrow({
+          where: { commandId: preownedCommand.id },
+          select: { id: true },
+        });
+      expect(
+        await prisma.auditLog.count({
+          where: {
+            action: "CRM_DIAL_DECISION_MAKER",
+            targetId: decisionMakerAttempt.id,
+          },
+        }),
+      ).toBe(1);
+      expect(
+        await prisma.crmPhoneNumber.findUniqueOrThrow({
+          where: { id: preowned.phone.id },
+          select: { role: true, sourceConfidence: true },
+        }),
+      ).toEqual({
+        role: "DECISION_MAKER",
+        sourceConfidence: 95,
+      });
       await endDialSession(prisma, {
         actorId: actor.id,
         sessionId: preownedCommand.sessionId,

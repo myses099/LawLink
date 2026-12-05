@@ -1,0 +1,387 @@
+"use client";
+
+import { useEffect, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import {
+  CirclePause,
+  CirclePlay,
+  PhoneCall,
+  PhoneOff,
+  TimerReset,
+  UserRound,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { ActionError, actionErrorMessage } from "@/lib/action-error";
+import {
+  CRM_DIAL_COMMAND_STATUS_LABELS,
+  CRM_DIAL_SESSION_STATUS_LABELS,
+  CRM_DIAL_TECHNICAL_RESULT_LABELS,
+  type CrmDialCommandStatus,
+  type CrmDialSessionStatus,
+  type CrmDialTechnicalResult,
+} from "@/lib/crm/dialer/constants";
+import {
+  endDialSessionAction,
+  pauseDialSessionAction,
+  resumeDialSessionAction,
+  startDialSessionAction,
+} from "@/server/crm/dialer/actions";
+import {
+  DevicePairing,
+  type DialConsoleDevice,
+} from "./device-pairing";
+import { OutcomeStrip } from "./outcome-strip";
+
+export type DialConsoleSession = {
+  id: string;
+  deviceId: string;
+  status: CrmDialSessionStatus;
+  processedCount: number;
+  connectedCount: number;
+  wechatCount: number;
+  pauseReason: string | null;
+};
+
+export type DialConsoleCall = {
+  commandId: string;
+  clientName: string;
+  phoneMasked: string;
+  phoneLast4: string;
+  commandStatus: CrmDialCommandStatus;
+  technicalResult: CrmDialTechnicalResult | null;
+  durationSeconds: number;
+  reachedDecisionMaker: boolean;
+  businessResult: string | null;
+  permanentlyBlocked: boolean;
+  canMarkOutcome: boolean;
+};
+
+function errorMessage(caught: unknown, fallback: string) {
+  return caught instanceof ActionError
+    ? caught.message
+    : actionErrorMessage(caught) || fallback;
+}
+
+export function CallConsole({
+  canWrite,
+  devices,
+  session,
+  call,
+}: {
+  canWrite: boolean;
+  devices: DialConsoleDevice[];
+  session: DialConsoleSession | null;
+  call: DialConsoleCall | null;
+}) {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  const firstOnline =
+    devices.find((device) => device.online)?.id ??
+    devices[0]?.id ??
+    "";
+  const [deviceId, setDeviceId] = useState(
+    session?.deviceId ?? firstOnline,
+  );
+  const [error, setError] = useState("");
+  const selectedDevice = devices.find(
+    (device) => device.id === deviceId,
+  );
+  const deviceOnline = Boolean(selectedDevice?.online);
+
+  useEffect(() => {
+    if (session?.deviceId) {
+      if (deviceId !== session.deviceId) {
+        setDeviceId(session.deviceId);
+      }
+      return;
+    }
+    if (devices.some((device) => device.id === deviceId)) {
+      return;
+    }
+    setDeviceId(
+      devices.find((device) => device.online)?.id ??
+        devices[0]?.id ??
+        "",
+    );
+  }, [deviceId, devices, session?.deviceId]);
+
+  useEffect(() => {
+    if (session || call?.canMarkOutcome) {
+      const timer = window.setInterval(
+        () => router.refresh(),
+        2_000,
+      );
+      return () => window.clearInterval(timer);
+    }
+  }, [call?.canMarkOutcome, router, session]);
+
+  function run(action: () => Promise<unknown>, fallback: string) {
+    setError("");
+    startTransition(async () => {
+      try {
+        await action();
+        router.refresh();
+      } catch (caught) {
+        setError(errorMessage(caught, fallback));
+      }
+    });
+  }
+
+  function start() {
+    if (!deviceId) {
+      setError("请先选择一台在线的外呼手机");
+      return;
+    }
+    run(
+      () => startDialSessionAction({ deviceId }),
+      "外呼启动失败，请稍后重试",
+    );
+  }
+
+  const sessionLabel = session
+    ? CRM_DIAL_SESSION_STATUS_LABELS[session.status]
+    : "未开始";
+  const callLabel = call
+    ? CRM_DIAL_COMMAND_STATUS_LABELS[call.commandStatus]
+    : "等待下发";
+
+  return (
+    <div className="space-y-4">
+      <section className="card">
+        <div className="panel-head">
+          <div className="panel-title">
+            <PhoneCall className="ic" aria-hidden="true" />
+            <span>外呼手机</span>
+          </div>
+          <span
+            className={
+              deviceOnline
+                ? "rounded-full bg-[var(--teal-soft)] px-2.5 py-1 text-xs font-medium text-[var(--teal)]"
+                : "rounded-full bg-[var(--bg-sunken)] px-2.5 py-1 text-xs font-medium text-[var(--t-muted)]"
+            }
+          >
+            {deviceOnline ? "手机在线" : "手机离线"}
+          </span>
+        </div>
+        <div className="panel-body space-y-4">
+          {devices.length > 1 ? (
+            <label className="block text-xs text-[var(--t-muted)]">
+              外呼手机
+              <select
+                aria-label="外呼手机"
+                value={deviceId}
+                onChange={(event) => setDeviceId(event.target.value)}
+                className="mt-1 min-h-11 w-full rounded-[9px] border border-[var(--bd-default)] bg-card px-3 text-sm text-foreground"
+              >
+                {devices.map((device) => (
+                  <option key={device.id} value={device.id}>
+                    {device.name} · {device.online ? "在线" : "离线"}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+
+          <div className="flex flex-wrap gap-2">
+            {canWrite && !session ? (
+              <Button
+                type="button"
+                size="lg"
+                disabled={pending || !deviceOnline}
+                onClick={start}
+              >
+                <CirclePlay aria-hidden="true" />
+                开始自动外呼
+              </Button>
+            ) : null}
+            {canWrite && session?.status === "ACTIVE" ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pending}
+                onClick={() =>
+                  run(
+                    () =>
+                      pauseDialSessionAction({
+                        sessionId: session.id,
+                        pauseReason: "销售手动暂停",
+                      }),
+                    "暂停失败，请稍后重试",
+                  )
+                }
+              >
+                <CirclePause aria-hidden="true" />
+                暂停
+              </Button>
+            ) : null}
+            {canWrite &&
+            (session?.status === "PAUSED" ||
+              session?.status === "PAUSED_WECHAT") ? (
+              <Button
+                type="button"
+                disabled={pending || !deviceOnline}
+                onClick={() =>
+                  run(
+                    () =>
+                      resumeDialSessionAction({
+                        sessionId: session.id,
+                      }),
+                    "继续失败，请确认手机在线",
+                  )
+                }
+              >
+                <TimerReset aria-hidden="true" />
+                继续
+              </Button>
+            ) : null}
+            {canWrite && session ? (
+              <Button
+                type="button"
+                variant="danger"
+                disabled={pending}
+                onClick={() =>
+                  run(
+                    () =>
+                      endDialSessionAction({
+                        sessionId: session.id,
+                      }),
+                    "结束失败，请先处理当前通话",
+                  )
+                }
+              >
+                <PhoneOff aria-hidden="true" />
+                结束
+              </Button>
+            ) : null}
+          </div>
+
+          {!deviceOnline ? (
+            <p className="rounded-[9px] border border-[var(--amber-line)] bg-[var(--amber-bg)] px-3 py-2 text-xs text-[var(--t-secondary)]">
+              手机离线时不能开始或继续外呼，请保持外呼 App 联网并开启前台服务。
+            </p>
+          ) : null}
+          {!canWrite ? (
+            <p className="text-xs text-[var(--t-muted)]">
+              当前账号可查看外呼状态，但没有控制权限。
+            </p>
+          ) : null}
+          {error ? (
+            <p role="alert" className="text-sm text-[var(--red)]">
+              {error}
+            </p>
+          ) : null}
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="panel-head">
+          <div className="panel-title">
+            <UserRound className="ic" aria-hidden="true" />
+            <span>当前外呼</span>
+          </div>
+          <span className="text-xs text-[var(--t-muted)]">
+            会话：{sessionLabel}
+          </span>
+        </div>
+        <div className="panel-body space-y-4">
+          {call ? (
+            <>
+              <div className="rounded-[12px] border border-[var(--bd-default)] bg-[var(--bg-sunken)] p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-lg font-semibold text-foreground">
+                      {call.clientName}
+                    </p>
+                    <p className="mt-1 font-mono text-sm text-[var(--t-secondary)]">
+                      {call.phoneMasked}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-sm font-medium text-foreground">
+                      {callLabel}
+                    </p>
+                    <p className="mt-1 text-xs text-[var(--t-muted)]">
+                      {call.technicalResult
+                        ? CRM_DIAL_TECHNICAL_RESULT_LABELS[
+                            call.technicalResult
+                          ]
+                        : "等待手机回报"}
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-xs text-[var(--t-muted)]">
+                  <span>手机尾号 {call.phoneLast4}</span>
+                  <span>通话 {call.durationSeconds} 秒</span>
+                  {call.reachedDecisionMaker ? (
+                    <span className="font-medium text-[var(--teal)]">
+                      负责人号码
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              {call.permanentlyBlocked ? (
+                <p className="rounded-[9px] border border-[var(--red-line)] bg-[var(--red-bg)] px-3 py-2 text-xs text-[var(--red)]">
+                  该客户已成交、已有案件/收案或永久禁呼，系统不展示外呼入口，也不会再次自动拨打。
+                </p>
+              ) : null}
+              {call.canMarkOutcome ? (
+                <OutcomeStrip
+                  commandId={call.commandId}
+                  reachedDecisionMaker={call.reachedDecisionMaker}
+                />
+              ) : null}
+            </>
+          ) : (
+            <div className="rounded-[10px] border border-dashed border-[var(--bd-default)] px-4 py-10 text-center">
+              <PhoneCall
+                aria-hidden="true"
+                className="mx-auto text-[var(--t-faint)]"
+                size={26}
+              />
+              <p className="mt-2 text-sm font-medium text-foreground">
+                暂无正在外呼的客户
+              </p>
+              <p className="mt-1 text-xs text-[var(--t-muted)]">
+                启动后，系统会从符合规则的公海客户中自动选择手机号。
+              </p>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {[
+          ["本次已处理", session?.processedCount ?? 0],
+          ["接通", session?.connectedCount ?? 0],
+          ["微信暂停", session?.wechatCount ?? 0],
+          ["待标记结果", call?.canMarkOutcome ? 1 : 0],
+        ].map(([label, value]) => (
+          <div
+            key={String(label)}
+            className="rounded-[11px] border border-[var(--bd-default)] bg-card p-3"
+          >
+            <p className="text-xs text-[var(--t-muted)]">{label}</p>
+            <p className="mt-1 text-2xl font-semibold text-foreground">
+              {value}
+            </p>
+          </div>
+        ))}
+      </section>
+
+      <section className="card">
+        <div className="panel-head">
+          <div className="panel-title">
+            <PhoneCall className="ic" aria-hidden="true" />
+            <span>设备配对与状态</span>
+          </div>
+        </div>
+        <div className="panel-body">
+          <DevicePairing
+            devices={devices}
+            canWrite={canWrite}
+          />
+        </div>
+      </section>
+    </div>
+  );
+}
