@@ -3,7 +3,7 @@
 > 更新：2026-12-06  
 > 分支：`feature/crm-desktop-dialer-phase1`  
 > 代码基线：`9fd85a7`、Android 复核修复 `99bd696`、暂停可信度修复
-> `12a6ad7`、掉线收敛修复 `f003f9f`
+> `12a6ad7`、掉线收敛修复 `f003f9f`、长通话保活修复 `dc356bb`
 > 生产状态：未部署、未迁移、未修改生产数据
 
 ## 1. 交付范围
@@ -46,6 +46,7 @@
 | `99bd696` | 安卓状态机、后台拨号、暂停恢复和安全复核修复 |
 | `12a6ad7` | 取消非接通自动暂停、可信时长校验、副卡与备份修复 |
 | `f003f9f` | 60 秒人工确认、协议失败关闭、掉线指令收敛和测试 APK CI |
+| `dc356bb` | 活动指令心跳保活、网络中断长通话保护与恢复时间修正 |
 
 ## 3. 自动验证结果
 
@@ -116,7 +117,7 @@ CRM_DIALER_E2E=PASS
 - 调试 APK：
   `D:\LawLinkAndroidBuild\app\outputs\apk\debug\app-debug.apk`
 - APK SHA-256：
-  `9BFAB00A4502F2D20A60FE6BE42446B23BAD61D501E247C835C4A081F6F59018`
+  `C5A7CE59428D7FCFEFF5C0DED4DFFA4DBE76EA4060BAC9FEE6102859CC6CF55D`
 
 APK 验证：
 
@@ -134,6 +135,8 @@ APK 验证：
 - 长通话使用独立心跳线程，电脑端不会因主轮询线程正在通话而误判离线。
 - 设备离线超过 2 分钟后恢复心跳时，服务端会收敛悬挂指令为失败结果，并把
   会话暂停为 `DEVICE_OFFLINE`，不会继续静默自动外呼。
+- 手机心跳携带当前活动指令 ID；网络中断后通话仍继续时不会触发掉线收敛。
+  `CALL_ENDED` 恢复会保留原始挂断时间，不使用恢复时刻覆盖审计时间。
 - 应用自声明权限为八项；APK 另含 AndroidX 自动生成的签名级
   `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，不是用户隐私权限。
 - 无通讯录、短信、录音权限。
