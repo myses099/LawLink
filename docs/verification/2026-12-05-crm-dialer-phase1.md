@@ -2,7 +2,8 @@
 
 > 更新：2026-12-06  
 > 分支：`feature/crm-desktop-dialer-phase1`  
-> 代码基线：`9fd85a7`、Android 复核修复 `99bd696`、暂停可信度修复 `12a6ad7`
+> 代码基线：`9fd85a7`、Android 复核修复 `99bd696`、暂停可信度修复
+> `12a6ad7`、掉线收敛修复 `f003f9f`
 > 生产状态：未部署、未迁移、未修改生产数据
 
 ## 1. 交付范围
@@ -13,6 +14,7 @@
 - 手机设备一次性配对、撤销、在线状态与最近心跳。
 - 销售会话开始、暂停、继续和结束。
 - 通话达到 60 秒后的人工确认提示，以及确认后的快捷结果和暂停。
+- “暂未加成功”会保持暂停，销售处理后再手动继续，不会继续自动拨下一条。
 - 接通后领取客户、创建默认跟进和企业 24 小时冷却。
 - 已加微信 14 天、明确拒绝 90 天、投诉/收案/案件/成交永久禁呼。
 - 员工级企业锁、号码级和企业级频控。
@@ -43,12 +45,13 @@
 | `9fd85a7` | PostgreSQL 端到端、迁移预检和一期验收 |
 | `99bd696` | 安卓状态机、后台拨号、暂停恢复和安全复核修复 |
 | `12a6ad7` | 取消非接通自动暂停、可信时长校验、副卡与备份修复 |
+| `f003f9f` | 60 秒人工确认、协议失败关闭、掉线指令收敛和测试 APK CI |
 
 ## 3. 自动验证结果
 
 ### 3.1 桌面端与业务单元/组件
 
-- 全量 Vitest：`2500 passed`、`93 skipped`；`232` 个测试文件通过、
+- 全量 Vitest：`2501 passed`、`94 skipped`；`232` 个测试文件通过、
   `11` 个测试文件跳过。
 - 覆盖权限、在线门禁、当前/待处理双通话、60 秒四项操作、负责人后补、
   只读账号、导航、迟到事件、投诉、会话隔离、暂停会话恢复和 Android 契约。
@@ -70,9 +73,9 @@
 | `crm-dialer-session-cursor.postgres.test.ts` | 3 |
 | `crm-dialer-global-order.postgres.test.ts` | 1 |
 | `crm-dialer-global-order-command.postgres.test.ts` | 1 |
-| `crm-dialer-session-outcomes.postgres.test.ts` | 10 |
-| `crm-dialer.postgres.test.ts` | 5 |
-| **合计** | **95** |
+| `crm-dialer-session-outcomes.postgres.test.ts` | 11 |
+| `crm-dialer.postgres.test.ts` | 6 |
+| **合计** | **97** |
 
 运行后结果：
 
@@ -97,22 +100,23 @@ CRM_DIALER_E2E=PASS
 
 结果：
 
-- Android JUnit：19 passed、0 failed、0 error。
+- Android JUnit：21 passed、0 failed、0 error。
   - `CallLogMatcherTest`：9 passed。
   - `CallMonitorPolicyTest`：2 passed。
   - `CallTimingTest`：2 passed。
-  - `DialerApiTest`：1 passed。
+  - `DialerApiTest`：3 passed。
   - `DialErrorPolicyTest`：4 passed。
   - Android 样板单测：1 passed。
 - Android Lint：0 error、14 个 Capacitor 模板资源 warning。
 - `assembleDebug`：通过。
 - `assembleDebugAndroidTest`：通过。
 - GitHub Actions 已增加独立 `Android Dialer` job，执行 JUnit、Lint、APK
-  构建并上传调试包；本轮在本地完成同等命令，Actions 首跑仍需推送后确认。
+  和 AndroidTest APK 构建并上传两个产物；本轮在本地完成同等命令，Actions
+  首跑仍需推送后确认。
 - 调试 APK：
   `D:\LawLinkAndroidBuild\app\outputs\apk\debug\app-debug.apk`
 - APK SHA-256：
-  `7405F7855941481F763565C4B379F0AD73055868B99E5F4EC1DBDB6E4575EE5A`
+  `9BFAB00A4502F2D20A60FE6BE42446B23BAD61D501E247C835C4A081F6F59018`
 
 APK 验证：
 
@@ -126,7 +130,10 @@ APK 验证：
 - 客户端补传的结束时间和 CallLog 真实时长会与服务端时间窗口交叉校验；
   断网补传不会把网络等待时间算进通话时长。
 - CallLog 的副卡字段显式处理 SQL `NULL` 与无效 SIM，不会把未知归属当成卡 0。
+- 200 响应中的空命令、错误命令类型和未知状态按协议错误失败关闭，不会高频空转。
 - 长通话使用独立心跳线程，电脑端不会因主轮询线程正在通话而误判离线。
+- 设备离线超过 2 分钟后恢复心跳时，服务端会收敛悬挂指令为失败结果，并把
+  会话暂停为 `DEVICE_OFFLINE`，不会继续静默自动外呼。
 - 应用自声明权限为八项；APK 另含 AndroidX 自动生成的签名级
   `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，不是用户隐私权限。
 - 无通讯录、短信、录音权限。
