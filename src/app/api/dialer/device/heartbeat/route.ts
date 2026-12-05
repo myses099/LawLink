@@ -17,6 +17,13 @@ export const runtime = "nodejs";
 const heartbeatSchema = z.object({
   deviceId: z.string().trim().min(1).max(128),
   appVersion: z.string().trim().max(50).optional(),
+  activeCommandId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .optional()
+    .nullable(),
 });
 
 export async function POST(request: Request) {
@@ -51,6 +58,7 @@ export async function POST(request: Request) {
       await recoverStaleActiveDialCommand(prisma, {
         deviceId: parsed.data.deviceId,
         token,
+        activeCommandId: parsed.data.activeCommandId,
         hooks: createDialerCommandHooks(),
       });
     const result = await recordDialDeviceHeartbeat(prisma, {

@@ -149,7 +149,10 @@ describe("外呼设备与指令 API", () => {
     const missingToken = await heartbeat(
       jsonRequest(
         "https://firm.test/api/dialer/device/heartbeat",
-        { deviceId: DEVICE_ID, appVersion: "1.0.0" },
+        {
+          deviceId: DEVICE_ID,
+          appVersion: "1.0.0",
+        },
       ),
     );
     expect(missingToken.status).toBe(401);
@@ -187,7 +190,11 @@ describe("外呼设备与指令 API", () => {
     const response = await heartbeat(
       jsonRequest(
         "https://firm.test/api/dialer/device/heartbeat",
-        { deviceId: DEVICE_ID, appVersion: "1.0.0" },
+        {
+          deviceId: DEVICE_ID,
+          appVersion: "1.0.0",
+          activeCommandId: "command-active",
+        },
         { token: TOKEN },
       ),
     );
@@ -203,6 +210,7 @@ describe("外呼设备与指令 API", () => {
       expect.objectContaining({
         deviceId: DEVICE_ID,
         token: TOKEN,
+        activeCommandId: "command-active",
       }),
     );
   });

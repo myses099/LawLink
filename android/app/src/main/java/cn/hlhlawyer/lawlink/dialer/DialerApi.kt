@@ -112,13 +112,21 @@ class DialerApi(serverUrl: String) {
         )
     }
 
-    fun heartbeat(credentials: DeviceCredentials, appVersion: String) {
+    fun heartbeat(
+        credentials: DeviceCredentials,
+        appVersion: String,
+        activeCommandId: String? = null,
+    ) {
+        val body = JSONObject()
+            .put("deviceId", credentials.deviceId)
+            .put("appVersion", appVersion)
+        activeCommandId?.let {
+            body.put("activeCommandId", it)
+        }
         postJson(
             path = "/api/dialer/device/heartbeat",
             token = credentials.token,
-            body = JSONObject()
-                .put("deviceId", credentials.deviceId)
-                .put("appVersion", appVersion),
+            body = body,
         )
     }
 

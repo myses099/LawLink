@@ -163,6 +163,8 @@ describe("Android 外呼终端工程契约", () => {
     expect(api).toContain("uri.rawUserInfo != null");
     expect(api).toContain("uri.rawQuery != null");
     expect(api).toContain("uri.rawFragment != null");
+    expect(api).toContain("activeCommandId");
+    expect(service).toContain("activeCommandId.set(command.id)");
     const plugin = read(
       "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerPlugin.kt",
     );

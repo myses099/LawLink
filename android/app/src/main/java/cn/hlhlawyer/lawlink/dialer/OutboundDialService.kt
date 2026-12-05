@@ -29,6 +29,7 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 @Suppress("DEPRECATION")
 class OutboundDialService : Service() {
@@ -37,6 +38,7 @@ class OutboundDialService : Service() {
     private val heartbeatExecutor: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor()
     private val heartbeatLock = Any()
+    private val activeCommandId = AtomicReference<String?>(null)
     private var callHeartbeatFuture: ScheduledFuture<*>? = null
     private lateinit var secureStore: DialerSecureStore
     private lateinit var telephonyManager: TelephonyManager
@@ -103,6 +105,7 @@ class OutboundDialService : Service() {
                         api.heartbeat(
                             credentials,
                             BuildConfig.VERSION_NAME,
+                            activeCommandId.get(),
                         )
                         lastHeartbeatAt = now
                     }
@@ -170,6 +173,7 @@ class OutboundDialService : Service() {
     ) {
         ensurePhonePermissions()
         updateNotification("正在执行外呼任务")
+        activeCommandId.set(command.id)
         startCallHeartbeat(api, credentials)
         try {
             when (command.status) {
@@ -205,6 +209,7 @@ class OutboundDialService : Service() {
             }
         } finally {
             stopCallHeartbeat()
+            activeCommandId.compareAndSet(command.id, null)
         }
     }
 
@@ -620,6 +625,7 @@ class OutboundDialService : Service() {
                             api.heartbeat(
                                 credentials,
                                 BuildConfig.VERSION_NAME,
+                                activeCommandId.get(),
                             )
                         }.onFailure { error ->
                             if (

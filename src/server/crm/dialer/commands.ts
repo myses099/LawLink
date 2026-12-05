@@ -957,6 +957,7 @@ export async function recoverStaleActiveDialCommand(
   input: {
     deviceId: string;
     token: string;
+    activeCommandId?: string | null;
     now?: Date;
     hooks?: DialerCommandHooks;
   },
@@ -987,16 +988,27 @@ export async function recoverStaleActiveDialCommand(
       },
     },
     orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
-    select: { id: true },
+    select: {
+      id: true,
+      status: true,
+      callEndedAt: true,
+    },
   });
   if (!command) return null;
+  if (input.activeCommandId?.trim() === command.id) {
+    return null;
+  }
   return completeDialCommand(prisma, {
     deviceId: device.id,
     token: input.token,
     commandId: command.id,
     technicalResult: "FAILED",
     startedAt: null,
-    endedAt: now,
+    endedAt:
+      command.status === "CALL_ENDED" &&
+      command.callEndedAt
+        ? command.callEndedAt
+        : now,
     durationSeconds: 0,
     failureCode: "DEVICE_RECONNECT_TIMEOUT",
     now,

@@ -557,12 +557,43 @@ describe.skipIf(!configuredUrl)(
         },
       });
 
+      await expect(
+        recoverStaleActiveDialCommand(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          activeCommandId: command.id,
+          now: NOW,
+          hooks: createDialerCommandHooks(),
+        }),
+      ).resolves.toBeNull();
+      expect(
+        await prisma.crmDialCommand.findUniqueOrThrow({
+          where: { id: command.id },
+          select: { status: true },
+        }),
+      ).toEqual({ status: "DIALING" });
+
+      const realEndedAt = new Date(
+        NOW.getTime() + 30_000,
+      );
+      await progressDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        event: "CALL_ENDED",
+        endedAt: realEndedAt,
+        now: realEndedAt,
+        hooks: createDialerCommandHooks(),
+      });
+      const recoveryNow = new Date(
+        NOW.getTime() + 3 * 60_000,
+      );
       const recovered = await recoverStaleActiveDialCommand(
         prisma,
         {
           deviceId: device.id,
           token: device.token,
-          now: NOW,
+          now: recoveryNow,
           hooks: createDialerCommandHooks(),
         },
       );
@@ -581,11 +612,13 @@ describe.skipIf(!configuredUrl)(
           where: { commandId: command.id },
           select: {
             technicalResult: true,
+            endedAt: true,
             durationSeconds: true,
           },
         }),
       ).toEqual({
         technicalResult: "FAILED",
+        endedAt: realEndedAt,
         durationSeconds: 0,
       });
       expect(
