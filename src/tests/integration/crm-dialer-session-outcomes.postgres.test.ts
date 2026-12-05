@@ -548,6 +548,14 @@ describe.skipIf(!configuredUrl)(
       const actor = await createActor();
       const other = await createActor();
       const device = await createDevice(actor.id, "领取冲突手机");
+      await prisma.salesLead.updateMany({
+        where: { poolStatus: "POOL" },
+        data: {
+          poolStatus: "OWNED",
+          ownerId: actor.id,
+          poolEnteredAt: null,
+        },
+      });
 
       const taken = await createCandidate({
         actorId: actor.id,
@@ -555,6 +563,7 @@ describe.skipIf(!configuredUrl)(
         phone: "13900001007",
       });
       const takenCommand = await getCommand(actor.id, device);
+      expect(takenCommand.clientId).toBe(taken.client.id);
       await ackDialCommand(prisma, {
         deviceId: device.id,
         token: device.token,
@@ -633,6 +642,7 @@ describe.skipIf(!configuredUrl)(
         phone: "13900001008",
       });
       const preownedCommand = await getCommand(actor.id, device);
+      expect(preownedCommand.clientId).toBe(preowned.client.id);
       await ackDialCommand(prisma, {
         deviceId: device.id,
         token: device.token,
