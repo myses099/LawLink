@@ -253,6 +253,28 @@ async function cleanupExpiredPendingCommandsGlobalTx(
   `);
 }
 
+async function expireExpiredPendingCommandsForDeviceTx(
+  tx: Prisma.TransactionClient,
+  deviceId: string,
+  now: Date,
+) {
+  await tx.$queryRaw(Prisma.sql`
+    WITH expired AS (
+      UPDATE "CrmDialCommand"
+      SET
+        "status" = 'EXPIRED',
+        "updatedAt" = ${now}
+      WHERE
+        "status" = 'PENDING'
+        AND "expiresAt" <= ${now}
+        AND "deviceId" = ${deviceId}
+      RETURNING "id"
+    )
+    DELETE FROM "CrmCompanyLease"
+    WHERE "commandId" IN (SELECT "id" FROM expired)
+  `);
+}
+
 async function loadCommandForUpdateTx(
   tx: Prisma.TransactionClient,
   commandId: string,
@@ -311,12 +333,25 @@ async function markExpiredPendingCommandTx(
 async function loadActiveCommandTx(
   tx: Prisma.TransactionClient,
   device: AuthenticatedDialDevice,
+  now: Date,
 ) {
   return tx.crmDialCommand.findFirst({
     where: {
       deviceId: device.id,
       requestedById: device.userId,
-      status: { in: ACTIVE_COMMAND_STATUSES },
+      OR: [
+        {
+          status: "PENDING",
+          expiresAt: { gt: now },
+        },
+        {
+          status: {
+            in: ACTIVE_COMMAND_STATUSES.filter(
+              (status) => status !== "PENDING",
+            ),
+          },
+        },
+      ],
       session: {
         deviceId: device.id,
         startedById: device.userId,
@@ -412,7 +447,6 @@ export async function getNextDialCommand(
   const startedAt = clock().getTime();
   let rounds = 0;
   let busyAttempts = 0;
-  let candidateLeadOffset = 0;
 
   while (rounds < maxRounds) {
     if (input.signal?.aborted) return null;
@@ -437,12 +471,21 @@ export async function getNextDialCommand(
             now: attemptNow,
             lock: true,
           });
+          await expireExpiredPendingCommandsForDeviceTx(
+            tx,
+            device.id,
+            attemptNow,
+          );
           await cleanupExpiredPendingCommandsGlobalTx(
             tx,
             attemptNow,
           );
 
-          const active = await loadActiveCommandTx(tx, device);
+          const active = await loadActiveCommandTx(
+            tx,
+            device,
+            attemptNow,
+          );
           if (active) {
             return {
               kind: "command" as const,
@@ -463,7 +506,7 @@ export async function getNextDialCommand(
               { startedAt: "desc" },
               { id: "asc" },
             ],
-            select: { id: true },
+            select: { id: true, candidateOffset: true },
           });
           if (!session) {
             return {
@@ -489,7 +532,13 @@ export async function getNextDialCommand(
           const snapshot = await queryDialCandidates(tx, {
             now: attemptNow,
             leadLimit: input.candidateLeadLimit,
-            leadOffset: candidateLeadOffset,
+            leadOffset: session.candidateOffset,
+          });
+          const nextCandidateOffset =
+            snapshot.nextLeadOffset ?? 0;
+          await tx.crmDialSession.update({
+            where: { id: session.id },
+            data: { candidateOffset: nextCandidateOffset },
           });
           const candidate = snapshot.candidates[0];
           if (!candidate) {
@@ -582,14 +631,9 @@ export async function getNextDialCommand(
     }
     if (
       attempt.kind === "empty" &&
-      attempt.nextLeadOffset !== null &&
-      attempt.nextLeadOffset !== candidateLeadOffset
+      attempt.nextLeadOffset !== null
     ) {
-      candidateLeadOffset = attempt.nextLeadOffset;
       continue;
-    }
-    if (attempt.kind !== "retry") {
-      candidateLeadOffset = 0;
     }
 
     const elapsed = clock().getTime() - startedAt;

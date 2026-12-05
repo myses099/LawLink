@@ -512,13 +512,14 @@ describe("外呼指令状态机", () => {
 describe("外呼长轮询", () => {
   it("每轮候选前执行一次全局有界过期清理", async () => {
     const queryRaw = vi.fn().mockResolvedValue([]);
+    const findActiveCommand = vi.fn().mockResolvedValue(null);
     const tx = {
       $queryRaw: queryRaw,
       crmDialDevice: {
         findUnique: vi.fn().mockResolvedValue(deviceRow()),
       },
       crmDialCommand: {
-        findFirst: vi.fn().mockResolvedValue(null),
+        findFirst: findActiveCommand,
       },
       crmDialSession: {
         findFirst: vi.fn().mockResolvedValue(null),
@@ -552,7 +553,8 @@ describe("外呼长轮询", () => {
       .find((sql) =>
         (sql?.strings?.join("") ?? "").includes(
           'UPDATE "CrmDialCommand"',
-        ),
+        ) &&
+        (sql?.strings?.join("") ?? "").includes("LIMIT"),
       );
     const cleanupText = cleanupSql?.strings?.join("") ?? "";
     expect(cleanupText).toContain(
@@ -564,6 +566,18 @@ describe("外呼长轮询", () => {
     );
     expect(cleanupText).not.toContain('"deviceId" =');
     expect(cleanupText).not.toContain('"companyKey" =');
+    expect(findActiveCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: expect.arrayContaining([
+            {
+              status: "PENDING",
+              expiresAt: { gt: NOW },
+            },
+          ]),
+        }),
+      }),
+    );
   });
 
   it("使用注入时钟验证 25 秒上限、2 秒退避和最大轮次", async () => {

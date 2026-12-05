@@ -21,6 +21,10 @@ const hardeningMigrationPath = path.join(
   process.cwd(),
   "prisma/migrations/20261206020000_crm_dialer_hardening/migration.sql",
 );
+const cursorMigrationPath = path.join(
+  process.cwd(),
+  "prisma/migrations/20261206030000_crm_dialer_session_candidate_cursor/migration.sql",
+);
 
 const readOptional = async (filePath: string) => {
   try {
@@ -172,6 +176,7 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
         "deviceId",
         "status",
         "currentCommandId",
+        "candidateOffset",
         "processedCount",
         "connectedCount",
         "wechatCount",
@@ -580,6 +585,23 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
     );
     expect(migration).toContain(
       `CREATE UNIQUE INDEX "CrmOperationReceipt_dial_pair_operationId_key" ON "CrmOperationReceipt"("operationId") WHERE "action" = 'CRM_DIAL_DEVICE_PAIR'`,
+    );
+  });
+
+  it("会话保存非负候选 offset", async () => {
+    const migration = (
+      await readOptional(cursorMigrationPath)
+    ).replace(/\s+/g, " ");
+
+    expect(field("CrmDialSession", "candidateOffset")).toMatchObject({
+      type: "Int",
+      default: 0,
+    });
+    expect(migration).toContain(
+      `ADD COLUMN "candidateOffset" INTEGER NOT NULL DEFAULT 0`,
+    );
+    expect(migration).toContain(
+      `CONSTRAINT "CrmDialSession_candidate_offset_nonnegative" CHECK ("candidateOffset" >= 0)`,
     );
   });
 

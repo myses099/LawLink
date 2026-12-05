@@ -629,6 +629,43 @@ describe.skipIf(!configuredUrl)(
       ]);
     });
 
+    it("会话 candidateOffset 列、默认值和非负约束已生效", async () => {
+      const columns = await prisma.$queryRaw<
+        Array<{
+          column_default: string | null;
+          is_nullable: string;
+        }>
+      >`
+        SELECT "column_default", "is_nullable"
+        FROM "information_schema"."columns"
+        WHERE "table_schema" = current_schema()
+          AND "table_name" = 'CrmDialSession'
+          AND "column_name" = 'candidateOffset'
+      `;
+      const constraints = await prisma.$queryRaw<
+        Array<{ definition: string }>
+      >`
+        SELECT pg_get_constraintdef(constraint_row."oid") AS "definition"
+        FROM "pg_constraint" AS constraint_row
+        WHERE constraint_row."conrelid" =
+          '"CrmDialSession"'::regclass
+          AND constraint_row."conname" =
+            'CrmDialSession_candidate_offset_nonnegative'
+      `;
+
+      expect(columns).toEqual([
+        {
+          column_default: "0",
+          is_nullable: "NO",
+        },
+      ]);
+      expect(constraints).toEqual([
+        {
+          definition: `CHECK (("candidateOffset" >= 0))`,
+        },
+      ]);
+    });
+
     it("拒绝把指令超时改成非 30 秒", async () => {
       await expectDatabaseUpdateRejection(
         "CrmDialSettings.commandTimeoutSeconds",
