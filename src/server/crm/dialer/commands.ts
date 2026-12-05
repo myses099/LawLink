@@ -13,12 +13,16 @@ import {
 } from "./devices";
 import {
   DialerApiError,
+  dialerServiceBusyError,
   illegalCommandTransitionError,
 } from "./errors";
 
 export const DIALER_COMMAND_TTL_MS = 30_000;
 export const DIALER_COMMAND_LEASE_SAFETY_MS = 30_000;
 export const DIALER_LONG_POLL_MAX_MS = 25_000;
+export const DIALER_LONG_POLL_RETRY_MS = 2_000;
+export const DIALER_LONG_POLL_MAX_ROUNDS = 13;
+export const DIALER_TRANSACTION_BUSY_MAX_ATTEMPTS = 3;
 
 export function resolveDialCommandTiming(input: {
   commandTimeoutSeconds: number;
@@ -99,6 +103,25 @@ export function advanceDialCommandStatus(
   }
 
   throw illegalCommandTransitionError();
+}
+
+export function advanceDialCommandCompletion(
+  current: CrmDialCommandStatus,
+  technicalResult: CrmDialTechnicalResult,
+) {
+  if (TERMINAL_COMMAND_STATUSES.has(current)) {
+    throw illegalCommandTransitionError();
+  }
+  if (current === "COMPLETED") return "COMPLETED" as const;
+  if (
+    technicalResult === "FAILED" &&
+    (current === "RECEIVED" ||
+      current === "DIALING" ||
+      current === "CALL_ENDED")
+  ) {
+    return "COMPLETED" as const;
+  }
+  return advanceDialCommandStatus(current, "COMPLETE");
 }
 
 const commandSelect = {
@@ -195,8 +218,9 @@ function commandDto(
   };
 }
 
-async function cleanupExpiredPendingCommandsTx(
+async function expirePendingCommandsForDeviceTx(
   tx: Prisma.TransactionClient,
+  deviceId: string,
   now: Date,
 ) {
   await tx.$queryRaw(Prisma.sql`
@@ -208,21 +232,34 @@ async function cleanupExpiredPendingCommandsTx(
       WHERE
         "status" = 'PENDING'
         AND "expiresAt" <= ${now}
+        AND "deviceId" = ${deviceId}
       RETURNING "id"
     )
     DELETE FROM "CrmCompanyLease"
     WHERE "commandId" IN (SELECT "id" FROM expired)
   `);
-  await tx.crmCompanyLease.deleteMany({
-    where: {
-      expiresAt: { lte: now },
-      command: {
-        status: {
-          in: ["EXPIRED", "CANCELED", "COMPLETED"],
-        },
-      },
-    },
-  });
+}
+
+async function expirePendingCommandsForCompanyTx(
+  tx: Prisma.TransactionClient,
+  companyKey: string,
+  now: Date,
+) {
+  await tx.$queryRaw(Prisma.sql`
+    WITH expired AS (
+      UPDATE "CrmDialCommand"
+      SET
+        "status" = 'EXPIRED',
+        "updatedAt" = ${now}
+      WHERE
+        "status" = 'PENDING'
+        AND "expiresAt" <= ${now}
+        AND "companyKey" = ${companyKey}
+      RETURNING "id"
+    )
+    DELETE FROM "CrmCompanyLease"
+    WHERE "commandId" IN (SELECT "id" FROM expired)
+  `);
 }
 
 async function loadCommandForUpdateTx(
@@ -303,9 +340,14 @@ async function loadActiveCommandTx(
 function isRetryableTransactionRace(error: unknown) {
   return (
     error instanceof Prisma.PrismaClientKnownRequestError &&
-    (error.code === "P2002" ||
-      error.code === "P2024" ||
-      error.code === "P2034")
+    (error.code === "P2002" || error.code === "P2034")
+  );
+}
+
+function isTransactionBusy(error: unknown) {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === "P2024"
   );
 }
 
@@ -314,6 +356,34 @@ const defaultSleep = (milliseconds: number) =>
     setTimeout(resolve, milliseconds);
   });
 
+async function sleepUnlessAborted(
+  milliseconds: number,
+  signal: AbortSignal | undefined,
+  sleep: (milliseconds: number) => Promise<void>,
+) {
+  if (!signal) {
+    await sleep(milliseconds);
+    return true;
+  }
+  if (signal.aborted) return false;
+
+  let removeAbortListener: () => void = () => {};
+  const aborted = new Promise<false>((resolve) => {
+    const onAbort = () => resolve(false);
+    signal.addEventListener("abort", onAbort, { once: true });
+    removeAbortListener = () =>
+      signal.removeEventListener("abort", onAbort);
+  });
+  try {
+    return await Promise.race([
+      sleep(milliseconds).then(() => true as const),
+      aborted,
+    ]);
+  } finally {
+    removeAbortListener();
+  }
+}
+
 export async function getNextDialCommand(
   prisma: PrismaClient,
   input: {
@@ -321,8 +391,11 @@ export async function getNextDialCommand(
     token: string;
     maxWaitMs?: number;
     pollIntervalMs?: number;
+    maxRounds?: number;
+    candidateLeadLimit?: number;
     now?: () => Date;
     sleep?: (milliseconds: number) => Promise<void>;
+    signal?: AbortSignal;
   },
 ) {
   const clock = input.now ?? (() => new Date());
@@ -336,16 +409,22 @@ export async function getNextDialCommand(
   );
   const pollIntervalMs = Math.max(
     100,
-    input.pollIntervalMs ?? 2_000,
+    input.pollIntervalMs ?? DIALER_LONG_POLL_RETRY_MS,
+  );
+  const maxRounds = Math.max(
+    1,
+    Math.min(
+      input.maxRounds ?? DIALER_LONG_POLL_MAX_ROUNDS,
+      DIALER_LONG_POLL_MAX_ROUNDS,
+    ),
   );
   const startedAt = clock().getTime();
-  let firstAttempt = true;
+  let rounds = 0;
+  let busyAttempts = 0;
 
-  while (
-    firstAttempt ||
-    clock().getTime() - startedAt < maxWaitMs
-  ) {
-    firstAttempt = false;
+  while (rounds < maxRounds) {
+    if (input.signal?.aborted) return null;
+    rounds += 1;
     const attemptNow = clock();
     const attemptStartedAt = attemptNow.getTime();
     const remainingForAttempt =
@@ -366,7 +445,11 @@ export async function getNextDialCommand(
             now: attemptNow,
             lock: true,
           });
-          await cleanupExpiredPendingCommandsTx(tx, attemptNow);
+          await expirePendingCommandsForDeviceTx(
+            tx,
+            device.id,
+            attemptNow,
+          );
 
           const active = await loadActiveCommandTx(tx, device);
           if (active) {
@@ -406,9 +489,15 @@ export async function getNextDialCommand(
 
           const snapshot = await queryDialCandidates(tx, {
             now: attemptNow,
+            leadLimit: input.candidateLeadLimit,
           });
           const candidate = snapshot.candidates[0];
           if (!candidate) return null;
+          await expirePendingCommandsForCompanyTx(
+            tx,
+            candidate.companyKey,
+            attemptNow,
+          );
 
           const expiresAt = new Date(
             attemptNow.getTime() + timing.commandTtlMs,
@@ -461,17 +550,40 @@ export async function getNextDialCommand(
         },
       );
     } catch (error) {
+      if (isTransactionBusy(error)) {
+        busyAttempts += 1;
+        if (
+          busyAttempts >= DIALER_TRANSACTION_BUSY_MAX_ATTEMPTS
+        ) {
+          throw dialerServiceBusyError();
+        }
+        const slept = await sleepUnlessAborted(
+          100 * 2 ** (busyAttempts - 1),
+          input.signal,
+          sleep,
+        );
+        if (!slept) return null;
+        rounds = Math.max(0, rounds - 1);
+        continue;
+      }
       if (!isRetryableTransactionRace(error)) throw error;
       // A concurrent device won the company unique constraint or a
       // serializable read/write conflict became visible. Re-query policy.
       command = null;
     }
 
-    if (command) return { command };
+    if (command) {
+      return input.signal?.aborted ? null : { command };
+    }
 
     const elapsed = clock().getTime() - startedAt;
     if (elapsed >= maxWaitMs) return null;
-    await sleep(Math.min(pollIntervalMs, maxWaitMs - elapsed));
+    const slept = await sleepUnlessAborted(
+      Math.min(pollIntervalMs, maxWaitMs - elapsed),
+      input.signal,
+      sleep,
+    );
+    if (!slept) return null;
   }
 
   return null;
@@ -712,9 +824,9 @@ export async function completeDialCommand(
         };
       }
 
-      const status = advanceDialCommandStatus(
+      const status = advanceDialCommandCompletion(
         command.status,
-        "COMPLETE",
+        input.technicalResult,
       );
       const failureCode =
         input.failureCode?.trim() ||

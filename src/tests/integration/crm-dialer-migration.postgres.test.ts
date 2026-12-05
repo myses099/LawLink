@@ -48,6 +48,7 @@ const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 
 type Fixtures = {
+  users: { first: string; second: string };
   clients: { first: string; second: string };
   contacts: { first: string; second: string };
   leads: { first: string; second: string };
@@ -467,6 +468,7 @@ describe.skipIf(!configuredUrl)(
       ]);
 
       fixtures = {
+        users: { first: firstUser.id, second: secondUser.id },
         clients: { first: firstClient.id, second: secondClient.id },
         contacts: { first: firstContact.id, second: secondContact.id },
         leads: { first: firstLead.id, second: secondLead.id },
@@ -560,6 +562,71 @@ describe.skipIf(!configuredUrl)(
         companyKey: fixtures.companyKeys.third,
         commandId: fixtures.commands.fourth,
       });
+    });
+
+    it("设备配对码 operationId 跨用户也保持全局唯一", async () => {
+      const operationId = `pair-global-${randomUUID()}`;
+      await prisma.crmOperationReceipt.create({
+        data: {
+          operationId,
+          actorId: fixtures.users.first,
+          action: "CRM_DIAL_DEVICE_PAIR",
+          targetId: fixtures.users.first,
+          payloadHash: hash(`pair-payload-${operationId}`),
+          status: "PENDING",
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+
+      await expectDatabaseUpdateRejection(
+        "CrmOperationReceipt dial pairing global operationId",
+        `INSERT INTO "CrmOperationReceipt" (
+          "id", "operationId", "actorId", "action", "targetId",
+          "payloadHash", "status", "expiresAt", "createdAt"
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())`,
+        [
+          randomUUID(),
+          operationId,
+          fixtures.users.second,
+          "CRM_DIAL_DEVICE_PAIR",
+          fixtures.users.second,
+          hash(`other-payload-${operationId}`),
+          "PENDING",
+          new Date(Date.now() + 60_000),
+        ],
+        "23505",
+      );
+    });
+
+    it("PENDING 截止时间和设备配对码部分索引已在数据库生效", async () => {
+      const indexes = await prisma.$queryRaw<
+        Array<{ indexname: string; indexdef: string }>
+      >`
+        SELECT "indexname", "indexdef"
+        FROM "pg_indexes"
+        WHERE "schemaname" = current_schema()
+          AND "indexname" IN (
+            'CrmDialCommand_pending_expiresAt_idx',
+            'CrmOperationReceipt_dial_pair_operationId_key'
+          )
+        ORDER BY "indexname"
+      `;
+
+      expect(indexes).toEqual([
+        expect.objectContaining({
+          indexname: "CrmDialCommand_pending_expiresAt_idx",
+          indexdef: expect.stringContaining(
+            `WHERE (status = 'PENDING'::"CrmDialCommandStatus")`,
+          ),
+        }),
+        expect.objectContaining({
+          indexname:
+            "CrmOperationReceipt_dial_pair_operationId_key",
+          indexdef: expect.stringContaining(
+            `WHERE (action = 'CRM_DIAL_DEVICE_PAIR'::text)`,
+          ),
+        }),
+      ]);
     });
 
     it("拒绝把指令超时改成非 30 秒", async () => {

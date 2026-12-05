@@ -16,6 +16,7 @@ import {
 } from "@/lib/roles/catalog";
 
 export const PAIRING_CODE_TTL_MS = 5 * 60_000;
+export const DIAL_DEVICE_ONLINE_TTL_MS = 90_000;
 export const DIAL_DEVICE_PAIR_ACTION = "CRM_DIAL_DEVICE_PAIR";
 
 const PAIRING_CODE_DOMAIN =
@@ -63,7 +64,7 @@ function safeTokenHashMatch(token: string, storedHash: string) {
   );
 }
 
-function hasCurrentCrmWrite(user: {
+function hasCurrentCrmAccess(user: {
   active: boolean;
   role: string;
   managerAuthorized: boolean;
@@ -87,7 +88,19 @@ function hasCurrentCrmWrite(user: {
         ? validGrants(user.roleDefinition?.permissions ?? [])
         : undefined,
   };
-  return Boolean(crmScopeFor(roleUser, "crm.write"));
+  return Boolean(
+    crmScopeFor(roleUser, "crm.read") &&
+      crmScopeFor(roleUser, "crm.write"),
+  );
+}
+
+export function isDeviceOnline(
+  lastHeartbeatAt: Date | null | undefined,
+  now: Date,
+) {
+  if (!lastHeartbeatAt) return false;
+  const ageMs = now.getTime() - lastHeartbeatAt.getTime();
+  return ageMs >= 0 && ageMs <= DIAL_DEVICE_ONLINE_TTL_MS;
 }
 
 export async function createDialDevicePairingCode(
@@ -145,6 +158,7 @@ export type PublicDialDevice = Prisma.CrmDialDeviceGetPayload<{
 
 function toPublicDevice(
   device: PublicDialDevice,
+  now = new Date(),
 ): PublicDialDevice {
   return {
     id: device.id,
@@ -152,7 +166,9 @@ function toPublicDevice(
     name: device.name,
     platform: device.platform,
     appVersion: device.appVersion,
-    online: device.online,
+    online:
+      device.revokedAt === null &&
+      isDeviceOnline(device.lastHeartbeatAt, now),
     lastHeartbeatAt: device.lastHeartbeatAt,
     revokedAt: device.revokedAt,
     createdAt: device.createdAt,
@@ -216,7 +232,7 @@ export async function exchangeDialDevicePairingCode(
     });
     if (
       !pairing ||
-      !hasCurrentCrmWrite(pairing.actor)
+      !hasCurrentCrmAccess(pairing.actor)
     ) {
       throw new DialerApiError(
         "INVALID_PAIRING_CODE",
@@ -266,7 +282,7 @@ export async function exchangeDialDevicePairingCode(
       },
     });
 
-    return { token, device: toPublicDevice(device) };
+    return { token, device: toPublicDevice(device, now) };
   });
 }
 
@@ -336,14 +352,14 @@ export async function authenticateDialDevice(
   });
   if (
     !device ||
-    !hasCurrentCrmWrite(device.user) ||
+    !hasCurrentCrmAccess(device.user) ||
     device.revokedAt !== null ||
     !safeTokenHashMatch(token, device.tokenHash)
   ) {
     throw invalidDeviceError();
   }
 
-  return toPublicDevice(device);
+  return toPublicDevice(device, input.now ?? new Date());
 }
 
 export async function recordDialDeviceHeartbeat(
@@ -376,7 +392,7 @@ export async function recordDialDeviceHeartbeat(
       select: publicDeviceSelect,
     });
     return {
-      device: toPublicDevice(updated),
+      device: toPublicDevice(updated, now),
       serverTime: now,
     };
   });
@@ -460,6 +476,6 @@ export async function revokeDialDevice(
       },
       select: publicDeviceSelect,
     });
-    return { device: toPublicDevice(updated) };
+    return { device: toPublicDevice(updated, now) };
   });
 }

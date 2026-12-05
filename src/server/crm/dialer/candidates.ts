@@ -23,6 +23,8 @@ import {
 import type { DialerDatabase } from "./database";
 import { loadDialPolicySettings } from "./policy";
 
+export const DEFAULT_DIAL_CANDIDATE_BATCH_SIZE = 200;
+
 export type DialCandidatePhoneRecord = {
   id: string;
   phoneKey: string;
@@ -320,9 +322,23 @@ type LeadRow = Prisma.SalesLeadGetPayload<{
 
 export async function queryDialCandidates(
   db: DialerDatabase,
-  input: { now?: Date } = {},
+  input: {
+    now?: Date;
+    leadLimit?: number;
+  } = {},
 ): Promise<DialCandidateQuerySnapshot> {
   const now = input.now ?? new Date();
+  const leadLimit =
+    input.leadLimit === undefined
+      ? DEFAULT_DIAL_CANDIDATE_BATCH_SIZE
+      : input.leadLimit;
+  if (
+    !Number.isSafeInteger(leadLimit) ||
+    leadLimit < 1 ||
+    leadLimit > 500
+  ) {
+    throw new Error("外呼候选批量必须介于 1 到 500");
+  }
   const settings = await loadDialPolicySettings(db);
   const capCooldownMs =
     settings.rateLimitCooldownDays * 86_400_000;
@@ -342,6 +358,7 @@ export async function queryDialCandidates(
       { poolEnteredAt: "asc" },
       { id: "asc" },
     ],
+    take: leadLimit,
     select: leadSelect,
   });
 

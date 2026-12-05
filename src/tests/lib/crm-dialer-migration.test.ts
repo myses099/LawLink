@@ -17,6 +17,10 @@ const commandInvariantMigrationPath = path.join(
   process.cwd(),
   "prisma/migrations/20261206010000_crm_dialer_command_invariants/migration.sql",
 );
+const hardeningMigrationPath = path.join(
+  process.cwd(),
+  "prisma/migrations/20261206020000_crm_dialer_hardening/migration.sql",
+);
 
 const readOptional = async (filePath: string) => {
   try {
@@ -564,6 +568,19 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
     ]) {
       expect(migration).toContain(fragment);
     }
+  });
+
+  it("PENDING 与设备配对码使用部分索引", async () => {
+    const migration = (
+      await readOptional(hardeningMigrationPath)
+    ).replace(/\s+/g, " ");
+
+    expect(migration).toContain(
+      `CREATE INDEX "CrmDialCommand_pending_expiresAt_idx" ON "CrmDialCommand"("expiresAt") WHERE "status" = 'PENDING'`,
+    );
+    expect(migration).toContain(
+      `CREATE UNIQUE INDEX "CrmOperationReceipt_dial_pair_operationId_key" ON "CrmOperationReceipt"("operationId") WHERE "action" = 'CRM_DIAL_DEVICE_PAIR'`,
+    );
   });
 
   it("SQL 契约跳过注释后再断言", () => {

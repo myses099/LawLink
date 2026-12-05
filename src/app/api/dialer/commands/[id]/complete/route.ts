@@ -4,6 +4,7 @@ import { completeDialCommand } from "@/server/crm/dialer/commands";
 import {
   dialerErrorResponse,
   dialerJson,
+  dialerRequestContext,
   readBearerToken,
   readJsonBody,
 } from "@/server/crm/dialer/http";
@@ -72,6 +73,9 @@ export async function POST(
     });
     return dialerJson(result);
   } catch (error) {
-    return dialerErrorResponse(error);
+    return dialerErrorResponse(
+      error,
+      dialerRequestContext(request),
+    );
   }
 }

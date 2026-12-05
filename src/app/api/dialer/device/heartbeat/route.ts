@@ -4,6 +4,7 @@ import { recordDialDeviceHeartbeat } from "@/server/crm/dialer/devices";
 import {
   dialerErrorResponse,
   dialerJson,
+  dialerRequestContext,
   readBearerToken,
   readJsonBody,
 } from "@/server/crm/dialer/http";
@@ -45,6 +46,9 @@ export async function POST(request: Request) {
     });
     return dialerJson(result);
   } catch (error) {
-    return dialerErrorResponse(error);
+    return dialerErrorResponse(
+      error,
+      dialerRequestContext(request),
+    );
   }
 }

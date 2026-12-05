@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_DIAL_POLICY_SETTINGS,
 } from "@/lib/crm/dialer/policy";
 import {
   buildDialCandidateSnapshot,
+  queryDialCandidates,
   type DialCandidateSource,
 } from "@/server/crm/dialer/candidates";
 
@@ -45,6 +46,32 @@ function source(
 }
 
 describe("外呼候选快照", () => {
+  it("数据库候选查询使用有界批量窗口", async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const db = {
+      crmDialSettings: {
+        findUnique: vi.fn().mockResolvedValue({
+          ...DEFAULT_DIAL_POLICY_SETTINGS,
+          autoDialMobileOnly: true,
+        }),
+      },
+      salesLead: {
+        findMany,
+      },
+    };
+
+    await queryDialCandidates(db as never, {
+      now: NOW,
+      leadLimit: 75,
+    });
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        take: 75,
+      }),
+    );
+  });
+
   it("无号码企业返回结构化淘汰原因", () => {
     const input = source();
     input.leads[0].phoneNumbers = [];

@@ -5,21 +5,25 @@ export type DialerApiErrorCode =
   | "COMMAND_NOT_FOUND"
   | "COMMAND_EXPIRED"
   | "ILLEGAL_COMMAND_TRANSITION"
-  | "FORBIDDEN";
+  | "FORBIDDEN"
+  | "SERVICE_BUSY";
 
 export class DialerApiError extends Error {
   readonly code: DialerApiErrorCode;
   readonly status: number;
+  readonly retryable: boolean;
 
   constructor(
     code: DialerApiErrorCode,
     status: number,
     message: string,
+    options: { retryable?: boolean } = {},
   ) {
     super(message);
     this.name = "DialerApiError";
     this.code = code;
     this.status = status;
+    this.retryable = options.retryable === true;
   }
 }
 
@@ -36,5 +40,14 @@ export function illegalCommandTransitionError() {
     "ILLEGAL_COMMAND_TRANSITION",
     409,
     "指令状态不允许此操作",
+  );
+}
+
+export function dialerServiceBusyError() {
+  return new DialerApiError(
+    "SERVICE_BUSY",
+    503,
+    "外呼服务繁忙，请稍后重试",
+    { retryable: true },
   );
 }

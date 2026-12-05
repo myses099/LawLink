@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Prisma } from "@prisma/client";
 
 const database = vi.hoisted(() => ({
   crmOperationReceipt: {
@@ -22,13 +23,17 @@ import {
   exchangeDialDevicePairingCode,
   hashDialDevicePairingCode,
   hashDialDeviceToken,
+  isDeviceOnline,
+  DIAL_DEVICE_ONLINE_TTL_MS,
   PAIRING_CODE_TTL_MS,
 } from "@/server/crm/dialer/devices";
 import {
+  advanceDialCommandCompletion,
   advanceDialCommandStatus,
   DIALER_COMMAND_TTL_MS,
   DIALER_COMMAND_LEASE_SAFETY_MS,
   DIALER_LONG_POLL_MAX_MS,
+  getNextDialCommand,
   resolveDialCommandTiming,
 } from "@/server/crm/dialer/commands";
 
@@ -228,7 +233,7 @@ describe("外呼设备配对与鉴权", () => {
     ).rejects.toMatchObject({ code: "INVALID_DEVICE", status: 401 });
   });
 
-  it("每次设备鉴权实时要求当前用户拥有 crm.write", async () => {
+  it("每次设备鉴权实时要求当前用户同时拥有 crm.read 和 crm.write", async () => {
     database.crmDialDevice.findUnique.mockResolvedValue(
       deviceRow({
         user: {
@@ -291,7 +296,85 @@ describe("外呼设备配对与鉴权", () => {
         token: TOKEN,
         now: NOW,
       }),
+    ).rejects.toMatchObject({ code: "INVALID_DEVICE", status: 401 });
+
+    database.crmDialDevice.findUnique.mockResolvedValue(
+      deviceRow({
+        user: {
+          active: true,
+          role: "CUSTOM",
+          managerAuthorized: false,
+          roleDefinition: {
+            active: true,
+            permissions: [
+              { permissionKey: "crm.read", scope: "OWN" },
+              { permissionKey: "crm.write", scope: "OWN" },
+            ],
+          },
+        },
+      }),
+    );
+    await expect(
+      authenticateDialDevice(database as never, {
+        deviceId: "device-a",
+        token: TOKEN,
+        now: NOW,
+      }),
     ).resolves.toMatchObject({ id: "device-a" });
+  });
+
+  it("配对兑换必须同时实时拥有 crm.read 和 crm.write", async () => {
+    database.crmOperationReceipt.findFirst.mockResolvedValue({
+      id: "pair-1",
+      actorId: "user-a",
+      action: "CRM_DIAL_DEVICE_PAIR",
+      status: "PENDING",
+      expiresAt: new Date(NOW.getTime() + 60_000),
+      actor: {
+        active: true,
+        role: "CUSTOM",
+        managerAuthorized: false,
+        roleDefinition: {
+          active: true,
+          permissions: [
+            { permissionKey: "crm.write", scope: "OWN" },
+          ],
+        },
+      },
+    });
+
+    await expect(
+      exchangeDialDevicePairingCode(database as never, {
+        code: "ABCD2345EFGH",
+        deviceName: "写权限手机",
+        platform: "ANDROID",
+        now: NOW,
+        generateToken: () => TOKEN,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_PAIRING_CODE" });
+    expect(database.crmOperationReceipt.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("在线状态由最近心跳时间推导，不依赖数据库 online 标记", () => {
+    expect(DIAL_DEVICE_ONLINE_TTL_MS).toBe(90_000);
+    expect(isDeviceOnline(null, NOW)).toBe(false);
+    expect(
+      isDeviceOnline(
+        new Date(NOW.getTime() - DIAL_DEVICE_ONLINE_TTL_MS),
+        NOW,
+      ),
+    ).toBe(true);
+    expect(
+      isDeviceOnline(
+        new Date(
+          NOW.getTime() - DIAL_DEVICE_ONLINE_TTL_MS - 1,
+        ),
+        NOW,
+      ),
+    ).toBe(false);
+    expect(
+      isDeviceOnline(new Date(NOW.getTime() + 1), NOW),
+    ).toBe(false);
   });
 });
 
@@ -360,6 +443,35 @@ describe("外呼指令状态机", () => {
     );
   });
 
+  it("ACTION_CALL 启动失败允许 RECEIVED/DIALING 直接完成", () => {
+    expect(
+      advanceDialCommandCompletion("RECEIVED", "FAILED"),
+    ).toBe("COMPLETED");
+    expect(
+      advanceDialCommandCompletion("DIALING", "FAILED"),
+    ).toBe("COMPLETED");
+    expect(
+      advanceDialCommandCompletion("CALL_ENDED", "FAILED"),
+    ).toBe("COMPLETED");
+    expect(
+      advanceDialCommandCompletion("COMPLETED", "FAILED"),
+    ).toBe("COMPLETED");
+    for (const result of [
+      "UNKNOWN",
+      "CONNECTED",
+      "NO_ANSWER",
+      "SHORT_CALL",
+    ] as const) {
+      expect(() =>
+        advanceDialCommandCompletion("RECEIVED", result),
+      ).toThrowError(
+        expect.objectContaining({
+          code: "ILLEGAL_COMMAND_TRANSITION",
+        }),
+      );
+    }
+  });
+
   it("跳步、回退及 EXPIRED/CANCELED 终态均拒绝", () => {
     expect(() =>
       advanceDialCommandStatus("PENDING", "DIALING"),
@@ -393,5 +505,151 @@ describe("外呼指令状态机", () => {
         );
       }
     }
+  });
+});
+
+describe("外呼长轮询", () => {
+  it("每轮只清理当前设备的过期 PENDING，不执行全局写清理", async () => {
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    const tx = {
+      $queryRaw: queryRaw,
+      crmDialDevice: {
+        findUnique: vi.fn().mockResolvedValue(deviceRow()),
+      },
+      crmDialCommand: {
+        findFirst: vi.fn().mockResolvedValue(null),
+      },
+      crmDialSession: {
+        findFirst: vi.fn().mockResolvedValue(null),
+      },
+    };
+
+    await expect(
+      getNextDialCommand(
+        {
+          $transaction: vi.fn(async (callback) => callback(tx)),
+        } as never,
+        {
+          deviceId: "device-a",
+          token: TOKEN,
+          maxWaitMs: 0,
+          now: () => NOW,
+        },
+      ),
+    ).resolves.toBeNull();
+
+    const cleanupSql = queryRaw.mock.calls
+      .map((call) => {
+        const sql = call[0] as
+          | { strings?: readonly string[] }
+          | undefined;
+        return sql?.strings?.join("") ?? "";
+      })
+      .find((sql) => sql.includes('UPDATE "CrmDialCommand"'));
+    expect(cleanupSql).toContain('"deviceId" =');
+    expect(cleanupSql).not.toContain('"companyKey" =');
+  });
+
+  it("使用注入时钟验证 25 秒上限、2 秒退避和最大轮次", async () => {
+    let timestamp = 0;
+    const clock = vi.fn(() => new Date(timestamp));
+    const sleep = vi.fn(async (milliseconds: number) => {
+      timestamp += milliseconds;
+    });
+    const transaction = vi.fn().mockResolvedValue(null);
+
+    await expect(
+      getNextDialCommand(
+        { $transaction: transaction } as never,
+        {
+          deviceId: "device-a",
+          token: TOKEN,
+          maxWaitMs: 120_000,
+          now: clock,
+          sleep,
+        },
+      ),
+    ).resolves.toBeNull();
+
+    expect(timestamp).toBe(DIALER_LONG_POLL_MAX_MS);
+    expect(transaction).toHaveBeenCalledTimes(13);
+    expect(sleep.mock.calls).toEqual([
+      ...Array.from({ length: 12 }, () => [2_000]),
+      [1_000],
+    ]);
+  });
+
+  it("已中断的请求不再进入数据库事务", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const transaction = vi.fn();
+
+    await expect(
+      getNextDialCommand(
+        { $transaction: transaction } as never,
+        {
+          deviceId: "device-a",
+          token: TOKEN,
+          maxWaitMs: 0,
+          now: () => NOW,
+          sleep: async () => undefined,
+          signal: controller.signal,
+        },
+      ),
+    ).resolves.toBeNull();
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it("退避等待期间中断会立即结束长轮询", async () => {
+    const controller = new AbortController();
+    const transaction = vi.fn().mockResolvedValue(null);
+    const sleep = vi.fn(async () => {
+      controller.abort();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+
+    await expect(
+      getNextDialCommand(
+        { $transaction: transaction } as never,
+        {
+          deviceId: "device-a",
+          token: TOKEN,
+          maxWaitMs: 25_000,
+          now: () => NOW,
+          sleep,
+          signal: controller.signal,
+        },
+      ),
+    ).resolves.toBeNull();
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("P2024 重试三次后返回可重试 503，而不是伪装成无指令", async () => {
+    const busy = new Prisma.PrismaClientKnownRequestError(
+      "Timed out fetching a connection",
+      {
+        code: "P2024",
+        clientVersion: "5.22.0",
+      },
+    );
+    const transaction = vi.fn().mockRejectedValue(busy);
+
+    await expect(
+      getNextDialCommand(
+        { $transaction: transaction } as never,
+        {
+          deviceId: "device-a",
+          token: TOKEN,
+          maxWaitMs: 0,
+          now: () => NOW,
+          sleep: async () => undefined,
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "SERVICE_BUSY",
+      status: 503,
+      retryable: true,
+    });
+    expect(transaction).toHaveBeenCalledTimes(3);
   });
 });

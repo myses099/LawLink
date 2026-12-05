@@ -4,6 +4,7 @@ import { exchangeDialDevicePairingCode } from "@/server/crm/dialer/devices";
 import {
   dialerErrorResponse,
   dialerJson,
+  dialerRequestContext,
   readJsonBody,
 } from "@/server/crm/dialer/http";
 
@@ -39,6 +40,9 @@ export async function POST(request: Request) {
     );
     return dialerJson(result);
   } catch (error) {
-    return dialerErrorResponse(error);
+    return dialerErrorResponse(
+      error,
+      dialerRequestContext(request),
+    );
   }
 }

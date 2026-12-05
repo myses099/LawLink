@@ -3,6 +3,7 @@ import { getNextDialCommand } from "@/server/crm/dialer/commands";
 import {
   dialerErrorResponse,
   dialerJson,
+  dialerRequestContext,
   readBearerToken,
 } from "@/server/crm/dialer/http";
 
@@ -30,9 +31,13 @@ export async function GET(request: Request) {
     const result = await getNextDialCommand(prisma, {
       deviceId,
       token,
+      signal: request.signal,
     });
     return dialerJson(result);
   } catch (error) {
-    return dialerErrorResponse(error);
+    return dialerErrorResponse(
+      error,
+      dialerRequestContext(request),
+    );
   }
 }

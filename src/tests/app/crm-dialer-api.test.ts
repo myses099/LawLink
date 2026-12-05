@@ -1,5 +1,12 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 const mocks = vi.hoisted(() => ({
   prisma: {},
@@ -70,6 +77,10 @@ function params(id = "command-a") {
 describe("外呼设备与指令 API", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("所有外呼 API 明确使用 Node.js runtime", () => {
@@ -183,8 +194,74 @@ describe("外呼设备与指令 API", () => {
       expect.objectContaining({
         deviceId: DEVICE_ID,
         token: TOKEN,
+        signal: request.signal,
       }),
     );
+  });
+
+  it("SERVICE_BUSY 返回带 retryable 的 503", async () => {
+    mocks.getNextDialCommand.mockRejectedValue(
+      new DialerApiError(
+        "SERVICE_BUSY",
+        503,
+        "外呼服务繁忙，请稍后重试",
+      ),
+    );
+    const response = await nextCommand(
+      new Request(
+        `https://firm.test/api/dialer/commands/next?deviceId=${DEVICE_ID}`,
+        {
+          headers: { authorization: `Bearer ${TOKEN}` },
+        },
+      ),
+    );
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: "SERVICE_BUSY",
+      retryable: true,
+    });
+  });
+
+  it("未知异常只记录脱敏结构化字段", async () => {
+    const log = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    mocks.getNextDialCommand.mockRejectedValue(
+      new Error(
+        `database failed token=${TOKEN} phone=13800000001`,
+      ),
+    );
+    const response = await nextCommand(
+      new Request(
+        `https://firm.test/api/dialer/commands/next?deviceId=${DEVICE_ID}`,
+        {
+          headers: {
+            authorization: `Bearer ${TOKEN}`,
+            "x-request-id": "request-123",
+            "x-dialer-session-id": "session-123",
+          },
+        },
+      ),
+    );
+
+    expect(response.status).toBe(500);
+    expect(log).toHaveBeenCalledTimes(1);
+    const logged = JSON.parse(String(log.mock.calls[0]?.[0]));
+    expect(Object.keys(logged).sort()).toEqual([
+      "errorClass",
+      "errorCode",
+      "requestId",
+      "sessionId",
+    ]);
+    expect(logged).toEqual({
+      errorClass: "Error",
+      errorCode: null,
+      requestId: "request-123",
+      sessionId: "session-123",
+    });
+    expect(JSON.stringify(logged)).not.toContain(TOKEN);
+    expect(JSON.stringify(logged)).not.toContain("13800000001");
   });
 
   it("ack、progress、complete 从动态路由取指令并通过服务校验设备", async () => {
