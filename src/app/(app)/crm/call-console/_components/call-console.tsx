@@ -381,7 +381,8 @@ export function CallConsole({
                     call.canMarkDecisionMaker
                   }
                   mode={
-                    call.commandStatus === "COMPLETED"
+                    call.commandStatus === "COMPLETED" ||
+                    call.commandStatus === "CALL_ENDED"
                       ? "connected"
                       : "wechat"
                   }

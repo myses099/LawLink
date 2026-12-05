@@ -22,6 +22,7 @@ const consoleCommandSelect = {
   phoneLast4: true,
   status: true,
   dialingAt: true,
+  callEndedAt: true,
   phoneNumber: {
     select: { normalizedPhone: true },
   },
@@ -226,13 +227,20 @@ export default async function CrmCallConsolePage() {
         (command.session.status === "PAUSED_WECHAT" &&
           (command.status === "DIALING" ||
             command.status === "CALL_ENDED")));
+    const liveDurationEndMillis =
+      command.status === "CALL_ENDED"
+        ? (command.callEndedAt?.getTime() ?? null)
+        : command.status === "DIALING"
+          ? now.getTime()
+          : null;
     const liveDurationSeconds =
       command.dialingAt &&
-      command.status !== "COMPLETED"
+      liveDurationEndMillis !== null
         ? Math.max(
             0,
             Math.floor(
-              (now.getTime() - command.dialingAt.getTime()) /
+              (liveDurationEndMillis -
+                command.dialingAt.getTime()) /
                 1_000,
             ),
           )

@@ -440,6 +440,28 @@ describe("电脑端自动外呼控制台", () => {
     ).toBeEnabled();
   });
 
+  it("手机上报通话结束后立即切换为接通结果模式", () => {
+    render(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={{ ...SESSION, status: "PAUSED_WECHAT" }}
+        call={{
+          ...PENDING_CALL,
+          commandStatus: "CALL_ENDED",
+          businessResult: null,
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "继续跟进" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "暂未加成功" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("当前通话和上一通待处理结果可以在页面同时显示", () => {
     render(
       <CallConsole

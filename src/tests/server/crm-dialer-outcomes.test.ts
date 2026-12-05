@@ -1,4 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
+
+const dialerMocks = vi.hoisted(() => ({
+  syncPermanentDialBlocks: vi.fn(),
+}));
+
+vi.mock("@/server/crm/dialer/blocks", () => ({
+  syncPermanentDialBlocks:
+    dialerMocks.syncPermanentDialBlocks,
+}));
+
 import {
   applyDialCompletionTx,
   isConnectedDialResult,
@@ -7,6 +17,7 @@ import {
   dialBusinessResultEffect,
   markDialAttemptDecisionMaker,
   markDialSessionWechatPausedTx,
+  recordDialBusinessResult,
 } from "@/server/crm/dialer/outcomes";
 
 describe("外呼结果映射", () => {
@@ -307,6 +318,90 @@ describe("外呼结果映射", () => {
         currentCommandId: null,
       }),
     });
+  });
+
+  it("通话中记录投诉只暂停会话，保留当前指令等待手机完成", async () => {
+    const now = new Date("2026-12-07T03:04:00.000Z");
+    const sessionUpdate = vi.fn();
+    const pendingCancel = vi.fn();
+    const leaseDelete = vi.fn();
+    dialerMocks.syncPermanentDialBlocks.mockResolvedValue({
+      companyKeys: ["company-a"],
+      phoneKeys: ["phone-key-a"],
+    });
+    const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      crmDialCommand: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "command-a",
+          requestedById: "actor-a",
+          sessionId: "session-a",
+          clientId: "client-a",
+          companyKey: "company-a",
+          status: "DIALING",
+          phoneNumber: { normalizedPhone: "13800000001" },
+          session: { status: "PAUSED_WECHAT" },
+          attempt: {
+            id: "attempt-a",
+            technicalResult: "CONNECTED",
+            businessResult: null,
+            resultRecordedAt: null,
+            reachedDecisionMaker: false,
+          },
+        }),
+        updateMany: pendingCancel,
+      },
+      crmDialSettings: {
+        findUnique: vi.fn().mockResolvedValue({
+          wechatBlockDays: 14,
+          refusalBlockDays: 90,
+        }),
+      },
+      crmDialAttempt: {
+        update: vi.fn().mockResolvedValue({ id: "attempt-a" }),
+      },
+      crmDialSession: { update: sessionUpdate },
+      crmCompanyLease: { deleteMany: leaseDelete },
+      auditLog: { create: vi.fn() },
+    };
+    const prisma = {
+      $transaction: (callback: (client: typeof tx) => unknown) =>
+        callback(tx),
+    };
+
+    await expect(
+      recordDialBusinessResult(prisma as never, {
+        actorId: "actor-a",
+        commandId: "command-a",
+        result: "COMPLAINT",
+        now,
+      }),
+    ).resolves.toMatchObject({
+      changed: true,
+      sessionStatus: "PAUSED",
+    });
+    expect(sessionUpdate).toHaveBeenCalledWith({
+      where: { id: "session-a" },
+      data: expect.objectContaining({
+        status: "PAUSED",
+        pauseReason: "COMPLAINT",
+      }),
+    });
+    expect(sessionUpdate.mock.calls[0]?.[0]?.data).not.toHaveProperty(
+      "endedAt",
+    );
+    expect(pendingCancel).not.toHaveBeenCalled();
+    expect(leaseDelete).not.toHaveBeenCalled();
+    expect(
+      dialerMocks.syncPermanentDialBlocks,
+    ).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        reason: "COMPLAINT",
+        clientIds: ["client-a"],
+        phoneValues: ["13800000001"],
+      }),
+    );
   });
 
   function decisionMakerPrisma(command: {
