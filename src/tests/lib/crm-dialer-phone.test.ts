@@ -150,6 +150,7 @@ describe("外呼号码分类", () => {
 
   it.each([
     "",
+    "1234567",
     "12345678",
     "12000000000",
     "+1 415 555 2671",
@@ -195,4 +196,18 @@ describe("外呼号码隐私键", () => {
     expect(deriveDialPhoneKey("待确认")).toBeNull();
     expect(deriveDialPhoneKey(null)).toBeNull();
   });
+
+  it.each(["1234567", "12345678"])(
+    "裸本地座机缺少唯一归属时不生成永久键：%s",
+    (number) => {
+      expect(deriveDialPhoneKey(number)).toBeNull();
+    },
+  );
+
+  it.each(["400-123-4567", "800 123 4567"])(
+    "完整服务号码可以生成永久键：%s",
+    (number) => {
+      expect(deriveDialPhoneKey(number)).not.toBeNull();
+    },
+  );
 });
