@@ -222,6 +222,7 @@ export function CallConsole({
               <Button
                 type="button"
                 size="lg"
+                className="min-h-11"
                 disabled={pending || !deviceOnline}
                 onClick={start}
               >
@@ -233,6 +234,7 @@ export function CallConsole({
               <Button
                 type="button"
                 variant="outline"
+                className="min-h-11"
                 disabled={pending}
                 onClick={() =>
                   run(
@@ -254,6 +256,7 @@ export function CallConsole({
               session?.status === "PAUSED_WECHAT") ? (
               <Button
                 type="button"
+                className="min-h-11"
                 disabled={
                   pending || !deviceOnline || resumeBlocked
                 }
@@ -275,6 +278,7 @@ export function CallConsole({
               <Button
                 type="button"
                 variant="danger"
+                className="min-h-11"
                 disabled={pending}
                 onClick={() =>
                   run(

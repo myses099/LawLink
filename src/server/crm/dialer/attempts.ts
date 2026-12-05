@@ -258,6 +258,7 @@ export async function applyDialCompletionTx(
       id: true,
       resultRecordedAt: true,
       technicalResult: true,
+      businessResult: true,
       endedAt: true,
       reachedDecisionMaker: true,
     },
@@ -346,6 +347,9 @@ export async function applyDialCompletionTx(
   const pauseForWechat =
     command.session.status === "ACTIVE" &&
     durationSeconds >= settings.wechatPauseSeconds;
+  const endForComplaint =
+    existing?.businessResult === "COMPLAINT" &&
+    command.session.status !== "ENDED";
   await tx.crmDialSession.update({
     where: { id: command.sessionId },
     data: {
@@ -355,6 +359,13 @@ export async function applyDialCompletionTx(
         : {}),
       lastActivityAt: now,
       currentCommandId: null,
+      ...(endForComplaint
+        ? {
+            status: "ENDED",
+            pauseReason: "COMPLAINT",
+            endedAt: now,
+          }
+        : {}),
       ...(pauseForWechat
         ? {
             status: "PAUSED_WECHAT",

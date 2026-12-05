@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   changeDialSessionTx,
+  startDialSessionTx,
   transitionDialSessionStatus,
 } from "@/server/crm/dialer/sessions";
 
@@ -109,5 +110,57 @@ describe("外呼会话状态机", () => {
       }),
     ).rejects.toThrow("当前通话尚未结束");
     expect(tx.crmDialSession.update).not.toHaveBeenCalled();
+  });
+
+  it("同一销售不能在第二台设备另开外呼会话", async () => {
+    const create = vi.fn();
+    const tx = {
+      $executeRaw: async () => 1,
+      user: {
+        findUnique: async () => ({
+          id: "actor-a",
+          active: true,
+          role: "CLIENT_ADVISOR",
+          managerAuthorized: false,
+          roleDefinition: null,
+        }),
+      },
+      crmDialDevice: {
+        findUnique: async () => ({
+          id: "device-b",
+          userId: "actor-a",
+          revokedAt: null,
+          lastHeartbeatAt: new Date(
+            "2026-12-07T03:00:55.000Z",
+          ),
+        }),
+      },
+      crmDialSession: {
+        findFirst: async () => ({
+          id: "session-a",
+          deviceId: "device-a",
+          status: "ACTIVE",
+          pauseReason: null,
+          processedCount: 0,
+          connectedCount: 0,
+          wechatCount: 0,
+          startedAt: new Date("2026-12-07T03:00:00.000Z"),
+          pausedAt: null,
+          endedAt: null,
+          lastActivityAt: new Date("2026-12-07T03:00:00.000Z"),
+        }),
+        create,
+      },
+      auditLog: { create: vi.fn() },
+    };
+
+    await expect(
+      startDialSessionTx(tx as never, {
+        actorId: "actor-a",
+        deviceId: "device-b",
+        now: new Date("2026-12-07T03:01:00.000Z"),
+      }),
+    ).rejects.toThrow("已有未结束的外呼会话");
+    expect(create).not.toHaveBeenCalled();
   });
 });

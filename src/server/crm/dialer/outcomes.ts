@@ -154,11 +154,8 @@ export async function markDialSessionWechatPausedTx(
     },
   });
   if (!command) throw new ActionError("外呼指令不存在");
-  if (command.session.status === "PAUSED_WECHAT") {
+  if (command.session.status !== "ACTIVE") {
     return { changed: false, sessionId: command.sessionId };
-  }
-  if (command.session.status === "ENDED") {
-    throw new ActionError("外呼会话已结束");
   }
   const startedAt = command.dialingAt ?? now;
   const durationSeconds = Math.max(
@@ -245,6 +242,7 @@ export async function recordDialBusinessResultTx(
       sessionId: true,
       clientId: true,
       companyKey: true,
+      status: true,
       phoneNumber: {
         select: { normalizedPhone: true },
       },
@@ -344,24 +342,40 @@ export async function recordDialBusinessResultTx(
     });
     blockId =
       permanent.companyKeys[0] ?? permanent.phoneKeys[0] ?? null;
-    await tx.crmDialSession.update({
-      where: { id: command.sessionId },
-      data: {
-        status: "ENDED",
-        pauseReason: "COMPLAINT",
-        endedAt: now,
-        lastActivityAt: now,
-        currentCommandId: null,
-      },
-    });
-    await tx.crmDialCommand.updateMany({
-      where: { sessionId: command.sessionId, status: "PENDING" },
-      data: { status: "CANCELED" },
-    });
-    await tx.crmCompanyLease.deleteMany({
-      where: { sessionId: command.sessionId },
-    });
-    sessionStatus = "ENDED";
+    if (command.status === "COMPLETED") {
+      await tx.crmDialSession.update({
+        where: { id: command.sessionId },
+        data: {
+          status: "ENDED",
+          pauseReason: "COMPLAINT",
+          endedAt: now,
+          lastActivityAt: now,
+          currentCommandId: null,
+        },
+      });
+      await tx.crmDialCommand.updateMany({
+        where: {
+          sessionId: command.sessionId,
+          status: "PENDING",
+        },
+        data: { status: "CANCELED" },
+      });
+      await tx.crmCompanyLease.deleteMany({
+        where: { sessionId: command.sessionId },
+      });
+      sessionStatus = "ENDED";
+    } else {
+      await tx.crmDialSession.update({
+        where: { id: command.sessionId },
+        data: {
+          status: "PAUSED",
+          pauseReason: "COMPLAINT",
+          pausedAt: now,
+          lastActivityAt: now,
+        },
+      });
+      sessionStatus = "PAUSED";
+    }
   } else if (command.session.status === "PAUSED_WECHAT") {
     await tx.crmDialSession.update({
       where: { id: command.sessionId },
@@ -421,10 +435,8 @@ export async function markDialAttemptDecisionMaker(
   input: {
     actorId: string;
     commandId: string;
-    now?: Date;
   },
 ) {
-  const now = input.now ?? new Date();
   return prisma.$transaction(
     async (tx) => {
       await lockDialerStateTx(tx);

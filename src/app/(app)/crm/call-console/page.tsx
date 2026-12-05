@@ -59,13 +59,7 @@ export default async function CrmCallConsolePage() {
   const recentDecisionWindow = new Date(
     now.getTime() - 10 * 60_000,
   );
-  const [
-    deviceRows,
-    dialSession,
-    activeCommand,
-    pendingOutcome,
-    decisionMakerCandidate,
-  ] = await Promise.all([
+  const [deviceRows, dialSession] = await Promise.all([
     prisma.crmDialDevice.findMany({
       where: {
         userId: login.user.id,
@@ -100,76 +94,85 @@ export default async function CrmCallConsolePage() {
         wechatCount: true,
       },
     }),
-    prisma.crmDialCommand.findFirst({
-      where: {
-        requestedById: login.user.id,
-        status: {
-          in: [
-            "PENDING",
-            "RECEIVED",
-            "DIALING",
-            "CALL_ENDED",
-          ],
-        },
-        session: { status: { not: "ENDED" } },
-      },
-      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
-      select: consoleCommandSelect,
-    }),
-    prisma.crmDialCommand.findFirst({
-      where: {
-        requestedById: login.user.id,
-        status: "COMPLETED",
-        session: { status: { not: "ENDED" } },
-        attempt: {
-          is: {
-            technicalResult: "CONNECTED",
-            businessResult: null,
-          },
-        },
-      },
-      orderBy: [
-        { completedAt: "desc" },
-        { createdAt: "desc" },
-      ],
-      select: consoleCommandSelect,
-    }),
-    prisma.crmDialCommand.findFirst({
-      where: {
-        requestedById: login.user.id,
-        status: "COMPLETED",
-        completedAt: { gte: recentDecisionWindow },
-        session: { status: { not: "ENDED" } },
-        attempt: {
-          is: {
-            technicalResult: "CONNECTED",
-            businessResult: { not: null },
-            reachedDecisionMaker: false,
-          },
-        },
-      },
-      orderBy: [
-        { completedAt: "desc" },
-        { createdAt: "desc" },
-      ],
-      select: consoleCommandSelect,
-    }),
   ]);
 
-  const unansweredCount = dialSession
-    ? await prisma.crmDialCommand.count({
-        where: {
-          sessionId: dialSession.id,
-          attempt: {
-            is: {
-              technicalResult: {
-                in: ["NO_ANSWER", "SHORT_CALL"],
+  // Commands are scoped to the same displayed session so controls can never
+  // pause or end a different phone session owned by the same salesperson.
+  const [
+    activeCommand,
+    pendingOutcome,
+    decisionMakerCandidate,
+    unansweredCount,
+  ] = dialSession
+    ? await Promise.all([
+        prisma.crmDialCommand.findFirst({
+          where: {
+            sessionId: dialSession.id,
+            requestedById: login.user.id,
+            status: {
+              in: [
+                "PENDING",
+                "RECEIVED",
+                "DIALING",
+                "CALL_ENDED",
+              ],
+            },
+          },
+          orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+          select: consoleCommandSelect,
+        }),
+        prisma.crmDialCommand.findFirst({
+          where: {
+            sessionId: dialSession.id,
+            requestedById: login.user.id,
+            status: "COMPLETED",
+            attempt: {
+              is: {
+                technicalResult: "CONNECTED",
+                businessResult: null,
               },
             },
           },
-        },
-      })
-    : 0;
+          orderBy: [
+            { completedAt: "desc" },
+            { createdAt: "desc" },
+          ],
+          select: consoleCommandSelect,
+        }),
+        prisma.crmDialCommand.findFirst({
+          where: {
+            sessionId: dialSession.id,
+            requestedById: login.user.id,
+            status: "COMPLETED",
+            completedAt: { gte: recentDecisionWindow },
+            attempt: {
+              is: {
+                technicalResult: "CONNECTED",
+                businessResult: { not: null },
+                reachedDecisionMaker: false,
+              },
+            },
+          },
+          orderBy: [
+            { completedAt: "desc" },
+            { createdAt: "desc" },
+          ],
+          select: consoleCommandSelect,
+        }),
+        prisma.crmDialCommand.count({
+          where: {
+            sessionId: dialSession.id,
+            attempt: {
+              is: {
+                technicalResult: {
+                  in: ["NO_ANSWER", "SHORT_CALL"],
+                },
+              },
+            },
+          },
+        }),
+      ])
+    : [null, null, null, 0];
 
   const commandRows = [
     activeCommand,
@@ -223,6 +226,17 @@ export default async function CrmCallConsolePage() {
         (command.session.status === "PAUSED_WECHAT" &&
           (command.status === "DIALING" ||
             command.status === "CALL_ENDED")));
+    const liveDurationSeconds =
+      command.dialingAt &&
+      command.status !== "COMPLETED"
+        ? Math.max(
+            0,
+            Math.floor(
+              (now.getTime() - command.dialingAt.getTime()) /
+                1_000,
+            ),
+          )
+        : 0;
     return {
       commandId: command.id,
       clientName: command.clientNameSnapshot,
@@ -234,17 +248,10 @@ export default async function CrmCallConsolePage() {
       technicalResult:
         command.attempt?.technicalResult ?? null,
       durationSeconds:
-        command.attempt?.durationSeconds ??
-        (command.dialingAt
-          ? Math.max(
-              0,
-              Math.floor(
-                (now.getTime() -
-                  command.dialingAt.getTime()) /
-                  1_000,
-              ),
-            )
-          : 0),
+        Math.max(
+          command.attempt?.durationSeconds ?? 0,
+          liveDurationSeconds,
+        ),
       reachedDecisionMaker:
         command.attempt?.reachedDecisionMaker ?? false,
       businessResult:

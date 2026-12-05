@@ -215,7 +215,6 @@ export async function startDialSessionTx(
   const current = await tx.crmDialSession.findFirst({
     where: {
       startedById: input.actorId,
-      deviceId: device.id,
       endedAt: null,
       status: { in: ["ACTIVE", "PAUSED", "PAUSED_WECHAT"] },
     },
@@ -223,7 +222,17 @@ export async function startDialSessionTx(
     select: sessionSelect,
   });
   if (current) {
-    if (current.status === "ACTIVE") return toDto(current);
+    if (
+      current.deviceId === device.id &&
+      current.status === "ACTIVE"
+    ) {
+      return toDto(current);
+    }
+    if (current.deviceId !== device.id) {
+      throw new ActionError(
+        "已有未结束的外呼会话，请先在原设备继续或结束",
+      );
+    }
     throw new ActionError("已有暂停中的外呼会话，请选择继续或结束");
   }
 

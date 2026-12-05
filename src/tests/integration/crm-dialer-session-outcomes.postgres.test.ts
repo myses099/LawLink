@@ -699,13 +699,11 @@ describe.skipIf(!configuredUrl)(
       await markDialAttemptDecisionMaker(prisma, {
         actorId: actor.id,
         commandId: preownedCommand.id,
-        now: new Date(NOW.getTime() + 21_000),
       });
       await expect(
         markDialAttemptDecisionMaker(prisma, {
           actorId: actor.id,
           commandId: preownedCommand.id,
-          now: new Date(NOW.getTime() + 22_000),
         }),
       ).resolves.toMatchObject({ changed: false });
       expect(
