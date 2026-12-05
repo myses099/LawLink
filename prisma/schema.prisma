@@ -663,6 +663,12 @@ model User {
   actedSalesLeadOwnerships  SalesLeadOwnershipEvent[]     @relation("SalesLeadOwnershipActor")
   updatedLeadPoolRules      LeadPoolRule[]                @relation("LeadPoolRuleUpdater")
   crmOperations             CrmOperationReceipt[]         @relation("CrmOperationActor")
+  dialDevices               CrmDialDevice[]               @relation("CrmDialDeviceOwner")
+  dialSessions              CrmDialSession[]              @relation("CrmDialSessionStarter")
+  dialCommands              CrmDialCommand[]              @relation("CrmDialCommandRequester")
+  dialAttempts              CrmDialAttempt[]              @relation("CrmDialAttemptOperator")
+  createdDialBlocks         CrmDialBlock[]                @relation("CrmDialBlockCreator")
+  clearedDialBlocks         CrmDialBlock[]                @relation("CrmDialBlockClearer")
   createdAt                 DateTime                      @default(now())
   updatedAt                 DateTime                      @updatedAt
 
@@ -752,6 +758,8 @@ model Client {
   intakes           Intake[]
   salesLeads        SalesLead[]
   activities        ClientActivity[]
+  dialPhoneNumbers  CrmPhoneNumber[]
+  dialCommands      CrmDialCommand[]
   matterLinks       MatterClient[]
   matters           Matter[]
   deletedAt         DateTime?
@@ -775,6 +783,7 @@ model Contact {
   wechat    String?
   isPrimary Boolean  @default(false)
   notes     String?
+  dialPhoneNumbers CrmPhoneNumber[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -831,6 +840,7 @@ model SalesLead {
   activities              ClientActivity[]
   followUps               ClientFollowUp[]
   ownershipEvents         SalesLeadOwnershipEvent[]
+  dialCommands            CrmDialCommand[]
   intake                  Intake?
   createdAt               DateTime                @default(now())
   updatedAt               DateTime                @updatedAt
@@ -940,6 +950,289 @@ model CrmOperationReceipt {
 
   @@unique([actorId, operationId])
   @@index([expiresAt])
+}
+
+// ============================================================
+// 电脑控制安卓自动外呼
+// ============================================================
+
+enum CrmPhoneType {
+  MOBILE
+  LANDLINE
+  UNKNOWN
+}
+
+enum CrmPhoneRole {
+  DECISION_MAKER
+  CONTACT
+  SWITCHBOARD
+  OTHER
+}
+
+enum CrmDialSessionStatus {
+  ACTIVE
+  PAUSED
+  PAUSED_WECHAT
+  ENDED
+}
+
+enum CrmDialCommandStatus {
+  PENDING
+  RECEIVED
+  DIALING
+  CALL_ENDED
+  COMPLETED
+  EXPIRED
+  CANCELED
+}
+
+enum CrmDialTechnicalResult {
+  NO_ANSWER
+  SHORT_CALL
+  CONNECTED
+  FAILED
+  UNKNOWN
+}
+
+enum CrmDialBusinessResult {
+  WECHAT_ADDED
+  EXPLICIT_REFUSAL
+  COMPLAINT
+  FOLLOW_UP
+  NO_INTENT
+  OTHER
+}
+
+enum CrmDialBlockScope {
+  PHONE
+  COMPANY
+}
+
+enum CrmDialBlockType {
+  TEMPORARY
+  PERMANENT
+}
+
+enum CrmDialBlockReason {
+  WECHAT_ADDED
+  EXPLICIT_REFUSAL
+  COMPLAINT
+  INTAKE_EXISTS
+  CASE_EXISTS
+  DEAL_WON
+  DATA_ERROR
+}
+
+model CrmDialSettings {
+  id                            String   @id @default("default")
+  enabled                       Boolean  @default(true)
+  timezone                      String   @default("Asia/Shanghai")
+  autoDialMobileOnly            Boolean  @default(true)
+  workdayStartMinute            Int      @default(540)
+  workdayEndMinute              Int      @default(1080)
+  lunchStartMinute              Int      @default(720)
+  lunchEndMinute                Int      @default(810)
+  companyIntervalMinutes        Int      @default(60)
+  companyDistinctNumberLimit24h Int      @default(2)
+  companyAttemptLimit24h        Int      @default(3)
+  unansweredLimit24h            Int      @default(2)
+  unansweredIntervalMinutes     Int      @default(240)
+  phoneAttemptLimit72h          Int      @default(3)
+  rateLimitCooldownDays         Int      @default(7)
+  shortCallThresholdSeconds     Int      @default(10)
+  wechatPauseSeconds            Int      @default(60)
+  wechatBlockDays               Int      @default(14)
+  refusalBlockDays              Int      @default(90)
+  temporaryRefusalBlockDays     Int      @default(30)
+  connectedCooldownHours        Int      @default(24)
+  defaultFollowUpDays           Int      @default(3)
+  commandTimeoutSeconds         Int      @default(30)
+  companyLeaseSeconds           Int      @default(180)
+  sessionIdleTimeoutMinutes     Int      @default(30)
+  createdAt                     DateTime @default(now())
+  updatedAt                     DateTime @default(now()) @updatedAt
+}
+
+model CrmDialDevice {
+  id              String           @id @default(cuid())
+  userId          String
+  user            User             @relation("CrmDialDeviceOwner", fields: [userId], references: [id], onDelete: Restrict)
+  name            String
+  platform        String           @default("ANDROID")
+  tokenHash       String           @unique @db.VarChar(64)
+  appVersion      String?
+  online          Boolean          @default(false)
+  lastHeartbeatAt DateTime?
+  revokedAt       DateTime?
+  sessions        CrmDialSession[]
+  commands        CrmDialCommand[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@index([userId, revokedAt])
+  @@index([online, lastHeartbeatAt])
+}
+
+model CrmDialSession {
+  id               String               @id @default(cuid())
+  startedById      String
+  startedBy        User                 @relation("CrmDialSessionStarter", fields: [startedById], references: [id], onDelete: Restrict)
+  deviceId         String
+  device           CrmDialDevice        @relation(fields: [deviceId], references: [id], onDelete: Restrict)
+  status           CrmDialSessionStatus @default(ACTIVE)
+  currentCommandId String?              @unique
+  currentCommand   CrmDialCommand?      @relation("CrmDialSessionCurrentCommand", fields: [currentCommandId], references: [id], onDelete: SetNull)
+  processedCount   Int                  @default(0)
+  connectedCount   Int                  @default(0)
+  wechatCount      Int                  @default(0)
+  pauseReason      String?
+  startedAt        DateTime             @default(now())
+  pausedAt         DateTime?
+  endedAt          DateTime?
+  lastActivityAt   DateTime             @default(now())
+  commands         CrmDialCommand[]     @relation("CrmDialSessionCommands")
+  leases           CrmCompanyLease[]
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  @@index([startedById, status, startedAt])
+  @@index([deviceId, status])
+}
+
+model CrmPhoneNumber {
+  id               String        @id @default(cuid())
+  clientId         String
+  client           Client        @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  contactId        String?
+  contact          Contact?      @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  companyKey       String        @db.VarChar(64)
+  phoneKey         String        @db.VarChar(64)
+  normalizedPhone  String
+  phoneLast4       String        @db.VarChar(4)
+  phoneType        CrmPhoneType
+  role             CrmPhoneRole  @default(OTHER)
+  source           String
+  sourceConfidence Int           @default(0)
+  isPrimary        Boolean       @default(false)
+  autoDialAllowed  Boolean       @default(true)
+  active           Boolean       @default(true)
+  lastAttemptAt    DateTime?
+  lastConnectedAt  DateTime?
+  commands         CrmDialCommand[]
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  @@unique([clientId, phoneKey])
+  @@index([clientId, autoDialAllowed, phoneType, active])
+  @@index([companyKey, active])
+  @@index([phoneKey])
+  @@index([contactId])
+}
+
+model CrmDialCommand {
+  id                     String               @id @default(cuid())
+  sessionId              String
+  session                CrmDialSession       @relation("CrmDialSessionCommands", fields: [sessionId], references: [id], onDelete: Restrict)
+  currentForSession      CrmDialSession?      @relation("CrmDialSessionCurrentCommand")
+  deviceId               String
+  device                 CrmDialDevice        @relation(fields: [deviceId], references: [id], onDelete: Restrict)
+  requestedById          String
+  requestedBy            User                 @relation("CrmDialCommandRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  clientId               String
+  client                 Client               @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  salesLeadId            String
+  salesLead              SalesLead            @relation(fields: [salesLeadId], references: [id], onDelete: Restrict)
+  phoneNumberId          String
+  phoneNumber            CrmPhoneNumber       @relation(fields: [phoneNumberId], references: [id], onDelete: Restrict)
+  clientNameSnapshot     String
+  salesLeadTitleSnapshot String?
+  contactNameSnapshot    String?
+  companyKey             String               @db.VarChar(64)
+  phoneKey               String               @db.VarChar(64)
+  phoneType              CrmPhoneType
+  phoneRoleSnapshot      CrmPhoneRole
+  phoneLast4             String               @db.VarChar(4)
+  status                 CrmDialCommandStatus @default(PENDING)
+  operationId            String               @unique
+  expiresAt              DateTime
+  receivedAt             DateTime?
+  dialingAt              DateTime?
+  callEndedAt            DateTime?
+  completedAt            DateTime?
+  failureCode            String?
+  attempt                CrmDialAttempt?
+  lease                  CrmCompanyLease?
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+
+  @@index([deviceId, status, expiresAt])
+  @@index([sessionId, status])
+  @@index([companyKey, status, expiresAt])
+  @@index([clientId, status])
+}
+
+model CrmDialAttempt {
+  id                   String                 @id @default(cuid())
+  commandId            String                 @unique
+  command              CrmDialCommand         @relation(fields: [commandId], references: [id], onDelete: Restrict)
+  companyKey           String                 @db.VarChar(64)
+  phoneKey             String                 @db.VarChar(64)
+  technicalResult      CrmDialTechnicalResult?
+  businessResult       CrmDialBusinessResult?
+  startedAt            DateTime?
+  endedAt              DateTime?
+  durationSeconds      Int                    @default(0)
+  reachedDecisionMaker Boolean                @default(false)
+  operatorId           String
+  operator             User                   @relation("CrmDialAttemptOperator", fields: [operatorId], references: [id], onDelete: Restrict)
+  eventOperationId     String?                @unique
+  resultRecordedAt     DateTime?
+  createdAt            DateTime               @default(now())
+  updatedAt            DateTime               @updatedAt
+
+  @@index([companyKey, startedAt])
+  @@index([phoneKey, startedAt])
+  @@index([operatorId, resultRecordedAt])
+}
+
+model CrmDialBlock {
+  id            String             @id @default(cuid())
+  scope         CrmDialBlockScope
+  scopeKey      String             @db.VarChar(64)
+  type          CrmDialBlockType
+  reason        CrmDialBlockReason
+  effectiveFrom DateTime           @default(now())
+  expiresAt     DateTime?
+  sourceType    String?
+  sourceId      String?
+  createdById   String?
+  createdBy     User?              @relation("CrmDialBlockCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  clearedAt     DateTime?
+  clearedById   String?
+  clearedBy     User?              @relation("CrmDialBlockClearer", fields: [clearedById], references: [id], onDelete: SetNull)
+  clearReason   String?
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  @@unique([scope, scopeKey, reason])
+  @@index([scope, scopeKey, type, expiresAt])
+  @@index([type, expiresAt])
+  @@index([createdById, createdAt])
+}
+
+model CrmCompanyLease {
+  id         String         @id @default(cuid())
+  companyKey String         @unique @db.VarChar(64)
+  sessionId  String
+  session    CrmDialSession @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  commandId  String         @unique
+  command    CrmDialCommand @relation(fields: [commandId], references: [id], onDelete: Restrict)
+  expiresAt  DateTime
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+
+  @@index([expiresAt])
+  @@index([sessionId, expiresAt])
 }
 
 // ============================================================
