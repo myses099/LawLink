@@ -7,10 +7,12 @@ import {
   BarChart3,
   PhoneCall,
   Target,
+  UserRoundCog,
   Users,
   Waves,
 } from "lucide-react";
 import {
+  crmScopeFor,
   hasCrmPermission,
   hasCustomPermission,
   type RoleUser,
@@ -52,6 +54,15 @@ const WORKSPACE_LINKS: WorkspaceLink[] = [
     active: (pathname) =>
       pathname.startsWith("/crm/leads") ||
       pathname.startsWith("/crm/customers"),
+  },
+  {
+    href: "/crm/team",
+    label: "团队",
+    icon: UserRoundCog,
+    visible: (user) =>
+      crmScopeFor(user, "crm.read") === "ALL" &&
+      crmScopeFor(user, "crm.analytics") === "ALL",
+    active: (pathname) => pathname.startsWith("/crm/team"),
   },
   {
     href: "/crm/pool",

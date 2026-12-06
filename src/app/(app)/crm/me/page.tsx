@@ -1,5 +1,12 @@
 import Link from "next/link";
-import { BarChart3, ChevronRight, Download, Smartphone, UserRound } from "lucide-react";
+import {
+  BarChart3,
+  ChevronRight,
+  Download,
+  Smartphone,
+  UserRound,
+  UserRoundCog,
+} from "lucide-react";
 import { crmScopeFor, roleDisplayName } from "@/lib/roles/catalog";
 import { requireCrmSession } from "@/lib/crm/session";
 import { CrmMeActions } from "../_components/crm-me-actions";
@@ -9,6 +16,9 @@ export default async function CrmMePage() {
   const { session, scope } = await requireCrmSession("crm.read");
   const canViewFirmAnalytics =
     scope === "ALL" ||
+    crmScopeFor(session.user, "crm.analytics") === "ALL";
+  const canManageTeam =
+    scope === "ALL" &&
     crmScopeFor(session.user, "crm.analytics") === "ALL";
   return (
     <div className="mx-auto max-w-2xl space-y-4">
@@ -41,6 +51,30 @@ export default async function CrmMePage() {
             </span>
             <span className="block text-xs text-[var(--t-muted)]">
               查看全所转化率、公海效率和来源质量
+            </span>
+          </span>
+          <ChevronRight
+            aria-hidden="true"
+            className="text-[var(--t-faint)]"
+            size={17}
+          />
+        </Link>
+      ) : null}
+
+      {canManageTeam ? (
+        <Link
+          href="/crm/team"
+          className="flex min-h-14 items-center gap-3 rounded-[14px] border border-[var(--bd-default)] bg-card px-4 no-underline"
+        >
+          <span className="flex size-9 items-center justify-center rounded-full bg-[var(--amber-bg)] text-[var(--amber)]">
+            <UserRoundCog aria-hidden="true" size={18} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-medium text-foreground">
+              团队管理
+            </span>
+            <span className="block text-xs text-[var(--t-muted)]">
+              查看员工客户指标、逾期预警和跟进安排
             </span>
           </span>
           <ChevronRight
