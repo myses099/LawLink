@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   pathname: "/crm/team",
+  refresh: vi.fn(),
   currentSession: null as { user: Record<string, unknown> } | null,
   principal: {
     user: {
@@ -24,6 +25,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("next/navigation", () => ({
   usePathname: () => mocks.pathname,
+  useRouter: () => ({ refresh: mocks.refresh }),
+}));
+vi.mock("@/server/crm/follow-up-reminders", () => ({
+  sendCrmFollowUpReminder: vi.fn(),
 }));
 vi.mock("next-auth/react", () => ({
   useSession: () => ({ data: mocks.currentSession }),
@@ -126,7 +131,7 @@ describe("CRM 团队管理页面组件", () => {
     expect(row.cells[7]).toHaveTextContent("5");
   });
 
-  it("显示预警分组、客户信息与待接入的催办按钮", () => {
+  it("显示预警分组、客户信息与可用的催办按钮", () => {
     render(
       <TeamFollowUpWatchlist
         warningGroups={warningGroups}
@@ -200,7 +205,7 @@ describe("CRM 团队管理页面组件", () => {
     const remindButtons = screen.getAllByRole("button", { name: "催办" });
     expect(remindButtons).toHaveLength(3);
     for (const button of remindButtons) {
-      expect(button).toBeDisabled();
+      expect(button).toBeEnabled();
     }
   });
 

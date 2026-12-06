@@ -10,6 +10,7 @@ import {
   type CrmTeamWarningGroups,
   type CrmTeamWarningKind,
 } from "@/server/crm/team";
+import { RemindFollowUpButton } from "./remind-follow-up-button";
 
 const GROUPS: {
   kind: CrmTeamWarningKind;
@@ -134,14 +135,7 @@ export function TeamFollowUpWatchlist({
                           截止 {formatCrmDateTime(item.dueAt)}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        disabled
-                        title="催办功能将在后续任务接入"
-                        className="min-h-11 shrink-0 rounded-[9px] border border-[var(--bd-default)] px-3 text-xs font-medium text-[var(--t-faint)]"
-                      >
-                        催办
-                      </button>
+                      <RemindFollowUpButton followUpId={item.id} />
                     </div>
                   </article>
                 ))}
