@@ -1,4 +1,6 @@
-import { Waves } from "lucide-react";
+import Link from "next/link";
+import { ArrowRightLeft, Waves } from "lucide-react";
+import { isSystemAdmin } from "@/lib/auth/system-role";
 import { requireCrmSession } from "@/lib/crm/session";
 import { prisma } from "@/lib/prisma";
 import { crmScopeFor } from "@/lib/roles/catalog";
@@ -6,11 +8,13 @@ import { resolveRoleUser } from "@/lib/roles/service";
 import { countAvailablePoolLeads } from "@/server/crm/pool";
 import { PoolLeadCard } from "../_components/pool-lead-card";
 import { PoolManagerControls } from "../_components/pool-manager-controls";
+import { CrmPoolEmptyState } from "../_components/pool-empty-state";
 
 export default async function CrmPoolPage() {
   const { session } = await requireCrmSession("crm.read");
   const canClaim = crmScopeFor(session.user, "crm.write") === "OWN";
   const canManage = crmScopeFor(session.user, "crm.pool.assign") === "ALL";
+  const canBridge = isSystemAdmin(session.user);
   const [leads, rule, users, poolCount] = await Promise.all([
     prisma.salesLead.findMany({
       where: {
@@ -92,17 +96,28 @@ export default async function CrmPoolPage() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
-      <header>
-        <p className="flex items-center gap-1.5 text-xs font-medium text-[var(--teal)]">
-          <Waves aria-hidden="true" size={14} />
-          公海
-        </p>
-        <h1 className="mt-1 text-2xl font-semibold text-foreground">
-          可领取客户
-        </h1>
-        <p className="mt-1 text-sm text-[var(--t-muted)]">
-          共 {poolCount} 个客户。领取前请确认能在规定时间内完成首次有效跟进。
-        </p>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="flex items-center gap-1.5 text-xs font-medium text-[var(--teal)]">
+            <Waves aria-hidden="true" size={14} />
+            公海
+          </p>
+          <h1 className="mt-1 text-2xl font-semibold text-foreground">
+            可领取客户
+          </h1>
+          <p className="mt-1 text-sm text-[var(--t-muted)]">
+            共 {poolCount} 个客户。领取前请确认能在规定时间内完成首次有效跟进。
+          </p>
+        </div>
+        {canBridge ? (
+          <Link
+            href="/admin/crm-pool-source"
+            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-[9px] border border-[var(--bd-default)] bg-card px-4 text-sm font-medium text-foreground"
+          >
+            <ArrowRightLeft aria-hidden="true" size={15} />
+            从企业档案补充
+          </Link>
+        ) : null}
       </header>
 
       {canManage && leads.length > 0 ? (
@@ -117,19 +132,7 @@ export default async function CrmPoolPage() {
       ) : null}
 
       {leads.length === 0 ? (
-        <div className="rounded-[14px] border border-dashed border-[var(--bd-default)] bg-card px-4 py-12 text-center">
-          <Waves
-            aria-hidden="true"
-            className="mx-auto text-[var(--t-faint)]"
-            size={28}
-          />
-          <p className="mt-3 text-sm font-medium text-foreground">
-            当前公海没有客户
-          </p>
-          <p className="mt-1 text-xs text-[var(--t-muted)]">
-            逾期未跟进客户会按规则自动流入这里。
-          </p>
-        </div>
+        <CrmPoolEmptyState canBridge={canBridge} />
       ) : (
         <div className="grid gap-3">
           {leads.map((lead) => (

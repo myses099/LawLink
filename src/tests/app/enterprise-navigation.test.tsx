@@ -17,6 +17,7 @@ import {
   canSeeEnterpriseNavigation,
   primaryNav,
 } from "@/components/layout/nav-config";
+import { adminNavigation } from "@/components/layout/admin-shell";
 import type { RoleGrant, RoleUser } from "@/lib/roles/catalog";
 
 beforeEach(() => {
@@ -33,6 +34,16 @@ describe("企业档案导航", () => {
         href: "/enterprise",
       }),
     );
+  });
+
+  it("后台导航只向超级管理员显示企业档案转公海入口", () => {
+    const item = adminNavigation
+      .flatMap((group) => group.items)
+      .find((entry) => entry.label === "企业档案转公海");
+    expect(item).toMatchObject({
+      href: "/admin/crm-pool-source",
+      adminOnly: true,
+    });
   });
 
   it.each([
