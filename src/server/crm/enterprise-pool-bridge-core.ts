@@ -13,6 +13,8 @@ export type EnterprisePoolBridgeCandidate = {
   district: string | null;
   industry: string | null;
   registrationStatus: string | null;
+  registeredAddress: string | null;
+  unifiedSocialCreditCodeEncrypted: string;
   unifiedSocialCreditCodeLast4: string;
   phones: string[];
 };
