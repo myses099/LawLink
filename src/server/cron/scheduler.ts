@@ -37,6 +37,7 @@ import { scanScheduleReminders } from "@/server/reminders/schedule";
 import { deliverPendingReminders } from "@/server/reminders/delivery";
 import { shParts } from "@/lib/ui/sh-time";
 import { recoverStaleLeases } from "./queue";
+import { registerEnterprisePoolAutoSyncCron } from "./enterprise-pool-auto-sync-cron";
 
 const TIMEZONE = "Asia/Shanghai";
 let started = false;
@@ -175,6 +176,11 @@ export function registerCronJobs() {
     { timezone: TIMEZONE },
   );
 
+  // 企业档案库 → 公海自动补齐：每 5 分钟最多处理 3×100 条。
+  // 可通过 CRM_ENTERPRISE_POOL_AUTO_SYNC_ENABLED=false 关闭。
+  const enterprisePoolAutoSyncRegistered =
+    registerEnterprisePoolAutoSyncCron();
+
   // v0.50: 每天 02:30 数据库+文件存储备份（BACKUP_CRON_ENABLED=false 可关）
   if (backupCronEnabled()) {
     cron.schedule(
@@ -219,7 +225,12 @@ export function registerCronJobs() {
     { timezone: TIMEZONE }
   );
 
+  const scheduledJobCount =
+    8 +
+    (enterprisePoolAutoSyncRegistered ? 1 : 0) +
+    (backupCronEnabled() ? 1 : 0) +
+    1;
   console.log(
-    `[cron] 已注册 ${backupCronEnabled() ? 10 : 9} 个定时作业（周报推送 / 归档逾期扫描 / AuditLog 清理 / 台账保留清理 / 企业导入暂存清理 / 到期提醒扫描 / 用章回填提醒扫描 / 客户公海扫描${backupCronEnabled() ? " / 数据库备份" : ""} / 队列 worker），时区 Asia/Shanghai`
+    `[cron] 已注册 ${scheduledJobCount} 个定时作业（周报推送 / 归档逾期扫描 / AuditLog 清理 / 台账保留清理 / 企业导入暂存清理 / 到期提醒扫描 / 用章回填提醒扫描 / 客户公海扫描${enterprisePoolAutoSyncRegistered ? " / 企业档案自动同步" : ""}${backupCronEnabled() ? " / 数据库备份" : ""} / 队列 worker），时区 Asia/Shanghai`
   );
 }
