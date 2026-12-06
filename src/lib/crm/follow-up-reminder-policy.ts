@@ -1,0 +1,53 @@
+import { shDayKey } from "@/lib/ui/sh-time";
+
+export type CrmFollowUpReminderStage =
+  | "OVERDUE"
+  | "DUE_TODAY"
+  | "DUE_TOMORROW"
+  | "NONE";
+
+export type CrmFollowUpReminderDayWindow = {
+  todayKey: string;
+  tomorrowKey: string;
+  dayAfterTomorrowKey: string;
+};
+
+function shiftDayKey(dayKey: string, days: number): string {
+  const date = new Date(`${dayKey}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+/** 扫描窗口只使用上海日历日键，不依赖服务器本地时区。 */
+export function crmFollowUpReminderDayWindow(
+  now: Date,
+): CrmFollowUpReminderDayWindow {
+  const todayKey = shDayKey(now);
+  return {
+    todayKey,
+    tomorrowKey: shiftDayKey(todayKey, 1),
+    dayAfterTomorrowKey: shiftDayKey(todayKey, 2),
+  };
+}
+
+export function classifyCrmFollowUpReminderStage(
+  dueAt: Date,
+  now: Date,
+): CrmFollowUpReminderStage {
+  if (
+    Number.isNaN(dueAt.getTime()) ||
+    Number.isNaN(now.getTime())
+  ) {
+    return "NONE";
+  }
+
+  const dueDayKey = shDayKey(dueAt);
+  const { todayKey, tomorrowKey, dayAfterTomorrowKey } =
+    crmFollowUpReminderDayWindow(now);
+
+  if (dueDayKey < todayKey) return "OVERDUE";
+  if (dueDayKey === todayKey) return "DUE_TODAY";
+  if (dueDayKey === tomorrowKey) return "DUE_TOMORROW";
+  if (dueDayKey >= dayAfterTomorrowKey) return "NONE";
+  return "NONE";
+}

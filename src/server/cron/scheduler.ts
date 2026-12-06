@@ -12,6 +12,7 @@
  * 当前定时作业：
  * - 每周一 09:00 推送本周报告
  * - 每天 09:00 扫描归档逾期 30 天的案件
+ * - 每天 09:15、18:00 扫描客户跟进到期与逾期升级
  * - 每天 03:00 清理超过 N 天的 AuditLog
  * - 每天 03:20 清理企业导入过期私有快照与无批次引用源文件
  *
@@ -30,6 +31,7 @@ import { runEnterpriseImportJanitor } from "./jobs/enterprise-import-janitor";
 import { scanDueReminders, scanPreservationReminders } from "./jobs/scan-due-reminders";
 import { scanSealBackfillReminders } from "./jobs/scan-seal-backfill-reminders";
 import { scanCrmLeadPool } from "./jobs/scan-crm-lead-pool";
+import { scanCrmFollowUpReminders } from "./jobs/scan-crm-follow-up-reminders";
 import { runDatabaseBackup, backupCronEnabled } from "./jobs/backup-database";
 import { audit } from "@/server/audit";
 import { processDueJobs } from "./worker";
@@ -176,6 +178,18 @@ export function registerCronJobs() {
     { timezone: TIMEZONE },
   );
 
+  // 每天 09:15、18:00 提醒客户跟进到期，并向管理者升级有效逾期客户。
+  cron.schedule(
+    "15 9,18 * * *",
+    () =>
+      runWithFailureAudit(
+        "客户跟进到期提醒",
+        "CRM_FOLLOW_UP_REMINDER_SCAN_FAILED_CRON",
+        () => scanCrmFollowUpReminders(),
+      ),
+    { timezone: TIMEZONE },
+  );
+
   // 企业档案库 → 公海自动补齐：每 5 分钟最多处理 3×100 条。
   // 可通过 CRM_ENTERPRISE_POOL_AUTO_SYNC_ENABLED=false 关闭。
   const enterprisePoolAutoSyncRegistered =
@@ -226,11 +240,11 @@ export function registerCronJobs() {
   );
 
   const scheduledJobCount =
-    8 +
+    9 +
     (enterprisePoolAutoSyncRegistered ? 1 : 0) +
     (backupCronEnabled() ? 1 : 0) +
     1;
   console.log(
-    `[cron] 已注册 ${scheduledJobCount} 个定时作业（周报推送 / 归档逾期扫描 / AuditLog 清理 / 台账保留清理 / 企业导入暂存清理 / 到期提醒扫描 / 用章回填提醒扫描 / 客户公海扫描${enterprisePoolAutoSyncRegistered ? " / 企业档案自动同步" : ""}${backupCronEnabled() ? " / 数据库备份" : ""} / 队列 worker），时区 Asia/Shanghai`
+    `[cron] 已注册 ${scheduledJobCount} 个定时作业（周报推送 / 归档逾期扫描 / AuditLog 清理 / 台账保留清理 / 企业导入暂存清理 / 到期提醒扫描 / 用章回填提醒扫描 / 客户公海扫描 / 客户跟进到期提醒${enterprisePoolAutoSyncRegistered ? " / 企业档案自动同步" : ""}${backupCronEnabled() ? " / 数据库备份" : ""} / 队列 worker），时区 Asia/Shanghai`
   );
 }

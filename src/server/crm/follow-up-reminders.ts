@@ -21,6 +21,19 @@ const reminderInputSchema = z
   })
   .strict();
 
+function hasCrmReadForAssignedLead(
+  roleUser: Awaited<ReturnType<typeof resolveRoleUser>>,
+  ownerId: string | null,
+  assigneeId: string,
+) {
+  if (!roleUser.enabled) return false;
+  const scope = crmScopeFor(roleUser, "crm.read");
+  return (
+    scope === "ALL" ||
+    (scope === "OWN" && ownerId === assigneeId)
+  );
+}
+
 export async function sendCrmFollowUpReminder(input: unknown) {
   const parsed = reminderInputSchema.safeParse(input);
   if (!parsed.success) {
@@ -107,13 +120,6 @@ export async function sendCrmFollowUpReminder(input: unknown) {
         followUp.assignee.role,
         tx,
       );
-      const readScope = assigneeRole.enabled
-        ? crmScopeFor(assigneeRole, "crm.read")
-        : undefined;
-      const assigneeCanReadLead =
-        readScope === "ALL" ||
-        (readScope === "OWN" &&
-          followUp.salesLead.ownerId === followUp.assigneeId);
       if (
         followUp.status !== "PENDING" ||
         followUp.salesLead.closedAt !== null ||
@@ -121,7 +127,11 @@ export async function sendCrmFollowUpReminder(input: unknown) {
         followUp.salesLead.ownerId !== followUp.assigneeId ||
         !followUp.assignee.active ||
         !assigneeRole.enabled ||
-        !assigneeCanReadLead
+        !hasCrmReadForAssignedLead(
+          assigneeRole,
+          followUp.salesLead.ownerId,
+          followUp.assigneeId,
+        )
       ) {
         throw new ActionError(UNAVAILABLE_FOLLOW_UP_MESSAGE);
       }
