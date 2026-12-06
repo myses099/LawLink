@@ -3,6 +3,7 @@ import { requireCrmSession } from "@/lib/crm/session";
 import { prisma } from "@/lib/prisma";
 import { crmScopeFor } from "@/lib/roles/catalog";
 import { resolveRoleUser } from "@/lib/roles/service";
+import { countAvailablePoolLeads } from "@/server/crm/pool";
 import { PoolLeadCard } from "../_components/pool-lead-card";
 import { PoolManagerControls } from "../_components/pool-manager-controls";
 
@@ -10,7 +11,7 @@ export default async function CrmPoolPage() {
   const { session } = await requireCrmSession("crm.read");
   const canClaim = crmScopeFor(session.user, "crm.write") === "OWN";
   const canManage = crmScopeFor(session.user, "crm.pool.assign") === "ALL";
-  const [leads, rule, users] = await Promise.all([
+  const [leads, rule, users, poolCount] = await Promise.all([
     prisma.salesLead.findMany({
       where: {
         poolStatus: "POOL",
@@ -39,6 +40,7 @@ export default async function CrmPoolPage() {
           select: { id: true, name: true, role: true },
         })
       : Promise.resolve([]),
+    countAvailablePoolLeads(),
   ]);
   const owners = canManage
     ? (
@@ -99,7 +101,7 @@ export default async function CrmPoolPage() {
           可领取客户
         </h1>
         <p className="mt-1 text-sm text-[var(--t-muted)]">
-          共 {leads.length} 个客户。领取前请确认能在规定时间内完成首次有效跟进。
+          共 {poolCount} 个客户。领取前请确认能在规定时间内完成首次有效跟进。
         </p>
       </header>
 
@@ -109,7 +111,7 @@ export default async function CrmPoolPage() {
             id: lead.id,
             clientName: lead.client.name,
           }))}
-          availableCount={leads.length}
+          availableCount={poolCount}
           owners={ownerOptions}
         />
       ) : null}
