@@ -145,7 +145,17 @@ jobs:
           "
 
       - name: Test (excluding dedicated CRM PostgreSQL runners)
-        run: npx vitest run --exclude src/tests/integration/crm-customer-entry.postgres.test.ts
+        run: >-
+          npx vitest run
+          --exclude src/tests/integration/crm-customer-entry.postgres.test.ts
+          --exclude src/tests/integration/crm-follow-up-reminders.postgres.test.ts
+
+      - name: Test CRM PostgreSQL reminder concurrency
+        env:
+          TEST_DATABASE_URL: postgresql://lawlink:lawlink@localhost:5432/lawlink_ci?schema=public
+        run: >-
+          npm run test:run --
+          src/tests/integration/crm-follow-up-reminders.postgres.test.ts
 
       - name: Test CRM PostgreSQL transaction concurrency
         run: npm run test:crm-customer-entry-postgres

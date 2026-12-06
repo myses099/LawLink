@@ -43,6 +43,7 @@ vi.mock("@/server/crm/management", () => ({
 import { sendCrmFollowUpReminder } from "@/server/crm/follow-up-reminders";
 
 const configuredUrl = process.env.TEST_DATABASE_URL?.trim() ?? "";
+const isCi = process.env.CI === "true" || process.env.CI === "1";
 const productionMarker =
   /(^|[-_.])(production|prod|live|shared)([-_.]|$)/i;
 const testMarker = /(^|[-_])(test|ci|integration)([-_]|$)/i;
@@ -73,6 +74,12 @@ function validateDatabaseUrl(value: string) {
     return "测试数据库名或 schema 必须包含 test、ci 或 integration";
   }
   return null;
+}
+
+if (!configuredUrl && isCi) {
+  throw new Error(
+    "CI 必须设置 TEST_DATABASE_URL，禁止跳过 CRM 催办 PostgreSQL 集成测试",
+  );
 }
 
 const configurationError = validateDatabaseUrl(configuredUrl);
