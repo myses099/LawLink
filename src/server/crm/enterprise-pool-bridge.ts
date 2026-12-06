@@ -78,6 +78,7 @@ type BridgeAdmin = {
 
 type CandidateSnapshot = {
   totalUnlinkedCount: number;
+  filteredArchiveCount?: number;
   filteredUnlinkedCount: number;
   candidates: EnterprisePoolBridgeCandidate[];
 };
@@ -128,8 +129,10 @@ function unlinkedEnterpriseSql() {
   `;
 }
 
-function candidateFilterSql(filters: EnterprisePoolBridgeFilters) {
-  const conditions: Prisma.Sql[] = [unlinkedEnterpriseSql()];
+function archiveFilterSql(filters: EnterprisePoolBridgeFilters) {
+  const conditions: Prisma.Sql[] = [
+    Prisma.sql`"EnterpriseArchive"."deletedAt" IS NULL`,
+  ];
   if (filters.query) {
     const query = normalizeBridgeQuery(filters.query);
     if (query.usccBlind) {
@@ -165,6 +168,13 @@ function candidateFilterSql(filters: EnterprisePoolBridgeFilters) {
   return Prisma.sql`${Prisma.join(conditions, " AND ")}`;
 }
 
+function candidateFilterSql(filters: EnterprisePoolBridgeFilters) {
+  return Prisma.sql`
+    ${unlinkedEnterpriseSql()}
+    AND ${archiveFilterSql(filters)}
+  `;
+}
+
 async function countUnlinked(
   filters?: EnterprisePoolBridgeFilters,
 ): Promise<number> {
@@ -176,6 +186,19 @@ async function countUnlinked(
       SELECT COUNT(*)::int AS "count"
       FROM "EnterpriseArchive"
       WHERE ${where}
+    `,
+  );
+  return rows[0]?.count ?? 0;
+}
+
+async function countFilteredArchives(
+  filters: EnterprisePoolBridgeFilters,
+) {
+  const rows = await prisma.$queryRaw<Array<{ count: number }>>(
+    Prisma.sql`
+      SELECT COUNT(*)::int AS "count"
+      FROM "EnterpriseArchive"
+      WHERE ${archiveFilterSql(filters)}
     `,
   );
   return rows[0]?.count ?? 0;
@@ -193,9 +216,15 @@ async function loadSnapshot(
       : Prisma.raw(
           `"EnterpriseArchive"."lastImportedAt" DESC, "EnterpriseArchive"."id" ASC`,
         );
-  const [totalUnlinkedCount, filteredUnlinkedCount, ids] =
+  const [
+    totalUnlinkedCount,
+    filteredArchiveCount,
+    filteredUnlinkedCount,
+    ids,
+  ] =
     await Promise.all([
       countUnlinked(),
+      countFilteredArchives(filters),
       countUnlinked(filters),
       prisma.$queryRaw<Array<{ id: string }>>(
         Prisma.sql`
@@ -211,6 +240,7 @@ async function loadSnapshot(
   if (ids.length === 0) {
     return {
       totalUnlinkedCount,
+      filteredArchiveCount,
       filteredUnlinkedCount,
       candidates: [],
     };
@@ -234,7 +264,7 @@ async function loadSnapshot(
       unifiedSocialCreditCodeEncrypted: true,
       unifiedSocialCreditCodeLast4: true,
       phones: {
-        orderBy: [{ kind: "desc" }, { sourceIndex: "asc" }, { id: "asc" }],
+        orderBy: [{ kind: "asc" }, { sourceIndex: "asc" }, { id: "asc" }],
         select: {
           encryptedValue: true,
         },
@@ -245,6 +275,7 @@ async function loadSnapshot(
 
   return {
     totalUnlinkedCount,
+    filteredArchiveCount,
     filteredUnlinkedCount,
     candidates: ids.flatMap(({ id }): EnterprisePoolBridgeCandidate[] => {
       const row = rowById.get(id);
@@ -345,6 +376,11 @@ export async function previewEnterprisePoolBridge(
   return {
     ok: true as const,
     ...plan,
+    linkedCustomerCount: Math.max(
+      0,
+      (snapshot.filteredArchiveCount ?? 0) -
+        snapshot.filteredUnlinkedCount,
+    ),
     filteredUnlinkedCount: snapshot.filteredUnlinkedCount,
     scannedCount: snapshot.candidates.length,
     scanLimit,

@@ -127,6 +127,8 @@ describe("企业档案转公海候选", () => {
           }),
           loadSnapshot: vi.fn().mockResolvedValue({
             totalUnlinkedCount: 9053,
+            filteredArchiveCount: 5,
+            filteredUnlinkedCount: 2,
             candidates: [
               {
                 id: "enterprise-1",
@@ -167,6 +169,7 @@ describe("企业档案转公海候选", () => {
       ok: true,
       availableCount: 1,
       blockedCount: 1,
+      linkedCustomerCount: 3,
       sample: [{ id: "enterprise-2" }],
     });
   });
