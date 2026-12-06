@@ -691,7 +691,7 @@ describe("CRM 客户跟进自动到期提醒扫描", () => {
   it("为提醒扫描增加 ClientFollowUp 与 SalesLead 复合索引迁移", () => {
     const schema = readFileSync("prisma/schema.prisma", "utf8");
     const migration = readFileSync(
-      "prisma/migrations/20261206120000_crm_followup_reminder_scan_indexes/migration.sql",
+      "prisma/concurrent-indexes/20261206-crm-team-followup.sql",
       "utf8",
     );
 
@@ -700,13 +700,13 @@ describe("CRM 客户跟进自动到期提醒扫描", () => {
       "@@index([poolStatus, closedAt, ownerId])",
     );
     expect(migration).toContain(
-      'CREATE INDEX "ClientFollowUp_status_dueAt_idx"',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "ClientFollowUp_status_dueAt_idx"',
     );
     expect(migration).toContain(
       'ON "ClientFollowUp"("status", "dueAt")',
     );
     expect(migration).toContain(
-      'CREATE INDEX "SalesLead_poolStatus_closedAt_ownerId_idx"',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "SalesLead_poolStatus_closedAt_ownerId_idx"',
     );
     expect(migration).toContain(
       'ON "SalesLead"("poolStatus", "closedAt", "ownerId")',

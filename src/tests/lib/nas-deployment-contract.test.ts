@@ -403,7 +403,12 @@ describe("NAS 部署契约", () => {
     expect(init.profiles).toEqual(["init"]);
     expect(init.networks).toEqual(["backend"]);
     expect(init.depends_on?.db.condition).toBe("service_healthy");
-    expect(init.command?.join(" ")).toContain("npx prisma migrate deploy");
+    expect(init.command?.join(" ")).toContain(
+      "node scripts/prisma-migrate-deploy.mjs",
+    );
+    expect(init.command?.join(" ")).not.toContain(
+      "npx prisma migrate deploy",
+    );
     expect(init.command?.join(" ")).toContain("npx prisma db seed");
     expect(init.command?.join(" ")).toContain(
       "node /app/deploy/validate-nas-env.mjs",

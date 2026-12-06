@@ -36,12 +36,10 @@ const vitestEntry = path.join(
   "vitest",
   "vitest.mjs",
 );
-const prismaCliEntry = path.join(
+const migrationWrapper = path.join(
   repoRoot,
-  "node_modules",
-  "prisma",
-  "build",
-  "index.js",
+  "scripts",
+  "prisma-migrate-deploy.mjs",
 );
 const defaultTestFile =
   "src/tests/integration/crm-customer-entry.postgres.test.ts";
@@ -371,6 +369,10 @@ async function createTemporaryMigrationProject(schemaName) {
   const sourcePrisma = path.join(repoRoot, "prisma");
   const temporarySchema = path.join(temporaryRoot, "schema.prisma");
   const temporaryMigrations = path.join(temporaryRoot, "migrations");
+  const temporaryConcurrentIndexes = path.join(
+    temporaryRoot,
+    "concurrent-indexes",
+  );
 
   try {
     await cp(
@@ -380,6 +382,11 @@ async function createTemporaryMigrationProject(schemaName) {
     await cp(
       path.join(sourcePrisma, "migrations"),
       temporaryMigrations,
+      { recursive: true },
+    );
+    await cp(
+      path.join(sourcePrisma, "concurrent-indexes"),
+      temporaryConcurrentIndexes,
       { recursive: true },
     );
     const entries = await readdir(temporaryMigrations, {
@@ -418,11 +425,9 @@ async function runFullMigrations(
   timeoutMs,
 ) {
   const exitCode = await runPipedChild(
-    "Prisma migrate deploy",
+    "Prisma migrate deploy + concurrent indexes",
     [
-      prismaCliEntry,
-      "migrate",
-      "deploy",
+      migrationWrapper,
       `--schema=${migrationSchemaPath}`,
     ],
     childEnv,
@@ -430,7 +435,7 @@ async function runFullMigrations(
     timeoutMs,
   );
   if (exitCode !== 0) {
-    throw new Error(`Prisma migrate deploy 退出码 ${exitCode}`);
+    throw new Error(`Prisma migration wrapper 退出码 ${exitCode}`);
   }
 }
 
@@ -494,6 +499,7 @@ async function main() {
       testDatabaseUrl,
       temporaryStorageEncryptionKey,
     );
+    childEnv.TEST_DATABASE_URL = testDatabaseUrl;
     const secrets = [
       ...databaseUrlSecrets([
         configuredBaseUrl,

@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 
 ALLOWED_UNMODELLED_INDEX_DROPS = (
@@ -15,6 +16,53 @@ ALLOWED_UNMODELLED_INDEX_DROPS = (
     "EnterpriseArchive_legalRepresentative_trgm",
     "EnterpriseFormerName_normalizedName_trgm",
 )
+
+CONCURRENT_INDEX_DIR = Path("prisma/concurrent-indexes")
+ALLOWED_CONCURRENT_INDEX_CREATES = (
+    "ClientActivity_createdById_outcome_visitAt_idx",
+    "Notification_refType_refId_createdAt_idx",
+    "ClientFollowUp_status_dueAt_idx",
+    "SalesLead_poolStatus_closedAt_ownerId_idx",
+)
+
+
+def concurrent_index_names() -> tuple[str, ...]:
+    paths = sorted(CONCURRENT_INDEX_DIR.glob("*.sql"))
+    if not paths:
+        raise ValueError(f"{CONCURRENT_INDEX_DIR} contains no SQL files")
+    names: list[str] = []
+    pattern = re.compile(
+        r'CREATE\s+INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+"([^"]+)"',
+        re.IGNORECASE,
+    )
+    for path in paths:
+        names.extend(pattern.findall(path.read_text(encoding="utf8")))
+    if sorted(names) != sorted(ALLOWED_CONCURRENT_INDEX_CREATES):
+        raise ValueError(
+            "concurrent-indexes must contain exactly the allowed indexes: "
+            f"{sorted(names)}"
+        )
+    return tuple(names)
+
+
+def remove_concurrent_index_creates(script: str) -> str:
+    remaining = script
+    for index_name in concurrent_index_names():
+        pattern = re.compile(
+            rf"--\s*CreateIndex\s*\n"
+            rf"CREATE\s+INDEX\s+"
+            rf'(?:(?:"?public"?)\s*\.\s*)?"?{re.escape(index_name)}"?\s+'
+            rf"ON\s+.*?;\s*\n?",
+            re.IGNORECASE | re.DOTALL,
+        )
+        matches = pattern.findall(remaining)
+        if len(matches) != 1:
+            raise ValueError(
+                f"expected exactly one CreateIndex for {index_name}, "
+                f"found {len(matches)}"
+            )
+        remaining = pattern.sub("", remaining, count=1)
+    return remaining
 
 
 def main() -> int:
@@ -56,6 +104,12 @@ def main() -> int:
             re.IGNORECASE,
         )
         remaining = pattern.sub("", remaining)
+
+    try:
+        remaining = remove_concurrent_index_creates(remaining)
+    except ValueError as error:
+        print(f"Concurrent index drift check failed: {error}", file=sys.stderr)
+        return 1
 
     remaining = "\n".join(
         line.rstrip() for line in remaining.splitlines()

@@ -43,7 +43,7 @@ services:
       - -c
       - >-
         node /app/deploy/validate-nas-env.mjs &&
-        npx prisma migrate deploy &&
+        node scripts/prisma-migrate-deploy.mjs &&
         npx prisma db seed
     logging: *default-logging
     networks:

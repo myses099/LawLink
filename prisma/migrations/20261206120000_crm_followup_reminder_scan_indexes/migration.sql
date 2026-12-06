@@ -1,7 +1,5 @@
--- CRM 自动跟进提醒扫描：按待办状态与到期日发现候选，
--- 并按机会公海状态、关闭状态与负责人复核有效任务。
-CREATE INDEX "ClientFollowUp_status_dueAt_idx"
-ON "ClientFollowUp"("status", "dueAt");
-
-CREATE INDEX "SalesLead_poolStatus_closedAt_ownerId_idx"
-ON "SalesLead"("poolStatus", "closedAt", "ownerId");
+-- CRM 自动跟进提醒扫描索引由独立并发脚本创建。
+-- 本迁移只负责 Prisma migration bookkeeping。
+-- Prisma migrate deploy 会事务化执行 migration；CREATE INDEX CONCURRENTLY 会报 25001。
+-- 实际索引见 prisma/concurrent-indexes/20261206-crm-team-followup.sql，
+-- 由 scripts/prisma-migrate-deploy.mjs 在 migrate deploy 后以事务外 db execute 执行。

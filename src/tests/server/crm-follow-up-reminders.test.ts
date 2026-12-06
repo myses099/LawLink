@@ -479,13 +479,13 @@ describe("CRM 主管手动催办", () => {
   it("Notification 增加按引用对象和时间的索引及迁移", () => {
     const schema = readFileSync("prisma/schema.prisma", "utf8");
     const migration = readFileSync(
-      "prisma/migrations/20261206060000_crm_followup_reminder_notification_lock/migration.sql",
+      "prisma/concurrent-indexes/20261206-crm-team-followup.sql",
       "utf8",
     );
 
     expect(schema).toContain("@@index([refType, refId, createdAt])");
     expect(migration).toContain(
-      'CREATE INDEX "Notification_refType_refId_createdAt_idx"',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "Notification_refType_refId_createdAt_idx"',
     );
     expect(migration).toContain(
       'ON "Notification"("refType", "refId", "createdAt")',

@@ -88,7 +88,7 @@ jobs:
       # v0.44 曾因空迁移导致全新安装无法初始化，且两个多月无人发现，
       # 原因就是没有任何环节会从零装一次。这三步专门守住这条线。
       - name: Migrate fresh database
-        run: npx prisma migrate deploy
+        run: node scripts/prisma-migrate-deploy.mjs
 
       - name: Lint
         run: npm run lint

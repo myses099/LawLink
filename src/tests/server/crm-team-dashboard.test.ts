@@ -1009,7 +1009,7 @@ describe("CRM 团队数据聚合", () => {
   it("ClientActivity 增加预约到所聚合索引及对应迁移", () => {
     const schema = readFileSync("prisma/schema.prisma", "utf8");
     const migration = readFileSync(
-      "prisma/migrations/20261206050000_crm_team_followup_dashboard/migration.sql",
+      "prisma/concurrent-indexes/20261206-crm-team-followup.sql",
       "utf8",
     );
 
@@ -1017,7 +1017,7 @@ describe("CRM 团队数据聚合", () => {
       "@@index([createdById, outcome, visitAt])",
     );
     expect(migration).toContain(
-      'CREATE INDEX "ClientActivity_createdById_outcome_visitAt_idx"',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "ClientActivity_createdById_outcome_visitAt_idx"',
     );
   });
 });

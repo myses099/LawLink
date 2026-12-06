@@ -1,6 +1,4 @@
-SET lock_timeout = '5s';
-
-CREATE INDEX "Notification_refType_refId_createdAt_idx"
-ON "Notification"("refType", "refId", "createdAt");
-
-RESET lock_timeout;
+-- 本迁移只负责 Prisma migration bookkeeping。
+-- Prisma migrate deploy 会事务化执行 migration；CREATE INDEX CONCURRENTLY 会报 25001。
+-- 实际索引见 prisma/concurrent-indexes/20261206-crm-team-followup.sql，
+-- 由 scripts/prisma-migrate-deploy.mjs 在 migrate deploy 后以事务外 db execute 执行。

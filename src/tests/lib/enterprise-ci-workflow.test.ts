@@ -111,7 +111,10 @@ describe("CI 企业档案 PostgreSQL 接线", () => {
   it("先创建隔离库，再迁移，再 typecheck 和全量测试", async () => {
     const workflow = parseWorkflow(await readWorkflow());
     const create = stepIndex(workflow, "CREATE DATABASE lawlink_ci");
-    const migrate = stepIndex(workflow, "prisma migrate deploy");
+    const migrate = stepIndex(
+      workflow,
+      "node scripts/prisma-migrate-deploy.mjs",
+    );
     const typecheck = stepIndex(workflow, "npm run typecheck");
     const genericTest = stepIndex(
       workflow,
@@ -159,7 +162,7 @@ describe("CI 企业档案 PostgreSQL 接线", () => {
       step.run?.includes("CREATE DATABASE lawlink_ci"),
     );
     const migrateSteps = steps.filter((step) =>
-      step.run?.includes("prisma migrate deploy"),
+      step.run?.includes("prisma-migrate-deploy.mjs"),
     );
     const genericTestStep = findStep(
       workflow,
