@@ -38,6 +38,10 @@ const yaml = require("js-yaml") as {
 };
 
 const workflowPath = path.join(process.cwd(), ".github/workflows/ci.yml");
+const genericTestCommand =
+  "npx vitest run --exclude src/tests/integration/crm-customer-entry.postgres.test.ts --exclude src/tests/integration/crm-follow-up-reminders.postgres.test.ts";
+const reminderConcurrencyCommand =
+  "npm run test:run -- src/tests/integration/crm-follow-up-reminders.postgres.test.ts";
 
 const readWorkflow = async () => {
   try {
@@ -111,7 +115,11 @@ describe("CI 企业档案 PostgreSQL 接线", () => {
     const typecheck = stepIndex(workflow, "npm run typecheck");
     const genericTest = stepIndex(
       workflow,
-      "npx vitest run --exclude src/tests/integration/crm-customer-entry.postgres.test.ts",
+      genericTestCommand,
+    );
+    const reminderConcurrencyTest = stepIndex(
+      workflow,
+      reminderConcurrencyCommand,
     );
     const dedicatedTest = stepIndex(
       workflow,
@@ -123,17 +131,19 @@ describe("CI 企业档案 PostgreSQL 接线", () => {
     expect(migrate).toBeGreaterThan(create);
     expect(typecheck).toBeGreaterThan(migrate);
     expect(genericTest).toBeGreaterThan(typecheck);
-    expect(dedicatedTest).toBeGreaterThan(genericTest);
+    expect(reminderConcurrencyTest).toBeGreaterThan(genericTest);
+    expect(dedicatedTest).toBeGreaterThan(reminderConcurrencyTest);
     expect(build).toBeGreaterThan(dedicatedTest);
     expect(findStep(workflow, "CREATE DATABASE lawlink_shadow")).toBeDefined();
     expect(
       findStep(
         workflow,
-        "npx vitest run --exclude src/tests/integration/crm-customer-entry.postgres.test.ts",
+        genericTestCommand,
       )?.run?.trim(),
-    ).toBe(
-      "npx vitest run --exclude src/tests/integration/crm-customer-entry.postgres.test.ts",
-    );
+    ).toBe(genericTestCommand);
+    expect(
+      findStep(workflow, reminderConcurrencyCommand)?.run?.trim(),
+    ).toBe(reminderConcurrencyCommand);
     expect(
       findStep(workflow, "npm run test:crm-customer-entry-postgres")
         ?.run?.trim(),
@@ -153,7 +163,7 @@ describe("CI 企业档案 PostgreSQL 接线", () => {
     );
     const genericTestStep = findStep(
       workflow,
-      "npx vitest run --exclude src/tests/integration/crm-customer-entry.postgres.test.ts",
+      genericTestCommand,
     );
     const dedicatedTestStep = findStep(
       workflow,
