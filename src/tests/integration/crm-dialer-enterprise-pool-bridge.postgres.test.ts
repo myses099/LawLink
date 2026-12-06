@@ -22,6 +22,7 @@ import {
   bridgeEnterprisePoolBatch,
   previewEnterprisePoolBridge,
 } from "@/server/crm/enterprise-pool-bridge";
+import { runEnterprisePoolAutoSync } from "@/server/crm/enterprise-pool-auto-sync";
 
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -49,6 +50,7 @@ async function createUser(role: UserRole) {
       email: `enterprise-pool-bridge-${suffix}@example.test`,
       passwordHash: "integration-test-only",
       role,
+      systemRole: "SUPER_ADMIN",
     },
     select: { id: true },
   });
@@ -264,5 +266,48 @@ describe.skipIf(!canRun)("企业档案转公海 PostgreSQL", () => {
         },
       }),
     ).toBe(1);
+  });
+
+  it("自动同步使用数据库锁并继续补齐后续候选", async () => {
+    const first = await createEnterprise({
+      name: `自动同步甲${randomUUID().slice(0, 6)}`,
+      uscc: syntheticUscc(),
+      phones: ["13700137000"],
+    });
+    const second = await createEnterprise({
+      name: `自动同步乙${randomUUID().slice(0, 6)}`,
+      uscc: syntheticUscc(),
+      phones: [],
+    });
+
+    const result = await runEnterprisePoolAutoSync({ maxBatches: 2 });
+    expect(result).toMatchObject({
+      ok: true,
+      skipped: false,
+      batches: 1,
+      createdCount: 2,
+      clientCount: 2,
+      leadCount: 2,
+    });
+    expect(
+      await prisma.client.count({
+        where: {
+          enterpriseArchiveId: { in: [first.id, second.id] },
+          deletedAt: null,
+        },
+      }),
+    ).toBe(2);
+    expect(
+      await prisma.salesLead.count({
+        where: {
+          client: {
+            enterpriseArchiveId: { in: [first.id, second.id] },
+          },
+          poolStatus: "POOL",
+          ownerId: null,
+          closedAt: null,
+        },
+      }),
+    ).toBe(2);
   });
 });
