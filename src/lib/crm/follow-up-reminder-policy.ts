@@ -66,24 +66,6 @@ export function crmFollowUpReminderSlot(
   return shParts(now).hh < 18 ? "AM" : "PM";
 }
 
-/** 扫描与手动催办共用的接收资格；负责人一致性必须单独满足。 */
-export function canReceiveAssignedCrmFollowUpReminder(input: {
-  userActive: boolean;
-  assigneeId: string;
-  ownerId: string | null;
-  roleUser: ResolvedCrmFollowUpRole;
-}) {
-  if (
-    !input.userActive ||
-    !input.roleUser.enabled ||
-    input.ownerId !== input.assigneeId
-  ) {
-    return false;
-  }
-  const scope = crmScopeFor(input.roleUser, "crm.read");
-  return scope === "ALL" || scope === "OWN";
-}
-
 export function hasCrmFollowUpManagementScope(
   roleUser: ResolvedCrmFollowUpRole,
 ) {

@@ -9,7 +9,9 @@ import {
 } from "@/server/crm/team";
 import { crmOwnerIdSchema } from "@/server/crm/schemas";
 import { TeamDashboard } from "./_components/team-dashboard";
+import { TeamExceptions } from "./_components/team-exceptions";
 import { TeamFollowUpWatchlist } from "./_components/team-follow-up-watchlist";
+import { TeamLeadRiskList } from "./_components/team-lead-risk-list";
 
 type Props = {
   searchParams: Promise<{
@@ -55,6 +57,11 @@ export default async function CrmTeamPage({ searchParams }: Props) {
         selectedOwnerId={data.filters.ownerId}
         selectedWarning={data.filters.warning}
       />
+      <TeamLeadRiskList
+        leadRisks={data.leadRisks}
+        leadRiskGroups={data.leadRiskGroups}
+      />
+      <TeamExceptions exceptions={data.exceptions} />
       <TeamFollowUpWatchlist
         warnings={data.warnings}
         warningGroups={data.warningGroups}

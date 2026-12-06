@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { canReceiveAssignedCrmFollowUpReminder } from "@/lib/crm/access";
 import {
-  canReceiveAssignedCrmFollowUpReminder,
   classifyCrmFollowUpReminderStage,
   crmFollowUpReminderDayWindow,
   crmFollowUpReminderSlot,
@@ -18,7 +18,7 @@ const BATCH_SIZE = 500;
 const EMPLOYEE_REF_TYPE = "CrmFollowUpEmployeeDigest";
 const MANAGER_REF_TYPE = "CrmFollowUpManagerDigest";
 const REMINDER_HREF = "/crm/follow-ups";
-const MANAGER_HREF = "/crm/team";
+const MANAGER_HREF = "/crm/team#crm-team-exceptions";
 const SCAN_FAILED_MESSAGE = "客户跟进提醒扫描失败";
 const DEFAULT_ERROR_CODE = "CRM_FOLLOW_UP_REMINDER_SCAN_FAILED";
 
@@ -71,7 +71,7 @@ type EmployeeDigest = {
 type RecipientTransactionResult = {
   eligible: number;
   validOverdue: number;
-  abnormalOverdue: number;
+  abnormalTasks: number;
   employeeDigests: number;
 };
 
@@ -279,6 +279,7 @@ async function lockCandidateTasks(
     WHERE f."status" = 'PENDING'
       AND f."dueAt" < ${dueAtCutoff}
       AND l."closedAt" IS NULL
+      AND l."poolStatus" IN ('OWNED', 'WARNING')
       AND f."assigneeId" = ${assigneeId}
     ORDER BY f."dueAt" ASC, f."id" ASC
     FOR SHARE OF f,l
@@ -323,19 +324,19 @@ function createManagerNotification(input: {
   slot: CrmFollowUpReminderSlot;
   managerId: string;
   validOverdue: number;
-  abnormalOverdue: number;
+  abnormalTasks: number;
   employeeCount: number;
 }) {
   const summary =
     `有效逾期 ${input.validOverdue} 项，` +
-    `异常逾期 ${input.abnormalOverdue} 项，` +
+    `异常跟进 ${input.abnormalTasks} 项，` +
     `涉及 ${input.employeeCount} 名员工`;
   return {
     id: managerDigestId(input.dayKey, input.slot, input.managerId),
     userId: input.managerId,
     type: "SYSTEM" as const,
     priority: "HIGH" as const,
-    title: `[${SLOT_COPY[input.slot].label}] 客户跟进逾期升级`,
+    title: `[${SLOT_COPY[input.slot].label}] 客户跟进提醒升级`,
     content: slotIntro(input.slot, summary),
     href: MANAGER_HREF,
     refType: MANAGER_REF_TYPE,
@@ -378,9 +379,6 @@ async function scanCrmFollowUpRemindersUnsafe(
   const { todayKey, dayAfterTomorrowKey } =
     crmFollowUpReminderDayWindow(now);
   const slot = crmFollowUpReminderSlot(now);
-  const todayStart = new Date(
-    `${todayKey}T00:00:00.000+08:00`,
-  );
   const dueAtCutoff = new Date(
     `${dayAfterTomorrowKey}T00:00:00.000+08:00`,
   );
@@ -389,7 +387,7 @@ async function scanCrmFollowUpRemindersUnsafe(
   let scanned = 0;
   let eligible = 0;
   let validOverdue = 0;
-  let abnormalOverdue = 0;
+  let abnormalTasks = 0;
   let employeeDigestCount = 0;
   let managerDigestCount = 0;
   let candidateCursor: string | undefined;
@@ -399,7 +397,10 @@ async function scanCrmFollowUpRemindersUnsafe(
     const where: Prisma.ClientFollowUpWhereInput = {
       status: "PENDING",
       dueAt: { lt: dueAtCutoff },
-      salesLead: { closedAt: null },
+      salesLead: {
+        closedAt: null,
+        poolStatus: { in: ["OWNED", "WARNING"] },
+      },
       ...(candidateCursor
         ? { id: { gt: candidateCursor } }
         : {}),
@@ -436,7 +437,7 @@ async function scanCrmFollowUpRemindersUnsafe(
           lockedUser &&
             roleUser &&
             canReceiveAssignedCrmFollowUpReminder({
-              userActive: lockedUser.active,
+              active: lockedUser.active,
               assigneeId,
               ownerId: assigneeId,
               roleUser,
@@ -461,9 +462,8 @@ async function scanCrmFollowUpRemindersUnsafe(
           : [];
         const abnormal = candidateTasks.filter(
           (task) =>
-            task.dueAt < todayStart &&
             !canReceiveAssignedCrmFollowUpReminder({
-              userActive: lockedUser?.active === true,
+              active: lockedUser?.active === true,
               assigneeId,
               ownerId: task.ownerId,
               roleUser:
@@ -518,7 +518,7 @@ async function scanCrmFollowUpRemindersUnsafe(
         return {
           eligible: remindableTasks.length,
           validOverdue: recipientValidOverdue,
-          abnormalOverdue: abnormal,
+          abnormalTasks: abnormal,
           employeeDigests: created.count,
         } satisfies RecipientTransactionResult;
       },
@@ -530,17 +530,17 @@ async function scanCrmFollowUpRemindersUnsafe(
 
     eligible += recipientResult.eligible;
     validOverdue += recipientResult.validOverdue;
-    abnormalOverdue += recipientResult.abnormalOverdue;
+    abnormalTasks += recipientResult.abnormalTasks;
     employeeDigestCount += recipientResult.employeeDigests;
     if (
       recipientResult.validOverdue > 0 ||
-      recipientResult.abnormalOverdue > 0
+      recipientResult.abnormalTasks > 0
     ) {
       involvedEmployeeIds.add(assigneeId);
     }
   }
 
-  if (validOverdue > 0 || abnormalOverdue > 0) {
+  if (validOverdue > 0 || abnormalTasks > 0) {
     setStage("MANAGER_DISCOVERY");
     let managerCursor: string | undefined;
     do {
@@ -577,7 +577,7 @@ async function scanCrmFollowUpRemindersUnsafe(
               slot,
               managerId: lockedUser.id,
               validOverdue,
-              abnormalOverdue,
+              abnormalTasks,
               employeeCount: involvedEmployeeIds.size,
             });
             const result = await tx.notification.createMany({

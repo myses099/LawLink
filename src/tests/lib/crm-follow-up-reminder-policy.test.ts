@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  canReceiveAssignedCrmFollowUpReminder,
   classifyCrmFollowUpReminderStage,
   crmFollowUpReminderSlot,
   hasCrmFollowUpManagementScope,
@@ -62,49 +61,6 @@ describe("CRM 客户跟进提醒阶段", () => {
         new Date("2026-12-06T18:00:00+08:00"),
       ),
     ).toBe("PM");
-  });
-
-  it("共享接收资格要求账号有效、角色启用、当前可读且负责人一致", () => {
-    const advisor = {
-      role: "CLIENT_ADVISOR",
-      enabled: true,
-      rolePermissions: [],
-      managerAuthorized: false,
-    };
-    const input = {
-      userActive: true,
-      assigneeId: "assignee-a",
-      ownerId: "assignee-a",
-      roleUser: advisor,
-    };
-
-    expect(
-      canReceiveAssignedCrmFollowUpReminder(input),
-    ).toBe(true);
-    expect(
-      canReceiveAssignedCrmFollowUpReminder({
-        ...input,
-        userActive: false,
-      }),
-    ).toBe(false);
-    expect(
-      canReceiveAssignedCrmFollowUpReminder({
-        ...input,
-        roleUser: { ...advisor, enabled: false },
-      }),
-    ).toBe(false);
-    expect(
-      canReceiveAssignedCrmFollowUpReminder({
-        ...input,
-        roleUser: { ...advisor, role: "FINANCE" },
-      }),
-    ).toBe(false);
-    expect(
-      canReceiveAssignedCrmFollowUpReminder({
-        ...input,
-        ownerId: "assignee-b",
-      }),
-    ).toBe(false);
   });
 
   it("管理者升级资格要求当前 crm.read 与 crm.analytics 均为 ALL", () => {

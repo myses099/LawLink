@@ -250,7 +250,10 @@ describe("CRM 客户跟进自动到期提醒扫描", () => {
       where: {
         status: "PENDING",
         dueAt: { lt: new Date("2026-12-08T00:00:00+08:00") },
-        salesLead: { closedAt: null },
+        salesLead: {
+          closedAt: null,
+          poolStatus: { in: ["OWNED", "WARNING"] },
+        },
       },
       select: { id: true, assigneeId: true },
       orderBy: { id: "asc" },
@@ -392,6 +395,9 @@ describe("CRM 客户跟进自动到期提醒扫描", () => {
         !call.text.includes('l."ownerId" = f."assigneeId"'),
     );
     expect(anomalyLock?.text).toContain('l."closedAt" IS NULL');
+    expect(anomalyLock?.text).toContain(
+      'l."poolStatus" IN (\'OWNED\', \'WARNING\')',
+    );
     expect(anomalyLock?.text).toMatch(/FOR SHARE OF f,\s*l/);
     expect(anomalyLock?.values).toContain(ASSIGNEE_A);
 
@@ -414,6 +420,16 @@ describe("CRM 客户跟进自动到期提醒扫描", () => {
       active: true,
       role: "FINANCE",
       roleUser: resolvedRole("FINANCE"),
+    },
+    {
+      label: "扫描中途失去 CRM 写入权限",
+      active: true,
+      role: "CUSTOM",
+      roleUser: resolvedRole("CUSTOM", {
+        rolePermissions: [
+          { permissionKey: "crm.read", scope: "OWN" },
+        ],
+      }),
     },
   ])("$label时不向员工发送锁后任务", async ({ active, role, roleUser }) => {
     mocks.db.clientFollowUp.findMany.mockResolvedValue([
@@ -493,19 +509,61 @@ describe("CRM 客户跟进自动到期提醒扫描", () => {
     expect(managerRows).toHaveLength(1);
     expect(managerRows[0]).toMatchObject({
       userId: MANAGER,
-      href: "/crm/team",
+      href: "/crm/team#crm-team-exceptions",
       refId: `2026-12-06:AM:${MANAGER}`,
     });
     expect(String(managerRows[0].title)).toContain("AM");
     expect(String(managerRows[0].content)).toContain("AM");
     expect(String(managerRows[0].content)).toContain(
-      "有效逾期 0 项，异常逾期 1 项，涉及 1 名员工",
+      "有效逾期 0 项，异常跟进 1 项，涉及 1 名员工",
     );
     expect(String(managerRows[0].content)).not.toContain(
       "不得泄露的客户",
     );
     expect(String(managerRows[0].id)).toMatch(
       /^crm_followup_manager_[a-f0-9]{64}$/,
+    );
+  });
+
+  it("今日和明日异常也计入管理者升级，不只统计逾期", async () => {
+    mocks.db.clientFollowUp.findMany.mockResolvedValue([
+      candidate("candidate-a"),
+    ]);
+    mocks.db.user.findMany.mockResolvedValue([
+      { id: MANAGER, role: "PRINCIPAL_LAWYER" },
+    ]);
+    setLockedUser(ASSIGNEE_A, false, "CLIENT_ADVISOR");
+    setRole(ASSIGNEE_A, resolvedRole("CLIENT_ADVISOR"));
+    setLockedUser(MANAGER, true, "PRINCIPAL_LAWYER");
+    setRole(MANAGER, resolvedRole("PRINCIPAL_LAWYER"));
+    overdueTasksByUser.set(ASSIGNEE_A, [
+      overdueTask(ASSIGNEE_A, ASSIGNEE_A, "today-anomaly"),
+      {
+        ...overdueTask(
+          ASSIGNEE_A,
+          ASSIGNEE_A,
+          "tomorrow-anomaly",
+        ),
+        dueAt: TODAY_AT,
+      },
+      {
+        ...overdueTask(
+          ASSIGNEE_A,
+          ASSIGNEE_A,
+          "day-after-tomorrow-anomaly",
+        ),
+        dueAt: TOMORROW_AT,
+      },
+    ]);
+
+    const result = await scanCrmFollowUpReminders(AM_NOW);
+
+    expect(result.managerDigests).toBe(1);
+    const managerRow = allNotificationData().find(
+      (row) => row.refType === "CrmFollowUpManagerDigest",
+    );
+    expect(String(managerRow?.content)).toContain(
+      "有效逾期 0 项，异常跟进 3 项，涉及 1 名员工",
     );
   });
 
@@ -612,7 +670,10 @@ describe("CRM 客户跟进自动到期提醒扫描", () => {
       where: {
         status: "PENDING",
         dueAt: { lt: new Date("2026-12-08T00:00:00+08:00") },
-        salesLead: { closedAt: null },
+        salesLead: {
+          closedAt: null,
+          poolStatus: { in: ["OWNED", "WARNING"] },
+        },
       },
       select: { id: true, assigneeId: true },
       orderBy: { id: "asc" },

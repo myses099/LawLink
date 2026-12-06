@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { ActionError } from "@/lib/action-error";
 import {
   assertAssignableOwner,
+  canReceiveAssignedCrmFollowUpReminder,
   canWriteSalesLead,
   salesLeadVisibilityFilter,
 } from "@/lib/crm/access";
@@ -250,5 +251,80 @@ describe("可指派销售负责人", () => {
       rolePermissions: [ALL_READ],
       managerAuthorized: true,
     })).toThrow("销售账号已停用");
+  });
+});
+
+describe("CRM 跟进提醒接收资格", () => {
+  const advisor = {
+    role: "CLIENT_ADVISOR",
+    enabled: true,
+    rolePermissions: [],
+    managerAuthorized: false,
+  } as const;
+  const assigneeId = "assignee-a";
+
+  it("账号有效、当前 read/write 均有效且负责人一致时允许接收", () => {
+    expect(
+      canReceiveAssignedCrmFollowUpReminder({
+        active: true,
+        assigneeId,
+        ownerId: assigneeId,
+        roleUser: advisor,
+      }),
+    ).toBe(true);
+  });
+
+  it("账号停用时拒绝接收", () => {
+    expect(
+      canReceiveAssignedCrmFollowUpReminder({
+        active: false,
+        assigneeId,
+        ownerId: assigneeId,
+        roleUser: advisor,
+      }),
+    ).toBe(false);
+  });
+
+  it("缺少当前 CRM 读取权限时拒绝接收", () => {
+    expect(
+      canReceiveAssignedCrmFollowUpReminder({
+        active: true,
+        assigneeId,
+        ownerId: assigneeId,
+        roleUser: {
+          role: "FINANCE",
+          enabled: true,
+          rolePermissions: [],
+          managerAuthorized: false,
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it("只有 CRM 读取但没有当前写入权限时拒绝接收", () => {
+    expect(
+      canReceiveAssignedCrmFollowUpReminder({
+        active: true,
+        assigneeId,
+        ownerId: assigneeId,
+        roleUser: {
+          role: "CUSTOM",
+          enabled: true,
+          rolePermissions: [OWN_READ],
+          managerAuthorized: false,
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it("负责人不一致时拒绝接收", () => {
+    expect(
+      canReceiveAssignedCrmFollowUpReminder({
+        active: true,
+        assigneeId,
+        ownerId: "assignee-b",
+        roleUser: advisor,
+      }),
+    ).toBe(false);
   });
 });

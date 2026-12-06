@@ -30,7 +30,18 @@ export function TeamDashboard({
   selectedWarning: CrmTeamWarningFilter;
 }) {
   const cards = [
+    { label: "团队成员", value: summary.memberCount },
     { label: "在跟客户", value: summary.activeLeadCount },
+    {
+      label: "三日未跟进",
+      value: summary.staleLeadCount,
+      hot: summary.staleLeadCount > 0,
+    },
+    {
+      label: "即将入公海",
+      value: summary.poolWarningLeadCount,
+      hot: summary.poolWarningLeadCount > 0,
+    },
     { label: "今日到期", value: summary.dueTodayCount },
     { label: "已逾期", value: summary.overdueCount, hot: summary.overdueCount > 0 },
     { label: "本期沟通", value: summary.communicationCount },
@@ -41,7 +52,7 @@ export function TeamDashboard({
     <>
       <section
         aria-label="团队汇总"
-        className="grid grid-cols-2 gap-3 md:grid-cols-5"
+        className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-8"
       >
         {cards.map((card) => (
           <MetricCard
@@ -106,12 +117,18 @@ export function TeamDashboard({
         <div className="overflow-x-auto">
           <table
             aria-label="员工客户与跟进数据"
-            className="w-full min-w-[920px] text-left text-sm"
+            className="w-full min-w-[1120px] text-left text-sm"
           >
             <thead className="bg-[var(--bg-sunken)] text-xs text-[var(--t-muted)]">
               <tr>
                 <th className="px-4 py-3 font-medium">员工</th>
                 <th className="px-3 py-3 text-right font-medium">在跟</th>
+                <th className="px-3 py-3 text-right font-medium">
+                  三日未跟进
+                </th>
+                <th className="px-3 py-3 text-right font-medium">
+                  即将入公海
+                </th>
                 <th className="px-3 py-3 text-right font-medium">A</th>
                 <th className="px-3 py-3 text-right font-medium">B</th>
                 <th className="px-3 py-3 text-right font-medium">C</th>
@@ -127,7 +144,7 @@ export function TeamDashboard({
               {members.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={9}
+                    colSpan={11}
                     className="px-4 py-8 text-center text-sm text-[var(--t-muted)]"
                   >
                     当前筛选下没有员工数据
@@ -146,6 +163,12 @@ export function TeamDashboard({
                     </th>
                     <td className="px-3 py-3 text-right tabular-nums text-[var(--t-secondary)]">
                       {member.activeLeadCount}
+                    </td>
+                    <td className="px-3 py-3 text-right tabular-nums text-[var(--amber)]">
+                      {member.staleLeadCount}
+                    </td>
+                    <td className="px-3 py-3 text-right tabular-nums text-[var(--amber)]">
+                      {member.poolWarningLeadCount}
                     </td>
                     <td className="px-3 py-3 text-right tabular-nums text-[var(--t-secondary)]">
                       {member.intentCounts.A}

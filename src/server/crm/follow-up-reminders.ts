@@ -3,7 +3,7 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod/v3";
 import { ActionError } from "@/lib/action-error";
-import { canReceiveAssignedCrmFollowUpReminder } from "@/lib/crm/follow-up-reminder-policy";
+import { canReceiveAssignedCrmFollowUpReminder } from "@/lib/crm/access";
 import { prisma } from "@/lib/prisma";
 import { resolveRoleUser } from "@/lib/roles/service";
 import { auditTx } from "@/server/audit";
@@ -111,10 +111,8 @@ export async function sendCrmFollowUpReminder(input: unknown) {
         followUp.status !== "PENDING" ||
         followUp.salesLead.closedAt !== null ||
         !["OWNED", "WARNING"].includes(followUp.salesLead.poolStatus) ||
-        followUp.salesLead.ownerId !== followUp.assigneeId ||
-        !followUp.assignee.active ||
         !canReceiveAssignedCrmFollowUpReminder({
-          userActive: followUp.assignee.active,
+          active: followUp.assignee.active,
           assigneeId: followUp.assigneeId,
           ownerId: followUp.salesLead.ownerId,
           roleUser: assigneeRole,

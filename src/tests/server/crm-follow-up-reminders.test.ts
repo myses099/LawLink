@@ -413,6 +413,24 @@ describe("CRM 主管手动催办", () => {
     );
   });
 
+  it("接收人只有 CRM 读取但没有写入权限时拒绝催办", async () => {
+    mocks.tx.clientFollowUp.findUnique.mockResolvedValue(
+      followUpWithAssignee({ role: "CUSTOM" }),
+    );
+    mocks.resolveRoleUser.mockResolvedValue(
+      resolvedRole({
+        role: "CUSTOM",
+        rolePermissions: [
+          { permissionKey: "crm.read", scope: "OWN" },
+        ],
+      }),
+    );
+
+    await expectBlockedWithoutCustomerLeak(
+      sendCrmFollowUpReminder({ followUpId: FOLLOW_UP_ID }),
+    );
+  });
+
   it("销售机会已关闭时拒绝催办", async () => {
     mocks.tx.clientFollowUp.findUnique.mockResolvedValue(
       followUpWithLead({

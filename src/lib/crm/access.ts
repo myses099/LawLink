@@ -41,6 +41,25 @@ export function canWriteSalesLead(
   return lead.ownerId === user.id;
 }
 
+export function canReceiveAssignedCrmFollowUpReminder(input: {
+  active: boolean;
+  assigneeId: string;
+  ownerId: string | null;
+  roleUser: RoleUser & { enabled?: boolean };
+}): boolean {
+  if (
+    !input.active ||
+    input.roleUser.enabled === false ||
+    input.ownerId !== input.assigneeId
+  ) {
+    return false;
+  }
+  return Boolean(
+    crmScopeFor(input.roleUser, "crm.read") &&
+      crmScopeFor(input.roleUser, "crm.write"),
+  );
+}
+
 export function assertAssignableOwner(
   input: { active: boolean } & RoleUser,
 ): void {
