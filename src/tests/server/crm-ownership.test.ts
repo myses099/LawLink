@@ -4,6 +4,7 @@ import { assertAssignableOwner } from "@/lib/crm/access";
 
 const mocks = vi.hoisted(() => {
   const tx = {
+    $queryRaw: vi.fn(),
     salesLead: {
       findFirst: vi.fn(),
       findMany: vi.fn(),
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => {
     },
     salesLeadOwnershipEvent: {
       create: vi.fn(),
+      createMany: vi.fn(),
     },
     leadPoolRule: {
       findUnique: vi.fn(),
@@ -60,6 +62,7 @@ vi.mock("next/cache", () => ({
 }));
 
 import {
+  assignPoolLeadsByQuantity,
   assignSalesLead,
   bulkAssignSalesLeads,
   previewPoolQuantityAssignment,
@@ -143,7 +146,11 @@ describe("销售机会所有权操作", () => {
     mocks.tx.salesLead.findMany.mockResolvedValue([lead()]);
     mocks.tx.salesLead.updateMany.mockResolvedValue({ count: 1 });
     mocks.tx.salesLead.count.mockResolvedValue(0);
+    mocks.tx.$queryRaw.mockResolvedValue([]);
     mocks.tx.salesLeadOwnershipEvent.create.mockResolvedValue({});
+    mocks.tx.salesLeadOwnershipEvent.createMany.mockResolvedValue({
+      count: 1,
+    });
     mocks.tx.leadPoolRule.findUnique.mockResolvedValue({
       version: 3,
       firstFollowUpHours: 24,
@@ -251,6 +258,108 @@ describe("销售机会所有权操作", () => {
       remainingCapacity: 80,
       assignableCount: 80,
     });
+  });
+
+  it("按最早进入公海顺序分配指定数量", async () => {
+    const secondLeadId = "cmcrmlead0000000000000002";
+    mocks.tx.salesLead.findMany.mockResolvedValue([
+      lead({ id: LEAD_ID }),
+      lead({ id: secondLeadId, revision: 2 }),
+    ]);
+    mocks.tx.salesLead.updateMany.mockResolvedValue({ count: 2 });
+    mocks.tx.salesLeadOwnershipEvent.createMany.mockResolvedValue({
+      count: 2,
+    });
+
+    await expect(
+      assignPoolLeadsByQuantity({
+        ownerId: OTHER_USER_ID,
+        quantity: 2,
+        sort: "OLDEST",
+        filters: {},
+        operationId: OPERATION_ID,
+        reason: "主管批量分配",
+      }),
+    ).resolves.toEqual({
+      ok: true,
+      count: 2,
+      ownerId: OTHER_USER_ID,
+    });
+
+    expect(mocks.tx.salesLead.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        take: 2,
+        orderBy: [
+          { poolEnteredAt: "asc" },
+          { createdAt: "asc" },
+          { id: "asc" },
+        ],
+      }),
+    );
+    expect(mocks.tx.salesLead.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: [LEAD_ID, secondLeadId] },
+        ownerId: null,
+        poolStatus: "POOL",
+        closedAt: null,
+      },
+      data: expect.objectContaining({
+        ownerId: OTHER_USER_ID,
+        ownerAssignedAt: NOW,
+        poolStatus: "OWNED",
+        poolEnteredAt: null,
+      }),
+    });
+    expect(mocks.tx.salesLeadOwnershipEvent.createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          salesLeadId: LEAD_ID,
+          action: "ASSIGN",
+          toOwnerId: OTHER_USER_ID,
+        }),
+        expect.objectContaining({
+          salesLeadId: secondLeadId,
+          action: "ASSIGN",
+          toOwnerId: OTHER_USER_ID,
+        }),
+      ],
+    });
+  });
+
+  it("匹配数量不足时按数量分配整批拒绝", async () => {
+    mocks.tx.salesLead.findMany.mockResolvedValue([lead()]);
+
+    await expect(
+      assignPoolLeadsByQuantity({
+        ownerId: OTHER_USER_ID,
+        quantity: 2,
+        sort: "OLDEST",
+        filters: {},
+        operationId: OPERATION_ID,
+        reason: "主管批量分配",
+      }),
+    ).rejects.toThrow("仅找到 1 条");
+    expect(mocks.tx.salesLead.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("目标销售剩余容量不足时拒绝按数量分配", async () => {
+    mocks.tx.leadPoolRule.findUnique.mockResolvedValue({
+      firstFollowUpHours: 24,
+      maxActiveLeads: 100,
+    });
+    mocks.tx.salesLead.count.mockResolvedValue(20);
+
+    await expect(
+      assignPoolLeadsByQuantity({
+        ownerId: OTHER_USER_ID,
+        quantity: 81,
+        sort: "OLDEST",
+        filters: {},
+        operationId: OPERATION_ID,
+        reason: "主管批量分配",
+      }),
+    ).rejects.toThrow("剩余可分配 80 条");
+    expect(mocks.tx.salesLead.findMany).not.toHaveBeenCalled();
   });
 
   it("目标账号停用时分配失败且不写销售机会", async () => {

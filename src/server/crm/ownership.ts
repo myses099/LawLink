@@ -68,13 +68,20 @@ const quantityAssignmentBaseSchema = z
   })
   .strict();
 
+const quantityAssignmentSchema = quantityAssignmentBaseSchema
+  .extend({
+    operationId: z.string().uuid(),
+    reason: z.string().trim().min(1).max(500),
+  })
+  .strict();
+
 type QuantityFilters = z.infer<typeof quantityFiltersSchema>;
 
 export type PoolQuantityAssignmentInput = z.infer<
   typeof quantityAssignmentBaseSchema
 >;
 
-type OperationResult = { id: string; ownerId?: string };
+type OperationResult = { id: string; ownerId?: string; count?: number };
 
 function parseReplayResult(value: unknown): OperationResult {
   if (
@@ -87,6 +94,9 @@ function parseReplayResult(value: unknown): OperationResult {
       id: value.id,
       ...("ownerId" in value && typeof value.ownerId === "string"
         ? { ownerId: value.ownerId }
+        : {}),
+      ...("count" in value && typeof value.count === "number"
+        ? { count: value.count }
         : {}),
     };
   }
@@ -131,7 +141,7 @@ async function assertOwnerCapacity(
   });
   if (activeCount + additionalCount > maxActiveLeads) {
     throw new ActionError(
-      `目标销售当前在跟 ${activeCount} 个客户，单人在跟上限为 ${maxActiveLeads} 个，无法再分配 ${additionalCount} 个客户`,
+      `目标销售当前在跟 ${activeCount} 个客户，单人在跟上限为 ${maxActiveLeads} 个，剩余可分配 ${maxActiveLeads - activeCount} 条，本次请求 ${additionalCount} 条`,
     );
   }
 }
@@ -244,6 +254,132 @@ export async function previewPoolQuantityAssignment(
           : Math.min(matchedCount, remainingCapacity),
     };
   });
+}
+
+export async function assignPoolLeadsByQuantity(
+  input: PoolQuantityAssignmentInput & {
+    operationId: string;
+    reason: string;
+  },
+) {
+  const { session } = await requireCrmSession("crm.pool.assign");
+  const data = quantityAssignmentSchema.parse(input);
+  await validateTargetOwner(data.ownerId);
+  const now = new Date();
+  const orderBy: Prisma.SalesLeadOrderByWithRelationInput[] =
+    data.sort === "OLDEST"
+      ? [
+          { poolEnteredAt: "asc" },
+          { createdAt: "asc" },
+          { id: "asc" },
+        ]
+      : [
+          { poolEnteredAt: "desc" },
+          { createdAt: "desc" },
+          { id: "desc" },
+        ];
+
+  const result = await prisma.$transaction(async (tx) => {
+    const operation = await replayOrReserveOperation(tx, {
+      operationId: data.operationId,
+      actorId: session.user.id,
+      action: "lead.assign.quantity",
+      targetId: data.ownerId,
+      payload: data,
+    });
+    if (operation.replay) {
+      const replay = parseReplayResult(operation.result);
+      if (!replay.ownerId || replay.count === undefined) {
+        throw new ActionError("操作结果异常，请刷新后重试");
+      }
+      return { ownerId: replay.ownerId, count: replay.count };
+    }
+
+    await tx.$queryRaw`
+      SELECT "id"
+      FROM "User"
+      WHERE "id" = ${data.ownerId}
+      FOR UPDATE
+    `;
+    const { dueAt, maxActiveLeads } = await assignmentPolicy(tx, now);
+    await assertOwnerCapacity(
+      tx,
+      data.ownerId,
+      data.quantity,
+      maxActiveLeads,
+    );
+
+    const leads = await tx.salesLead.findMany({
+      where: quantityWhere(data.filters),
+      orderBy,
+      take: data.quantity,
+      select: { id: true, revision: true },
+    });
+    if (leads.length < data.quantity) {
+      throw new ActionError(
+        `符合条件且可分配的公海客户仅找到 ${leads.length} 条，少于本次请求的 ${data.quantity} 条`,
+      );
+    }
+
+    const ids = leads.map((lead) => lead.id);
+    const changed = await tx.salesLead.updateMany({
+      where: {
+        id: { in: ids },
+        ownerId: null,
+        poolStatus: "POOL",
+        closedAt: null,
+      },
+      data: {
+        ownerId: data.ownerId,
+        ownerAssignedAt: now,
+        firstFollowUpDueAt: dueAt,
+        poolStatus: "OWNED",
+        poolEnteredAt: null,
+        revision: { increment: 1 },
+      },
+    });
+    if (changed.count !== ids.length) {
+      throw new ActionError(
+        "部分销售机会已被其他人领取或更新，请刷新后重试",
+      );
+    }
+
+    await tx.salesLeadOwnershipEvent.createMany({
+      data: leads.map((lead) => ({
+        salesLeadId: lead.id,
+        action: "ASSIGN" as const,
+        fromOwnerId: null,
+        toOwnerId: data.ownerId,
+        actorId: session.user.id,
+        reason: data.reason,
+      })),
+    });
+    await auditTx(tx, {
+      userId: session.user.id,
+      action: "CRM_SALES_LEAD_ASSIGN_QUANTITY",
+      targetType: "User",
+      targetId: data.ownerId,
+      detail: {
+        ownerId: data.ownerId,
+        quantity: data.quantity,
+        sort: data.sort,
+        filters: data.filters,
+        salesLeadIds: ids,
+        firstFollowUpDueAt: dueAt.toISOString(),
+      },
+    });
+    await notifyAssignedOwner(tx, data.ownerId, ids.length);
+    await finishOperation(tx, session.user.id, data.operationId, {
+      id: data.ownerId,
+      ownerId: data.ownerId,
+      count: ids.length,
+    });
+    return { ownerId: data.ownerId, count: ids.length };
+  });
+
+  revalidatePath("/crm");
+  revalidatePath("/crm/pool");
+  return { ok: true as const, ...result };
 }
 
 export async function assignSalesLead(input: {
