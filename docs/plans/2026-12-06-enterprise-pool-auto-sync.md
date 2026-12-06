@@ -2,9 +2,9 @@
 
 > **For implementer:** Use TDD throughout. Write failing test first. Watch it fail. Then implement.
 
-**Goal:** 每 5 分钟自动把尚未建档且符合安全规则的企业分批同步到公海。
+**Goal:** 每天 00:00 自动把尚未建档且符合安全规则的企业持续分批同步到公海。
 
-**Architecture:** 新增可测试的自动同步核心，使用事务级 PostgreSQL advisory lock 防并发，复用现有 `bridgeEnterprisePoolBatch` 完成客户、销售机会、号码库存和审计写入；node-cron 每 5 分钟触发。
+**Architecture:** 新增可测试的自动同步核心，使用事务级 PostgreSQL advisory lock 防并发，复用现有 `bridgeEnterprisePoolBatch` 完成客户、销售机会、号码库存和审计写入；node-cron 每天 00:00 触发并执行到全部补齐。
 
 **Tech Stack:** Next.js 16、Prisma 5、PostgreSQL 16、node-cron、Vitest。
 
@@ -110,8 +110,8 @@ git commit -am "fix: serialize enterprise pool auto sync"
 **Step 1: Write failing tests**
 
 - `CRM_ENTERPRISE_POOL_AUTO_SYNC_ENABLED=false` 不注册。
-- 默认每 5 分钟注册。
-- 批次数默认 3，范围限制 1–10。
+- 默认每天 00:00 注册。
+- 批次数默认 200，范围限制 1–200。
 - 失败动作是 `CRM_ENTERPRISE_POOL_AUTO_SYNC_FAILED_CRON`。
 
 **Step 2: Run test — confirm failure**
@@ -120,7 +120,7 @@ git commit -am "fix: serialize enterprise pool auto sync"
 
 ```ts
 cron.schedule(
-  "*/5 * * * *",
+  "0 0 * * *",
   () => runWithFailureAudit(
     "企业档案自动同步",
     "CRM_ENTERPRISE_POOL_AUTO_SYNC_FAILED_CRON",
@@ -151,7 +151,7 @@ git commit -am "feat: schedule enterprise pool auto sync"
 
 **Step 1: Write failing UI tests**
 
-- 页面显示“自动同步已开启，每 5 分钟最多补齐 300 条”。
+- 页面显示“自动同步已开启，每天 00:00 自动补齐全部企业档案”。
 - 公海入口显示“自动同步状态”。
 - 手动按钮文案为“立即同步”，仍保留预览和批次进度。
 
