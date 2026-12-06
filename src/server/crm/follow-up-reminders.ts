@@ -1,5 +1,6 @@
 "use server";
 
+import { Prisma } from "@prisma/client";
 import { ActionError } from "@/lib/action-error";
 import { prisma } from "@/lib/prisma";
 import { auditTx } from "@/server/audit";
@@ -50,6 +51,12 @@ export async function sendCrmFollowUpReminder(input: {
     if (!followUp || followUp.status !== "PENDING") {
       throw new ActionError("跟进任务不存在或已处理");
     }
+
+    // The lock is released when this transaction commits or rolls back.
+    // Under READ COMMITTED, the next waiter then sees the committed reminder.
+    await tx.$queryRaw(
+      Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${followUp.id}))`,
+    );
 
     const recentReminder = await tx.notification.findFirst({
       where: {

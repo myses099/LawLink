@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
   const tx = {
+    $queryRaw: vi.fn(),
     clientFollowUp: {
       findUnique: vi.fn(),
       update: vi.fn(),
@@ -43,6 +44,11 @@ const ASSIGNEE_ID = "owner-1";
 const NOW = new Date("2026-12-06T10:00:00+08:00");
 const OVERDUE_AT = new Date("2026-12-06T09:00:00+08:00");
 
+type RawSql = {
+  text: string;
+  values: unknown[];
+};
+
 function followUp(overrides: Record<string, unknown> = {}) {
   return {
     id: FOLLOW_UP_ID,
@@ -79,6 +85,7 @@ describe("CRM 主管手动催办", () => {
     mocks.prisma.$transaction.mockImplementation(async (callback) =>
       callback(mocks.tx),
     );
+    mocks.tx.$queryRaw.mockResolvedValue(null);
     mocks.tx.clientFollowUp.findUnique.mockResolvedValue(followUp());
     mocks.tx.notification.findFirst.mockResolvedValue(null);
     mocks.tx.notification.create.mockResolvedValue({});
@@ -100,6 +107,12 @@ describe("CRM 主管手动催办", () => {
         where: { id: FOLLOW_UP_ID },
       }),
     );
+    const lockSql = mocks.tx.$queryRaw.mock.calls[0]?.[0] as RawSql;
+    expect(lockSql.text).toContain(
+      "SELECT pg_advisory_xact_lock(hashtext(",
+    );
+    expect(lockSql.text).not.toContain(FOLLOW_UP_ID);
+    expect(lockSql.values).toContain(FOLLOW_UP_ID);
     expect(mocks.tx.notification.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
@@ -141,6 +154,91 @@ describe("CRM 主管手动催办", () => {
     expect(mocks.tx.salesLead.update).not.toHaveBeenCalled();
   });
 
+  it("在确认待办 PENDING 后、一小时去重前获取事务级锁", async () => {
+    const events: string[] = [];
+    mocks.tx.clientFollowUp.findUnique.mockImplementation(async () => {
+      events.push("status");
+      return followUp();
+    });
+    mocks.tx.$queryRaw.mockImplementation(async () => {
+      events.push("lock");
+      return null;
+    });
+    mocks.tx.notification.findFirst.mockImplementation(async () => {
+      events.push("dedupe");
+      return null;
+    });
+
+    await sendCrmFollowUpReminder({ followUpId: FOLLOW_UP_ID });
+
+    expect(events.slice(0, 3)).toEqual(["status", "lock", "dedupe"]);
+  });
+
+  it("并发催办由 advisory lock 串行化，仅首个请求写入通知", async () => {
+    let lockHeld = false;
+    let lockAttempts = 0;
+    const lockWaiters: Array<() => void> = [];
+    let releaseFirstAttempt: (() => void) | undefined;
+    const firstAttemptCanProceed = new Promise<void>((resolve) => {
+      releaseFirstAttempt = resolve;
+    });
+    const notifications: unknown[] = [];
+
+    mocks.prisma.$transaction.mockImplementation(async (callback) => {
+      try {
+        return await callback(mocks.tx);
+      } finally {
+        lockHeld = false;
+        lockWaiters.shift()?.();
+      }
+    });
+    mocks.tx.$queryRaw.mockImplementation(async () => {
+      lockAttempts += 1;
+      if (lockAttempts === 1) {
+        lockHeld = true;
+        await firstAttemptCanProceed;
+        return null;
+      }
+
+      releaseFirstAttempt?.();
+      if (lockHeld) {
+        await new Promise<void>((resolve) => {
+          lockWaiters.push(resolve);
+        });
+      }
+      lockHeld = true;
+      return null;
+    });
+    mocks.tx.notification.findFirst.mockImplementation(async () =>
+      notifications.length > 0 ? { id: "notification-1" } : null,
+    );
+    mocks.tx.notification.create.mockImplementation(async ({ data }) => {
+      notifications.push(data);
+      return {};
+    });
+
+    const results = await Promise.allSettled([
+      sendCrmFollowUpReminder({ followUpId: FOLLOW_UP_ID }),
+      sendCrmFollowUpReminder({ followUpId: FOLLOW_UP_ID }),
+    ]);
+
+    expect(lockAttempts).toBe(2);
+    expect(
+      results.filter((result) => result.status === "fulfilled"),
+    ).toHaveLength(1);
+    expect(
+      results.filter(
+        (result) =>
+          result.status === "rejected" &&
+          String(result.reason).includes(
+            "该跟进任务一小时内已催办，请稍后再试",
+          ),
+      ),
+    ).toHaveLength(1);
+    expect(mocks.tx.notification.create).toHaveBeenCalledOnce();
+    expect(mocks.tx.auditLog.create).toHaveBeenCalledOnce();
+  });
+
   it("未逾期待办使用普通优先级", async () => {
     mocks.tx.clientFollowUp.findUnique.mockResolvedValue(
       followUp({ dueAt: new Date("2026-12-07T09:00:00+08:00") }),
@@ -171,6 +269,7 @@ describe("CRM 主管手动催办", () => {
       sendCrmFollowUpReminder({ followUpId: FOLLOW_UP_ID }),
     ).rejects.toThrow("跟进任务不存在或已处理");
 
+    expect(mocks.tx.$queryRaw).not.toHaveBeenCalled();
     expect(mocks.tx.notification.create).not.toHaveBeenCalled();
     expect(mocks.tx.auditLog.create).not.toHaveBeenCalled();
   });
