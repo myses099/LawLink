@@ -183,6 +183,7 @@ describe("企业档案转公海候选", () => {
       phoneCount: 0,
       skippedCount: 1,
     });
+    const revalidate = vi.fn();
 
     await expect(
       bridgeEnterprisePoolBatch(
@@ -207,6 +208,7 @@ describe("企业档案转公海候选", () => {
             .fn()
             .mockResolvedValue(new Set([blockedKey])),
           executeBatch,
+          revalidate,
         },
       ),
     ).resolves.toMatchObject({
@@ -219,6 +221,10 @@ describe("企业档案转公海候选", () => {
         actorId: "admin-user",
         candidates: [expect.objectContaining({ id: "enterprise-2" })],
       }),
+    );
+    expect(revalidate).toHaveBeenCalledWith("/crm/pool");
+    expect(revalidate).toHaveBeenCalledWith(
+      "/admin/crm-pool-source",
     );
   });
 

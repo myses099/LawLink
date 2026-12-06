@@ -109,6 +109,7 @@ export type EnterprisePoolBridgeBatchDeps =
       operationId: string;
       now: Date;
     }) => Promise<EnterprisePoolBridgeBatchResult>;
+    revalidate?: (path: string) => void;
   };
 
 function unlinkedEnterpriseSql() {
@@ -645,8 +646,9 @@ export async function bridgeEnterprisePoolBatch(
     throw error;
   }
 
-  revalidatePath("/crm/pool");
-  revalidatePath("/admin/crm-pool-source");
+  const revalidate = deps.revalidate ?? revalidatePath;
+  revalidate("/crm/pool");
+  revalidate("/admin/crm-pool-source");
   return {
     ok: true as const,
     ...result,
