@@ -70,6 +70,12 @@ const owners = [
   { id: "owner-b", name: "销售乙" },
 ];
 
+const warningGroups = {
+  OVERDUE: { total: 45, returned: 1, truncated: true },
+  TODAY: { total: 1, returned: 1, truncated: false },
+  UPCOMING: { total: 1, returned: 1, truncated: false },
+};
+
 describe("CRM 团队管理页面组件", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -123,6 +129,7 @@ describe("CRM 团队管理页面组件", () => {
   it("显示预警分组、客户信息与待接入的催办按钮", () => {
     render(
       <TeamFollowUpWatchlist
+        warningGroups={warningGroups}
         warnings={[
           {
             id: "warning-overdue",
@@ -169,6 +176,16 @@ describe("CRM 团队管理页面组件", () => {
         screen.getByRole("heading", { name: new RegExp(title) }),
       ).toBeVisible();
     }
+
+    const overdueGroup = screen.getByRole("region", {
+      name: "逾期预警",
+    });
+    expect(within(overdueGroup).getByText("45")).toBeVisible();
+    expect(
+      within(overdueGroup).getByText(
+        "每位员工最多显示前 20 条；当前已显示 1 条。",
+      ),
+    ).toBeVisible();
 
     const overdueItem = screen
       .getByRole("link", { name: "逾期客户" })

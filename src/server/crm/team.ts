@@ -11,7 +11,7 @@ import {
 } from "./owners";
 
 const DAY_MS = 86_400_000;
-export const CRM_TEAM_WARNING_DETAIL_LIMIT = 200;
+export const CRM_TEAM_WARNING_PER_OWNER_STAGE_LIMIT = 20;
 
 export const CRM_TEAM_WARNING_FILTERS = [
   "ALL",
@@ -58,9 +58,21 @@ export type CrmTeamWarning = {
   dueAt: string;
 };
 
+export type CrmTeamWarningGroup = {
+  total: number;
+  returned: number;
+  truncated: boolean;
+};
+
+export type CrmTeamWarningGroups = Record<
+  CrmTeamWarningKind,
+  CrmTeamWarningGroup
+>;
+
 export type CrmTeamDashboard = {
   members: CrmTeamMemberMetrics[];
   warnings: CrmTeamWarning[];
+  warningGroups: CrmTeamWarningGroups;
   summary: CrmTeamSummary;
   filters: {
     ownerId: string | null;
@@ -87,6 +99,8 @@ type TeamFollowUpWarningRow = {
   leadId: string;
   intentLevel: CrmTeamIntentLevel | null;
   clientName: string;
+  stage: CrmTeamWarningKind;
+  stageTotal: number;
 };
 
 export function normalizeCrmTeamWarning(
@@ -116,38 +130,18 @@ function emptyMember(owner: CrmOwnerOption): CrmTeamMemberMetrics {
   };
 }
 
-function warningKind(
-  dueAt: Date,
-  todayStart: Date,
-  todayEnd: Date,
-): CrmTeamWarningKind {
-  if (dueAt < todayStart) return "OVERDUE";
-  if (dueAt <= todayEnd) return "TODAY";
-  return "UPCOMING";
+function emptyWarningGroups(): CrmTeamWarningGroups {
+  return {
+    OVERDUE: { total: 0, returned: 0, truncated: false },
+    TODAY: { total: 0, returned: 0, truncated: false },
+    UPCOMING: { total: 0, returned: 0, truncated: false },
+  };
 }
 
-function warningFilterSql(input: {
-  warning: CrmTeamWarningFilter;
-  todayStart: Date;
-  todayEnd: Date;
-  warningWindowEnd: Date;
-}) {
-  if (input.warning === "OVERDUE") {
-    return Prisma.sql`AND followup."dueAt" < ${input.todayStart}`;
-  }
-  if (input.warning === "TODAY") {
-    return Prisma.sql`
-      AND followup."dueAt" >= ${input.todayStart}
-      AND followup."dueAt" <= ${input.todayEnd}
-    `;
-  }
-  if (input.warning === "UPCOMING") {
-    return Prisma.sql`
-      AND followup."dueAt" > ${input.todayEnd}
-      AND followup."dueAt" <= ${input.warningWindowEnd}
-    `;
-  }
-  return Prisma.empty;
+function warningFilterSql(warning: CrmTeamWarningFilter) {
+  return warning === "ALL"
+    ? Prisma.empty
+    : Prisma.sql`AND ranked."stage" = ${warning}`;
 }
 
 export async function getCrmTeamDashboard(input: {
@@ -186,12 +180,7 @@ export async function getCrmTeamDashboard(input: {
   ).end;
 
   const ownerIdsSql = Prisma.join(selectedOwnerIds);
-  const warningWindowFilter = warningFilterSql({
-    warning,
-    todayStart: today.start,
-    todayEnd: today.end,
-    warningWindowEnd,
-  });
+  const warningWindowFilter = warningFilterSql(warning);
 
   const followUpMetricsPromise = hasSelectedOwners
     ? prisma.$queryRaw<TeamFollowUpMetricRow[]>(Prisma.sql`
@@ -219,39 +208,76 @@ export async function getCrmTeamDashboard(input: {
 
   const followUpWarningsPromise = hasSelectedOwners
     ? prisma.$queryRaw<TeamFollowUpWarningRow[]>(Prisma.sql`
+        WITH eligible AS (
+          SELECT
+            followup."id" AS "id",
+            followup."assigneeId" AS "ownerId",
+            assignee."name" AS "ownerName",
+            followup."type" AS "followUpType",
+            followup."title" AS "followUpTitle",
+            followup."dueAt" AS "dueAt",
+            followup."priority" AS "priority",
+            lead."id" AS "leadId",
+            lead."intentLevel" AS "intentLevel",
+            client."name" AS "clientName",
+            CASE
+              WHEN followup."dueAt" < ${today.start} THEN 'OVERDUE'
+              WHEN followup."dueAt" <= ${today.end} THEN 'TODAY'
+              ELSE 'UPCOMING'
+            END AS "stage"
+          FROM "ClientFollowUp" AS followup
+          INNER JOIN "SalesLead" AS lead
+            ON lead."id" = followup."salesLeadId"
+          INNER JOIN "Client" AS client
+            ON client."id" = lead."clientId"
+          INNER JOIN "User" AS assignee
+            ON assignee."id" = followup."assigneeId"
+          WHERE followup."status" = 'PENDING'
+            AND followup."assigneeId" IN (${ownerIdsSql})
+            AND followup."dueAt" <= ${warningWindowEnd}
+            AND lead."ownerId" = followup."assigneeId"
+            AND lead."closedAt" IS NULL
+            AND lead."poolStatus" IN ('OWNED', 'WARNING')
+        ),
+        ranked AS (
+          SELECT
+            eligible.*,
+            ROW_NUMBER() OVER (
+              PARTITION BY eligible."ownerId", eligible."stage"
+              ORDER BY
+                eligible."dueAt" ASC,
+                eligible."priority" DESC,
+                eligible."id" ASC
+            )::int AS "rowNumber",
+            COUNT(*) OVER (
+              PARTITION BY eligible."ownerId", eligible."stage"
+            )::int AS "stageTotal"
+          FROM eligible
+        )
         SELECT
-          followup."id" AS "id",
-          followup."assigneeId" AS "ownerId",
-          assignee."name" AS "ownerName",
-          followup."type" AS "followUpType",
-          followup."title" AS "followUpTitle",
-          followup."dueAt" AS "dueAt",
-          lead."id" AS "leadId",
-          lead."intentLevel" AS "intentLevel",
-          client."name" AS "clientName"
-        FROM "ClientFollowUp" AS followup
-        INNER JOIN "SalesLead" AS lead
-          ON lead."id" = followup."salesLeadId"
-        INNER JOIN "Client" AS client
-          ON client."id" = lead."clientId"
-        INNER JOIN "User" AS assignee
-          ON assignee."id" = followup."assigneeId"
-        WHERE followup."status" = 'PENDING'
-          AND followup."assigneeId" IN (${ownerIdsSql})
-          AND followup."dueAt" <= ${warningWindowEnd}
-          AND lead."ownerId" = followup."assigneeId"
-          AND lead."closedAt" IS NULL
-          AND lead."poolStatus" IN ('OWNED', 'WARNING')
+          ranked."id" AS "id",
+          ranked."ownerId" AS "ownerId",
+          ranked."ownerName" AS "ownerName",
+          ranked."followUpType" AS "followUpType",
+          ranked."followUpTitle" AS "followUpTitle",
+          ranked."dueAt" AS "dueAt",
+          ranked."leadId" AS "leadId",
+          ranked."intentLevel" AS "intentLevel",
+          ranked."clientName" AS "clientName",
+          ranked."stage" AS "stage",
+          ranked."stageTotal" AS "stageTotal"
+        FROM ranked
+        WHERE ranked."rowNumber" <= ${CRM_TEAM_WARNING_PER_OWNER_STAGE_LIMIT}
           ${warningWindowFilter}
         ORDER BY
           CASE
-            WHEN followup."dueAt" < ${today.start} THEN 0
-            WHEN followup."dueAt" <= ${today.end} THEN 1
+            WHEN ranked."stage" = 'OVERDUE' THEN 0
+            WHEN ranked."stage" = 'TODAY' THEN 1
             ELSE 2
           END ASC,
-          followup."dueAt" ASC,
-          followup."priority" DESC
-        LIMIT ${CRM_TEAM_WARNING_DETAIL_LIMIT}
+          ranked."dueAt" ASC,
+          ranked."ownerName" ASC,
+          ranked."id" ASC
       `)
     : Promise.resolve([]);
 
@@ -325,10 +351,19 @@ export async function getCrmTeamDashboard(input: {
     member.dueTodayCount = row.dueTodayCount;
   }
 
-  const warnings = followUpWarnings.map((item): CrmTeamWarning => {
+  const warningGroups = emptyWarningGroups();
+  const stageTotalsByOwner = new Map<string, number>();
+  const warnings: CrmTeamWarning[] = followUpWarnings.map((item) => {
+    const group = warningGroups[item.stage];
+    group.returned += 1;
+    const stageOwnerKey = `${item.ownerId}\u0000${item.stage}`;
+    if (!stageTotalsByOwner.has(stageOwnerKey)) {
+      stageTotalsByOwner.set(stageOwnerKey, item.stageTotal);
+      group.total += item.stageTotal;
+    }
     return {
       id: item.id,
-      kind: warningKind(item.dueAt, today.start, today.end),
+      kind: item.stage,
       leadId: item.leadId,
       clientName: item.clientName,
       ownerId: item.ownerId,
@@ -339,6 +374,9 @@ export async function getCrmTeamDashboard(input: {
       dueAt: item.dueAt.toISOString(),
     };
   });
+  for (const group of Object.values(warningGroups)) {
+    group.truncated = group.total > group.returned;
+  }
 
   for (const group of communicationGroups) {
     const member = memberMap.get(group.createdById);
@@ -389,6 +427,7 @@ export async function getCrmTeamDashboard(input: {
   return {
     members,
     warnings,
+    warningGroups,
     summary,
     filters: {
       ownerId: input.ownerId ?? null,

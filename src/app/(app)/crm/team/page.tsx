@@ -55,7 +55,10 @@ export default async function CrmTeamPage({ searchParams }: Props) {
         selectedOwnerId={data.filters.ownerId}
         selectedWarning={data.filters.warning}
       />
-      <TeamFollowUpWatchlist warnings={data.warnings} />
+      <TeamFollowUpWatchlist
+        warnings={data.warnings}
+        warningGroups={data.warningGroups}
+      />
     </main>
   );
 }

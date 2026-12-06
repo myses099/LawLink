@@ -4,9 +4,11 @@ import {
   FOLLOW_UP_TYPE_LABELS,
   formatCrmDateTime,
 } from "@/lib/crm/display";
-import type {
-  CrmTeamWarning,
-  CrmTeamWarningKind,
+import {
+  CRM_TEAM_WARNING_PER_OWNER_STAGE_LIMIT,
+  type CrmTeamWarning,
+  type CrmTeamWarningGroups,
+  type CrmTeamWarningKind,
 } from "@/server/crm/team";
 
 const GROUPS: {
@@ -33,9 +35,15 @@ const GROUPS: {
 
 export function TeamFollowUpWatchlist({
   warnings,
+  warningGroups,
 }: {
   warnings: CrmTeamWarning[];
+  warningGroups: CrmTeamWarningGroups;
 }) {
+  const totalWarnings = Object.values(warningGroups).reduce(
+    (total, group) => total + group.total,
+    0,
+  );
   return (
     <section aria-labelledby="team-follow-up-heading" className="space-y-3">
       <div className="flex items-center gap-2">
@@ -57,14 +65,15 @@ export function TeamFollowUpWatchlist({
         </div>
       </div>
 
-      {warnings.length === 0 ? (
+      {totalWarnings === 0 ? (
         <div className="rounded-[14px] border border-dashed border-[var(--bd-default)] bg-card px-4 py-10 text-center text-sm text-[var(--t-muted)]">
           当前筛选下没有待处理预警
         </div>
       ) : (
         GROUPS.map((group) => {
+          const stats = warningGroups[group.kind];
           const items = warnings.filter((item) => item.kind === group.kind);
-          if (items.length === 0) return null;
+          if (stats.total === 0) return null;
           return (
             <section
               key={group.kind}
@@ -81,9 +90,19 @@ export function TeamFollowUpWatchlist({
                   </p>
                 </div>
                 <span className="rounded-full bg-[var(--bg-sunken)] px-2.5 py-1 text-xs tabular-nums text-[var(--t-secondary)]">
-                  {items.length}
+                  {stats.total}
                 </span>
               </header>
+              {stats.truncated ? (
+                <p
+                  role="status"
+                  className="border-b border-[var(--bd-hair)] bg-[var(--amber-bg)] px-4 py-2 text-xs text-[var(--amber)]"
+                >
+                  每位员工最多显示前{" "}
+                  {CRM_TEAM_WARNING_PER_OWNER_STAGE_LIMIT} 条；当前已显示{" "}
+                  {stats.returned} 条。
+                </p>
+              ) : null}
               <div className="divide-y divide-[var(--bd-hair)]">
                 {items.map((item) => (
                   <article key={item.id} className="p-4">
