@@ -11,6 +11,7 @@ import {
   deriveDialPhoneKey,
 } from "@/lib/crm/dialer/phone";
 import { normalizeDialableContactPhone } from "@/lib/enterprise/contact-phone";
+import { decryptEnterpriseContact } from "@/lib/enterprise/contact-crypto";
 import {
   lockDialClientsTx,
   lockDialerStateTx,
@@ -21,6 +22,7 @@ const MANAGED_PHONE_SOURCES = [
   "CLIENT",
   "CONTACT",
   "SALES_LEAD",
+  "ENTERPRISE",
 ] as const;
 
 export type CrmPhoneInventorySource =
@@ -58,6 +60,7 @@ type InventoryClient = {
     id: string;
     contactPhone: string | null;
   }>;
+  enterprisePhones?: string[];
 };
 
 export type PhoneInventorySyncResult = {
@@ -178,6 +181,17 @@ export function planPhoneInventory(
     });
   }
 
+  for (const phone of client.enterprisePhones ?? []) {
+    addCandidate({
+      value: phone,
+      contactId: null,
+      source: "ENTERPRISE",
+      sourceConfidence: 75,
+      isPrimary: false,
+      role: "OTHER",
+    });
+  }
+
   const deduplicated = new Map<string, PhoneInventoryCandidate>();
   for (const candidate of candidates) {
     const current = deduplicated.get(candidate.phoneKey);
@@ -250,13 +264,33 @@ export async function syncPhoneInventoryForClientTx(
           contactPhone: true,
         },
       },
+      enterpriseArchive: {
+        select: {
+          phones: {
+            orderBy: [{ kind: "desc" }, { sourceIndex: "asc" }, { id: "asc" }],
+            select: { encryptedValue: true },
+          },
+        },
+      },
     },
   });
   if (!client) {
     throw new ActionError("客户不存在，无法同步外呼号码库存");
   }
 
-  const rows = client.deletedAt ? [] : planPhoneInventory(client);
+  const enterprisePhones =
+    client.enterpriseArchive?.phones.flatMap((phone) => {
+      try {
+        return [
+          decryptEnterpriseContact("PHONE", phone.encryptedValue),
+        ];
+      } catch {
+        return [];
+      }
+    }) ?? [];
+  const rows = client.deletedAt
+    ? []
+    : planPhoneInventory({ ...client, enterprisePhones });
   const existing = await tx.crmPhoneNumber.findMany({
     where: { clientId },
     select: {

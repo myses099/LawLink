@@ -74,6 +74,34 @@ describe("CRM 外呼号码库存计划", () => {
       autoDialAllowed: true,
     });
   });
+
+  it("企业档案多号码进入库存，手机自动外呼、固话保留", () => {
+    const rows = planPhoneInventory({
+      id: "client-1",
+      phone: null,
+      contacts: [],
+      salesLeads: [],
+      enterprisePhones: ["13800138000", "0571-88886666"],
+    });
+
+    expect(rows).toHaveLength(2);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: "ENTERPRISE",
+          normalizedPhone: "13800138000",
+          phoneType: "MOBILE",
+          autoDialAllowed: true,
+        }),
+        expect.objectContaining({
+          source: "ENTERPRISE",
+          normalizedPhone: "057188886666",
+          phoneType: "LANDLINE",
+          autoDialAllowed: false,
+        }),
+      ]),
+    );
+  });
 });
 
 describe("CRM 永久禁呼回填脚本参数", () => {
