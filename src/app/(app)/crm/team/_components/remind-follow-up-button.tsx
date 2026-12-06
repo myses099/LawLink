@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { BellRing, LoaderCircle } from "lucide-react";
 import { ActionError, actionErrorMessage } from "@/lib/action-error";
@@ -14,15 +14,29 @@ export function RemindFollowUpButton({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState(false);
+  const [cooldownUntil, setCooldownUntil] = useState<number | null>(null);
+  const coolingDown = cooldownUntil !== null;
+
+  useEffect(() => {
+    if (cooldownUntil === null) return;
+    const remaining = cooldownUntil - Date.now();
+    if (remaining <= 0) {
+      setCooldownUntil(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setCooldownUntil(null);
+    }, remaining);
+    return () => clearTimeout(timer);
+  }, [cooldownUntil]);
 
   function remind() {
+    if (pending || coolingDown) return;
     setError("");
-    setSuccess(false);
     startTransition(async () => {
       try {
         await sendCrmFollowUpReminder({ followUpId });
-        setSuccess(true);
+        setCooldownUntil(Date.now() + 60 * 60 * 1000);
         router.refresh();
       } catch (caught) {
         setError(
@@ -39,7 +53,7 @@ export function RemindFollowUpButton({
       <button
         type="button"
         onClick={remind}
-        disabled={pending}
+        disabled={pending || coolingDown}
         className="flex min-h-11 items-center gap-1.5 rounded-[9px] border border-[var(--bd-default)] px-3 text-xs font-medium text-[var(--t-secondary)] disabled:cursor-wait disabled:opacity-60"
       >
         {pending ? (
@@ -57,9 +71,9 @@ export function RemindFollowUpButton({
         <p role="alert" className="mt-1.5 max-w-48 text-xs text-[var(--red)]">
           {error}
         </p>
-      ) : success ? (
+      ) : coolingDown ? (
         <p role="status" className="mt-1.5 text-xs text-[var(--teal)]">
-          已提醒销售
+          一小时内已提醒
         </p>
       ) : null}
     </div>

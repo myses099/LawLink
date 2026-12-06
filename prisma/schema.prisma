@@ -3294,6 +3294,7 @@ model Notification {
 
   @@index([userId, read, createdAt])
   @@index([userId, createdAt])
+  @@index([refType, refId, createdAt])
 }
 
 // v0.21: AI 文书审查历史
