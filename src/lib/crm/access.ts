@@ -47,7 +47,13 @@ export function assertAssignableOwner(
   if (!input.active) {
     throw new ActionError("销售账号已停用");
   }
-  if (!crmScopeFor(input, "crm.write")) {
+  if (!isCrmOwnerCandidate(input)) {
     throw new ActionError("目标账号无客户经营权限");
   }
+}
+
+export function isCrmOwnerCandidate(
+  input: { active: boolean } & RoleUser,
+): boolean {
+  return input.active && Boolean(crmScopeFor(input, "crm.write"));
 }

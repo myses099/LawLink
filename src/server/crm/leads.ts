@@ -26,6 +26,11 @@ const salesLeadListSelect = {
   contactName: true,
   contactPhone: true,
   ownerId: true,
+  owner: {
+    select: {
+      name: true,
+    },
+  },
   stage: true,
   intentLevel: true,
   nextFollowUpAt: true,
@@ -164,6 +169,7 @@ export async function listSalesLeads(
           }
         : {}),
       ownerId: lead.ownerId,
+      ownerName: lead.owner?.name ?? null,
       stage: lead.stage,
       intentLevel: lead.intentLevel,
       nextFollowUpAt: lead.nextFollowUpAt,

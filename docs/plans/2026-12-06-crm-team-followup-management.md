@@ -57,7 +57,7 @@ export async function requireCrmManagementSession() {
 - `owners.ts` 导出 `listCrmOwnerOptions()`，查询活跃用户，通过 `resolveRoleUser` 和 `crmScopeFor(...,"crm.write")` 过滤出可成为销售负责人的账号，返回 `{ id, name }[]`。
 - `salesLeadListSelect` 增加 `owner: { select: { name: true } }`。
 - `listSalesLeads()` 返回 `ownerName`。
-- 销售机会页读取 `owner` 查询参数并传给 `listSalesLeads({ ownerId })`。
+- 销售机会页读取 `ownerId` 查询参数并传给 `listSalesLeads({ ownerId })`。
 - 当当前账号 CRM 读取范围为 `ALL` 时，显示“负责人”下拉筛选并加载员工选项。
 - `LeadCardData` 增加 `ownerName`；卡片显示“负责人：姓名”或“公海未分配”。
 

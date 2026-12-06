@@ -66,6 +66,7 @@ import {
 
 const CLIENT_ID = "cmcrmlead0000000000000001";
 const USER_ID = "cmcrmuser0000000000000001";
+const OTHER_USER_ID = "cmcrmuser0000000000000002";
 
 function session(scope: "OWN" | "ALL" = "OWN") {
   return {
@@ -337,6 +338,44 @@ describe("SalesLead 服务端行为", () => {
     });
   });
 
+  it("OWN 账号指定其他负责人时仍叠加本人范围条件", async () => {
+    mocks.prisma.salesLead.findMany.mockResolvedValue([]);
+    mocks.prisma.salesLead.count.mockResolvedValue(0);
+
+    await listSalesLeads({
+      scope: "all",
+      ownerId: OTHER_USER_ID,
+      page: 1,
+      pageSize: 30,
+    });
+
+    const query = mocks.prisma.salesLead.findMany.mock.calls[0][0];
+    expect(query.where.AND).toEqual(
+      expect.arrayContaining([
+        { ownerId: USER_ID },
+        { ownerId: OTHER_USER_ID },
+      ]),
+    );
+  });
+
+  it("全所读取账号按员工筛选时把负责人条件加入查询", async () => {
+    mocks.requireCrmSession.mockResolvedValue(session("ALL"));
+    mocks.prisma.salesLead.findMany.mockResolvedValue([]);
+    mocks.prisma.salesLead.count.mockResolvedValue(0);
+
+    await listSalesLeads({
+      scope: "all",
+      ownerId: OTHER_USER_ID,
+      page: 1,
+      pageSize: 30,
+    });
+
+    const query = mocks.prisma.salesLead.findMany.mock.calls[0][0];
+    expect(query.where.AND).toEqual(
+      expect.arrayContaining([{ ownerId: OTHER_USER_ID }]),
+    );
+  });
+
   it("公海列表序列化结果不包含联系人、客户电话或未来新增标量", async () => {
     mocks.prisma.salesLead.findMany.mockResolvedValue([
       {
@@ -372,6 +411,7 @@ describe("SalesLead 服务端行为", () => {
         "id",
         "title",
         "ownerId",
+        "ownerName",
         "stage",
         "intentLevel",
         "nextFollowUpAt",
@@ -389,6 +429,7 @@ describe("SalesLead 服务端行为", () => {
     expect(JSON.stringify(result)).not.toMatch(
       /敏感联系人|13900000000|13800000000|futureSensitiveScalar|不得泄露/,
     );
+    expect(item.ownerName).toBe("负责人");
   });
 
   it("本人已领取列表返回现有 UI 字段和联系人快照", async () => {

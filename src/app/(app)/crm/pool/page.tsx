@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowRightLeft, Waves } from "lucide-react";
 import { isSystemAdmin } from "@/lib/auth/system-role";
+import { isCrmOwnerCandidate } from "@/lib/crm/access";
 import { requireCrmSession } from "@/lib/crm/session";
 import { prisma } from "@/lib/prisma";
 import { crmScopeFor } from "@/lib/roles/catalog";
@@ -41,7 +42,7 @@ export default async function CrmPoolPage() {
       ? prisma.user.findMany({
           where: { active: true },
           orderBy: { name: "asc" },
-          select: { id: true, name: true, role: true },
+          select: { id: true, name: true, role: true, active: true },
         })
       : Promise.resolve([]),
     countAvailablePoolLeads(),
@@ -52,14 +53,12 @@ export default async function CrmPoolPage() {
           users.map(async (user) => {
             const resolved = await resolveRoleUser(user.id, user.role);
             return resolved.enabled &&
-              crmScopeFor(
-                {
-                  role: user.role,
-                  rolePermissions: resolved.rolePermissions,
-                  managerAuthorized: resolved.managerAuthorized,
-                },
-                "crm.write",
-              )
+              isCrmOwnerCandidate({
+                active: user.active,
+                role: user.role,
+                rolePermissions: resolved.rolePermissions,
+                managerAuthorized: resolved.managerAuthorized,
+              })
               ? { id: user.id, name: user.name }
               : null;
           }),

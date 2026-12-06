@@ -28,6 +28,7 @@ export type LeadCardData = {
   lastEffectiveFollowUpAt?: string | null;
   poolStatus: string;
   sourceName?: string | null;
+  ownerName: string | null;
 };
 
 export function LeadCard({
@@ -91,6 +92,9 @@ export function LeadCard({
                 即将回收
               </span>
             ) : null}
+            <span className="rounded-full bg-[var(--bg-sunken)] px-2 py-1 text-[11px] text-[var(--t-secondary)]">
+              {lead.ownerName ? `负责人：${lead.ownerName}` : "公海未分配"}
+            </span>
           </div>
         </div>
       </div>

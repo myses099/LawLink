@@ -64,12 +64,14 @@ export const createSalesLeadSchema = salesLeadFieldsSchema.extend({
   stage: salesLeadStageSchema.default("NEW"),
 });
 
+export const crmOwnerIdSchema = z.string().cuid();
+
 export const salesLeadListQuerySchema = z.object({
   search: z.string().trim().max(100).optional(),
   scope: z.enum(["mine", "all", "pool"]).default("mine"),
   stage: salesLeadStageSchema.optional(),
   intentLevel: z.enum(["A", "B", "C"]).optional(),
-  ownerId: z.string().cuid().optional(),
+  ownerId: crmOwnerIdSchema.optional(),
   poolStatus: z.enum(["OWNED", "WARNING", "POOL", "CLOSED"]).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(30),

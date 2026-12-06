@@ -8,7 +8,11 @@ import {
 import { requireCrmSession } from "@/lib/crm/session";
 import { crmScopeFor } from "@/lib/roles/catalog";
 import { listSalesLeads } from "@/server/crm/leads";
-import { salesLeadStageSchema } from "@/server/crm/schemas";
+import { listCrmOwnerOptions } from "@/server/crm/owners";
+import {
+  crmOwnerIdSchema,
+  salesLeadStageSchema,
+} from "@/server/crm/schemas";
 import { LeadCard } from "../_components/lead-card";
 
 type Props = {
@@ -18,17 +22,23 @@ type Props = {
     intent?: "A" | "B" | "C";
     overdue?: string;
     search?: string;
+    ownerId?: string;
   }>;
 };
 
 export default async function CrmLeadsPage({ searchParams }: Props) {
   const params = await searchParams;
-  const { session } = await requireCrmSession("crm.read");
+  const { session, scope } = await requireCrmSession("crm.read");
   const parsedStage = salesLeadStageSchema.safeParse(params.stage);
+  const parsedOwnerId = crmOwnerIdSchema.safeParse(params.ownerId);
+  const ownerId = parsedOwnerId.success
+    ? parsedOwnerId.data
+    : undefined;
   const data = await listSalesLeads({
     scope: params.scope === "all" ? "all" : "mine",
     stage: parsedStage.success ? parsedStage.data : undefined,
     intentLevel: params.intent,
+    ownerId,
     search: params.search?.trim() || undefined,
     pageSize: 100,
   });
@@ -41,6 +51,8 @@ export default async function CrmLeadsPage({ searchParams }: Props) {
       )
     : data.items;
   const writeScope = crmScopeFor(session.user, "crm.write");
+  const ownerOptions =
+    scope === "ALL" ? await listCrmOwnerOptions() : [];
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -109,6 +121,23 @@ export default async function CrmLeadsPage({ searchParams }: Props) {
               ))}
             </select>
           </label>
+          {scope === "ALL" ? (
+            <label className="text-xs text-[var(--t-muted)]">
+              负责人
+              <select
+                name="ownerId"
+                defaultValue={ownerId ?? ""}
+                className="mt-1 min-h-11 w-full rounded-[9px] border border-[var(--bd-default)] bg-card px-2 text-sm text-foreground"
+              >
+                <option value="">全部员工</option>
+                {ownerOptions.map((owner) => (
+                  <option key={owner.id} value={owner.id}>
+                    {owner.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
           <label className="text-xs text-[var(--t-muted)]">
             意向
             <select
@@ -180,6 +209,7 @@ export default async function CrmLeadsPage({ searchParams }: Props) {
                   lead.lastEffectiveFollowUpAt?.toISOString() ?? null,
                 poolStatus: lead.poolStatus,
                 sourceName: lead.source?.name ?? null,
+                ownerName: lead.ownerName,
               }}
             />
           ))}

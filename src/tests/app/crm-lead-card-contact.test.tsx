@@ -28,6 +28,7 @@ function lead(overrides: Record<string, unknown> = {}) {
     lastEffectiveFollowUpAt: null,
     poolStatus: "OWNED",
     sourceName: "老客户介绍",
+    ownerName: "销售甲",
     ...overrides,
   };
 }
