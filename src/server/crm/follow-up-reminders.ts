@@ -3,8 +3,8 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod/v3";
 import { ActionError } from "@/lib/action-error";
+import { canReceiveAssignedCrmFollowUpReminder } from "@/lib/crm/follow-up-reminder-policy";
 import { prisma } from "@/lib/prisma";
-import { crmScopeFor } from "@/lib/roles/catalog";
 import { resolveRoleUser } from "@/lib/roles/service";
 import { auditTx } from "@/server/audit";
 import { requireCrmManagementSession } from "./management";
@@ -20,19 +20,6 @@ const reminderInputSchema = z
     followUpId: z.string().cuid(),
   })
   .strict();
-
-function hasCrmReadForAssignedLead(
-  roleUser: Awaited<ReturnType<typeof resolveRoleUser>>,
-  ownerId: string | null,
-  assigneeId: string,
-) {
-  if (!roleUser.enabled) return false;
-  const scope = crmScopeFor(roleUser, "crm.read");
-  return (
-    scope === "ALL" ||
-    (scope === "OWN" && ownerId === assigneeId)
-  );
-}
 
 export async function sendCrmFollowUpReminder(input: unknown) {
   const parsed = reminderInputSchema.safeParse(input);
@@ -126,12 +113,12 @@ export async function sendCrmFollowUpReminder(input: unknown) {
         !["OWNED", "WARNING"].includes(followUp.salesLead.poolStatus) ||
         followUp.salesLead.ownerId !== followUp.assigneeId ||
         !followUp.assignee.active ||
-        !assigneeRole.enabled ||
-        !hasCrmReadForAssignedLead(
-          assigneeRole,
-          followUp.salesLead.ownerId,
-          followUp.assigneeId,
-        )
+        !canReceiveAssignedCrmFollowUpReminder({
+          userActive: followUp.assignee.active,
+          assigneeId: followUp.assigneeId,
+          ownerId: followUp.salesLead.ownerId,
+          roleUser: assigneeRole,
+        })
       ) {
         throw new ActionError(UNAVAILABLE_FOLLOW_UP_MESSAGE);
       }

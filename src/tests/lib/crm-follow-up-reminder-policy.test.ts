@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { classifyCrmFollowUpReminderStage } from "@/lib/crm/follow-up-reminder-policy";
+import {
+  canReceiveAssignedCrmFollowUpReminder,
+  classifyCrmFollowUpReminderStage,
+  crmFollowUpReminderSlot,
+  hasCrmFollowUpManagementScope,
+} from "@/lib/crm/follow-up-reminder-policy";
 
 describe("CRM 客户跟进提醒阶段", () => {
   const now = new Date("2026-12-06T10:00:00+08:00");
@@ -39,5 +44,95 @@ describe("CRM 客户跟进提醒阶段", () => {
         shanghaiMidnight,
       ),
     ).toBe("DUE_TOMORROW");
+  });
+
+  it("按上海时间生成独立的 AM/PM 提醒档", () => {
+    expect(
+      crmFollowUpReminderSlot(
+        new Date("2026-12-06T09:15:00+08:00"),
+      ),
+    ).toBe("AM");
+    expect(
+      crmFollowUpReminderSlot(
+        new Date("2026-12-06T17:59:59+08:00"),
+      ),
+    ).toBe("AM");
+    expect(
+      crmFollowUpReminderSlot(
+        new Date("2026-12-06T18:00:00+08:00"),
+      ),
+    ).toBe("PM");
+  });
+
+  it("共享接收资格要求账号有效、角色启用、当前可读且负责人一致", () => {
+    const advisor = {
+      role: "CLIENT_ADVISOR",
+      enabled: true,
+      rolePermissions: [],
+      managerAuthorized: false,
+    };
+    const input = {
+      userActive: true,
+      assigneeId: "assignee-a",
+      ownerId: "assignee-a",
+      roleUser: advisor,
+    };
+
+    expect(
+      canReceiveAssignedCrmFollowUpReminder(input),
+    ).toBe(true);
+    expect(
+      canReceiveAssignedCrmFollowUpReminder({
+        ...input,
+        userActive: false,
+      }),
+    ).toBe(false);
+    expect(
+      canReceiveAssignedCrmFollowUpReminder({
+        ...input,
+        roleUser: { ...advisor, enabled: false },
+      }),
+    ).toBe(false);
+    expect(
+      canReceiveAssignedCrmFollowUpReminder({
+        ...input,
+        roleUser: { ...advisor, role: "FINANCE" },
+      }),
+    ).toBe(false);
+    expect(
+      canReceiveAssignedCrmFollowUpReminder({
+        ...input,
+        ownerId: "assignee-b",
+      }),
+    ).toBe(false);
+  });
+
+  it("管理者升级资格要求当前 crm.read 与 crm.analytics 均为 ALL", () => {
+    expect(
+      hasCrmFollowUpManagementScope({
+        role: "PRINCIPAL_LAWYER",
+        enabled: true,
+        rolePermissions: [],
+      }),
+    ).toBe(true);
+    expect(
+      hasCrmFollowUpManagementScope({
+        role: "CUSTOM",
+        enabled: true,
+        rolePermissions: [
+          { permissionKey: "crm.read", scope: "ALL" },
+          { permissionKey: "crm.analytics", scope: "ALL" },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      hasCrmFollowUpManagementScope({
+        role: "CUSTOM",
+        enabled: true,
+        rolePermissions: [
+          { permissionKey: "crm.read", scope: "ALL" },
+        ],
+      }),
+    ).toBe(false);
   });
 });

@@ -850,6 +850,7 @@ model SalesLead {
   @@index([ownerId, poolStatus, nextFollowUpAt])
   @@index([poolStatus, nextFollowUpAt])
   @@index([poolStatus, poolEnteredAt])
+  @@index([poolStatus, closedAt, ownerId])
   @@index([sourceId, createdAt])
   @@index([clientId, closedAt])
   @@unique([id, clientId])
@@ -902,6 +903,7 @@ model ClientFollowUp {
 
   @@index([salesLeadId, status, dueAt])
   @@index([assigneeId, status, dueAt])
+  @@index([status, dueAt])
 }
 
 model SalesLeadOwnershipEvent {

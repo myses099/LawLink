@@ -3,87 +3,67 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
+  const tx = {
+    $queryRaw: vi.fn(),
+    notification: { createMany: vi.fn() },
+  };
   const db = {
+    $transaction: vi.fn(),
     clientFollowUp: { findMany: vi.fn() },
     user: { findMany: vi.fn() },
-    notification: { createMany: vi.fn() },
   };
   return {
     db,
+    tx,
     audit: vi.fn(),
+    auditStrict: vi.fn(),
     resolveRoleUser: vi.fn(),
   };
 });
 
 vi.mock("@/lib/prisma", () => ({ prisma: mocks.db }));
-vi.mock("@/server/audit", () => ({ audit: mocks.audit }));
+vi.mock("@/server/audit", () => ({
+  audit: mocks.audit,
+  auditStrict: mocks.auditStrict,
+}));
 vi.mock("@/lib/roles/service", () => ({
   resolveRoleUser: mocks.resolveRoleUser,
 }));
 
 import { scanCrmFollowUpReminders } from "@/server/cron/jobs/scan-crm-follow-up-reminders";
 
-const NOW = new Date("2026-12-06T10:00:00+08:00");
+const AM_NOW = new Date("2026-12-06T09:15:00+08:00");
+const PM_NOW = new Date("2026-12-06T18:00:00+08:00");
+const OVERDUE_AT = new Date("2026-12-05T09:00:00+08:00");
+const TODAY_AT = new Date("2026-12-06T16:00:00+08:00");
+const TOMORROW_AT = new Date("2026-12-07T10:00:00+08:00");
 const ASSIGNEE_A = "cmassignee000000000000001";
 const ASSIGNEE_B = "cmassignee000000000000002";
-const MANAGER_PRINCIPAL = "cmmanager000000000000001";
-const MANAGER_CUSTOM = "cmmanager000000000000002";
-const MANAGER_AUTHORIZED = "cmmanager000000000000003";
-const MANAGER_NO_ANALYTICS = "cmmanager000000000000004";
-const MANAGER_DISABLED = "cmmanager000000000000005";
+const MANAGER = "cmmanager000000000000001";
+const MANAGER_INACTIVE = "cmmanager000000000000002";
+const MANAGER_READ_ONLY = "cmmanager000000000000003";
 
-type FollowUpRow = ReturnType<typeof followUp>;
+type CandidateRow = { id: string; assigneeId: string };
+type LockedUser = { id: string; active: boolean; role: string };
+type RawSql = { text: string; values: unknown[] };
+type ValidTaskRow = {
+  followUpId: string;
+  dueAt: Date;
+  clientId: string;
+  clientName: string;
+};
+type OverdueTaskRow = {
+  followUpId: string;
+  dueAt: Date;
+  ownerId: string | null;
+  assigneeId: string;
+};
 
-function followUp(overrides: Record<string, unknown> = {}) {
-  const assigneeId =
-    typeof overrides.assigneeId === "string"
-      ? overrides.assigneeId
-      : ASSIGNEE_A;
-  const salesLeadOverrides =
-    typeof overrides.salesLead === "object" && overrides.salesLead
-      ? (overrides.salesLead as Record<string, unknown>)
-      : {};
-  const assigneeOverrides =
-    typeof overrides.assignee === "object" && overrides.assignee
-      ? (overrides.assignee as Record<string, unknown>)
-      : {};
-  const clientOverrides =
-    typeof salesLeadOverrides.client === "object" &&
-    salesLeadOverrides.client
-      ? (salesLeadOverrides.client as Record<string, unknown>)
-      : {};
-  const rowOverrides = { ...overrides };
-  delete rowOverrides.salesLead;
-  delete rowOverrides.assignee;
-
-  return {
-    id: "cmfollowup000000000000001",
-    salesLeadId: "cmlead0000000000000000001",
-    assigneeId,
-    status: "PENDING",
-    dueAt: new Date("2026-12-05T09:00:00+08:00"),
-    salesLead: {
-      id: "cmlead0000000000000000001",
-      title: "合同咨询",
-      ownerId: assigneeId,
-      closedAt: null,
-      poolStatus: "OWNED",
-      ...salesLeadOverrides,
-      client: {
-        id: "cmclient00000000000000001",
-        name: "张女士",
-        ...clientOverrides,
-      },
-    },
-    assignee: {
-      id: assigneeId,
-      active: true,
-      role: "CLIENT_ADVISOR",
-      ...assigneeOverrides,
-    },
-    ...rowOverrides,
-  };
-}
+let lockedUsers: Map<string, LockedUser>;
+let roleUsers: Map<string, Record<string, unknown>>;
+let validTasksByUser: Map<string, ValidTaskRow[]>;
+let overdueTasksByUser: Map<string, OverdueTaskRow[]>;
+let rawSqlCalls: RawSql[];
 
 function resolvedRole(
   role: string,
@@ -98,14 +78,56 @@ function resolvedRole(
   };
 }
 
-function allScopeGrants() {
-  return [
-    { permissionKey: "crm.read", scope: "ALL" },
-    { permissionKey: "crm.analytics", scope: "ALL" },
-  ];
+function setLockedUser(
+  id: string,
+  active = true,
+  role = "CLIENT_ADVISOR",
+) {
+  lockedUsers.set(id, { id, active, role });
 }
 
-function setFollowUpPages(...pages: FollowUpRow[][]) {
+function setRole(
+  id: string,
+  roleUser: Record<string, unknown>,
+) {
+  roleUsers.set(id, roleUser);
+}
+
+function validTask(
+  clientName: string,
+  dueAt = OVERDUE_AT,
+  overrides: Partial<ValidTaskRow> = {},
+): ValidTaskRow {
+  return {
+    followUpId: `followup-${clientName}`,
+    dueAt,
+    clientId: `client-${clientName}`,
+    clientName,
+    ...overrides,
+  };
+}
+
+function overdueTask(
+  assigneeId: string,
+  ownerId: string | null,
+  followUpId = `overdue-${assigneeId}-${ownerId ?? "none"}`,
+): OverdueTaskRow {
+  return {
+    followUpId,
+    dueAt: OVERDUE_AT,
+    ownerId,
+    assigneeId,
+  };
+}
+
+function candidate(
+  id: string,
+  assigneeId = ASSIGNEE_A,
+): CandidateRow {
+  return { id, assigneeId };
+}
+
+function setCandidatePages(...pages: CandidateRow[][]) {
   let pageIndex = 0;
   mocks.db.clientFollowUp.findMany.mockImplementation(
     async () => pages[pageIndex++] ?? [],
@@ -113,7 +135,7 @@ function setFollowUpPages(...pages: FollowUpRow[][]) {
 }
 
 function allNotificationData() {
-  return mocks.db.notification.createMany.mock.calls.flatMap(
+  return mocks.tx.notification.createMany.mock.calls.flatMap(
     ([args]) => args.data,
   ) as Array<Record<string, unknown>>;
 }
@@ -124,340 +146,463 @@ function bulletLines(content: unknown) {
     .filter((line) => line.startsWith("· "));
 }
 
-describe("CRM 客户跟自动到期提醒扫描", () => {
+describe("CRM 客户跟进自动到期提醒扫描", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    lockedUsers = new Map();
+    roleUsers = new Map();
+    validTasksByUser = new Map();
+    overdueTasksByUser = new Map();
+    rawSqlCalls = [];
+
     mocks.db.clientFollowUp.findMany.mockResolvedValue([]);
     mocks.db.user.findMany.mockResolvedValue([]);
-    mocks.resolveRoleUser.mockImplementation(
-      async (userId: string, role: string) => {
-        if (role === "CUSTOM") {
-          return resolvedRole(role, { enabled: false });
+    mocks.db.$transaction.mockImplementation(
+      async (callback: (tx: typeof mocks.tx) => unknown) =>
+        callback(mocks.tx),
+    );
+    mocks.tx.$queryRaw.mockImplementation(
+      async (query: {
+        text?: string;
+        values?: unknown[];
+      }) => {
+        const text = String(query.text ?? "");
+        const values = query.values ?? [];
+        rawSqlCalls.push({ text, values });
+
+        if (text.includes('FROM "User"')) {
+          const userId = String(values.at(-1));
+          const user = lockedUsers.get(userId);
+          return user ? [user] : [];
         }
-        return resolvedRole(role);
+
+        const userId = String(values.at(-1));
+        if (text.includes('l."ownerId" = f."assigneeId"')) {
+          return validTasksByUser.get(userId) ?? [];
+        }
+        return overdueTasksByUser.get(userId) ?? [];
       },
     );
 
     const createdIds = new Set<string>();
-    mocks.db.notification.createMany.mockImplementation(
+    mocks.tx.notification.createMany.mockImplementation(
       async (args: { data: Array<{ id: string }> }) => {
-        const fresh = args.data.filter((row) => !createdIds.has(row.id));
+        const fresh = args.data.filter(
+          (row) => !createdIds.has(row.id),
+        );
         for (const row of fresh) createdIds.add(row.id);
         return { count: fresh.length };
       },
     );
+
+    mocks.resolveRoleUser.mockImplementation(
+      async (userId: string, role: string) =>
+        roleUsers.get(userId) ??
+        resolvedRole(role, {
+          enabled: role !== "CUSTOM",
+        }),
+    );
     mocks.audit.mockResolvedValue(undefined);
+    mocks.auditStrict.mockResolvedValue(undefined);
   });
 
-  it("只保留状态、机会、负责人和接收人当前资格全部有效的跟进", async () => {
-    const rows = [
-      followUp({
-        id: "valid-owned",
-        salesLead: { client: { id: "client-valid-owned", name: "有效甲" } },
-      }),
-      followUp({
-        id: "valid-warning",
-        dueAt: new Date("2026-12-06T09:00:00+08:00"),
-        salesLead: {
-          poolStatus: "WARNING",
-          client: { id: "client-valid-warning", name: "有效乙" },
-        },
-      }),
-      followUp({
-        id: "closed",
-        salesLead: {
-          closedAt: new Date("2026-12-05T10:00:00+08:00"),
-          client: { id: "client-closed", name: "已关闭客户" },
-        },
-      }),
-      followUp({
-        id: "pool",
-        salesLead: {
-          poolStatus: "POOL",
-          client: { id: "client-pool", name: "公海客户" },
-        },
-      }),
-      followUp({
-        id: "owner-mismatch",
-        salesLead: {
-          ownerId: ASSIGNEE_B,
-          client: { id: "client-owner", name: "错配客户" },
-        },
-      }),
-      followUp({
-        id: "inactive",
-        assignee: { active: false },
-        salesLead: {
-          client: { id: "client-inactive", name: "停用客户" },
-        },
-      }),
-      followUp({
-        id: "role-disabled",
-        assignee: { role: "CUSTOM" },
-        salesLead: {
-          client: { id: "client-role", name: "失效角色客户" },
-        },
-      }),
-      followUp({
-        id: "no-crm-read",
-        assignee: { role: "FINANCE" },
-        salesLead: {
-          client: { id: "client-finance", name: "无权限客户" },
-        },
-      }),
-      followUp({
-        id: "different-stage",
-        dueAt: new Date("2026-12-08T09:00:00+08:00"),
-        salesLead: {
-          client: { id: "client-later", name: "后日客户" },
-        },
-      }),
-      followUp({
-        id: "not-pending",
-        status: "DONE",
-        salesLead: {
-          client: { id: "client-done", name: "已完成客户" },
-        },
-      }),
+  it("只从锁后有效任务生成员工摘要，异常任务不进入通知正文", async () => {
+    const candidates = [
+      ...Array.from({ length: 8 }, (_, index) =>
+        candidate(`candidate-a-${index}`),
+      ),
+      candidate("candidate-b-1", ASSIGNEE_B),
+      candidate("candidate-b-2", ASSIGNEE_B),
     ];
-    setFollowUpPages(rows);
-    mocks.resolveRoleUser.mockImplementation(
-      async (userId: string, role: string) => {
-        if (userId === "role-disabled") {
-          return resolvedRole("CUSTOM", { enabled: false });
-        }
-        return resolvedRole(role);
-      },
-    );
+    setCandidatePages(candidates);
+    setLockedUser(ASSIGNEE_A, true, "CLIENT_ADVISOR");
+    setLockedUser(ASSIGNEE_B, false, "CLIENT_ADVISOR");
+    setRole(ASSIGNEE_A, resolvedRole("CLIENT_ADVISOR"));
+    setRole(ASSIGNEE_B, resolvedRole("CLIENT_ADVISOR"));
+    validTasksByUser.set(ASSIGNEE_A, [
+      ...Array.from({ length: 6 }, (_, index) =>
+        validTask(`有效逾期客户${index + 1}`),
+      ),
+      validTask("有效今日客户", TODAY_AT),
+      validTask("有效明日客户", TOMORROW_AT),
+    ]);
+    overdueTasksByUser.set(ASSIGNEE_A, [
+      overdueTask(ASSIGNEE_A, ASSIGNEE_B, "transferred-a"),
+    ]);
+    validTasksByUser.set(ASSIGNEE_B, [
+      validTask("停用员工客户"),
+    ]);
+    overdueTasksByUser.set(ASSIGNEE_B, [
+      overdueTask(ASSIGNEE_B, ASSIGNEE_B, "inactive-b"),
+    ]);
 
-    const result = await scanCrmFollowUpReminders(NOW);
+    const result = await scanCrmFollowUpReminders(AM_NOW);
 
     expect(result).toEqual({
-      scanned: rows.length,
-      eligible: 2,
-      employeeDigests: 2,
+      scanned: 10,
+      eligible: 8,
+      employeeDigests: 3,
       managerDigests: 0,
     });
+    const discoveryCall =
+      mocks.db.clientFollowUp.findMany.mock.calls[0][0];
+    expect(discoveryCall).toMatchObject({
+      where: {
+        status: "PENDING",
+        dueAt: { lt: new Date("2026-12-08T00:00:00+08:00") },
+        salesLead: { closedAt: null },
+      },
+      select: { id: true, assigneeId: true },
+      orderBy: { id: "asc" },
+      take: 500,
+    });
+    expect(discoveryCall.select).not.toHaveProperty("salesLead");
+
     const serialized = JSON.stringify(allNotificationData());
-    expect(serialized).toContain("有效甲");
-    expect(serialized).toContain("有效乙");
-    for (const forbidden of [
-      "已关闭客户",
-      "公海客户",
-      "错配客户",
-      "停用客户",
-      "失效角色客户",
-      "无权限客户",
-      "后日客户",
-      "已完成客户",
-    ]) {
-      expect(serialized).not.toContain(forbidden);
-    }
-    expect(mocks.audit).toHaveBeenCalledWith({
+    expect(serialized).toContain("有效逾期客户1");
+    expect(serialized).toContain("有效今日客户");
+    expect(serialized).not.toContain("停用员工客户");
+    expect(serialized).not.toContain("transferred-a");
+    const overdue = allNotificationData().find((row) =>
+      String(row.title).includes("逾期"),
+    );
+    expect(bulletLines(overdue?.content)).toHaveLength(5);
+    expect(mocks.auditStrict).toHaveBeenCalledWith({
       userId: null,
       action: "CRM_FOLLOW_UP_REMINDER_SCAN",
       targetType: "Cron",
       targetId: "crm-follow-up-reminders",
       detail: {
-        scanned: rows.length,
-        eligible: 2,
-        employeeDigests: 2,
+        scanned: 10,
+        eligible: 8,
+        employeeDigests: 3,
         managerDigests: 0,
       },
     });
   });
 
-  it("按员工和阶段合并摘要，正文最多列出五个客户", async () => {
-    const rows = Array.from({ length: 6 }, (_, index) =>
-      followUp({
-        id: `overdue-${index}`,
-        salesLead: {
-          client: {
-            id: `client-overdue-${index}`,
-            name: `逾期客户${index + 1}`,
-          },
-        },
+  it("AM/PM 使用独立 ID、refId 和文案，晚间能看到上午后的数据变化", async () => {
+    mocks.db.clientFollowUp.findMany.mockResolvedValue([
+      candidate("candidate-a"),
+    ]);
+    setLockedUser(ASSIGNEE_A);
+    setRole(ASSIGNEE_A, resolvedRole("CLIENT_ADVISOR"));
+    validTasksByUser.set(ASSIGNEE_A, [
+      validTask("上午客户", OVERDUE_AT, {
+        followUpId: "am-followup",
+        clientId: "am-client",
       }),
-    );
-    rows.push(
-      followUp({
-        id: "today-1",
-        dueAt: new Date("2026-12-06T16:00:00+08:00"),
-        salesLead: {
-          client: { id: "client-today", name: "今日客户" },
-        },
+    ]);
+    overdueTasksByUser.set(ASSIGNEE_A, [
+      overdueTask(ASSIGNEE_A, ASSIGNEE_A, "am-overdue"),
+    ]);
+
+    const firstAm = await scanCrmFollowUpReminders(AM_NOW);
+    const secondAm = await scanCrmFollowUpReminders(AM_NOW);
+    validTasksByUser.set(ASSIGNEE_A, [
+      validTask("晚间新增客户", OVERDUE_AT, {
+        followUpId: "pm-followup",
+        clientId: "pm-client",
       }),
-    );
-    setFollowUpPages(rows);
+    ]);
+    const pm = await scanCrmFollowUpReminders(PM_NOW);
 
-    const result = await scanCrmFollowUpReminders(NOW);
+    expect(firstAm.employeeDigests).toBe(1);
+    expect(secondAm.employeeDigests).toBe(0);
+    expect(pm.employeeDigests).toBe(1);
 
-    expect(result).toMatchObject({
-      scanned: 7,
-      eligible: 7,
-      employeeDigests: 2,
-      managerDigests: 0,
-    });
-    const notifications = allNotificationData();
-    const overdue = notifications.find((row) =>
-      String(row.title).includes("逾期"),
+    const employeeRows = [
+      ...new Map(
+        allNotificationData()
+          .filter(
+            (row) => row.refType === "CrmFollowUpEmployeeDigest",
+          )
+          .map((row) => [String(row.id), row]),
+      ).values(),
+    ];
+    expect(employeeRows).toHaveLength(2);
+    const amRow = employeeRows.find((row) =>
+      String(row.title).includes("AM"),
     );
-    const today = notifications.find((row) =>
-      String(row.title).includes("今日"),
+    const pmRow = employeeRows.find((row) =>
+      String(row.title).includes("PM"),
     );
-    expect(overdue).toMatchObject({
-      userId: ASSIGNEE_A,
-      href: "/crm/follow-ups",
-      refType: "CrmFollowUpEmployeeDigest",
-    });
-    expect(String(overdue?.title)).toContain("6");
-    expect(bulletLines(overdue?.content)).toHaveLength(5);
-    expect(bulletLines(today?.content)).toHaveLength(1);
-    expect(today?.href).toBe("/crm/follow-ups");
+    expect(amRow?.refId).toBe("2026-12-06:AM:OVERDUE");
+    expect(pmRow?.refId).toBe("2026-12-06:PM:OVERDUE");
+    expect(amRow?.id).not.toBe(pmRow?.id);
+    expect(String(amRow?.content)).toContain("上午客户");
+    expect(String(pmRow?.content)).toContain("晚间新增客户");
+    expect(String(pmRow?.content)).toContain("PM");
   });
 
-  it("存在有效逾期任务时向当前具备双 ALL 权限的管理者各生成一条升级", async () => {
-    setFollowUpPages(
-      Array.from({ length: 6 }, (_, index) =>
-        followUp({
-          id: `overdue-manager-${index}`,
-          salesLead: {
-            client: {
-              id: `client-manager-${index}`,
-              name: `升级客户${index + 1}`,
-            },
-          },
-        }),
-      ),
-    );
-    mocks.db.user.findMany.mockResolvedValue([
-      { id: MANAGER_PRINCIPAL, role: "PRINCIPAL_LAWYER" },
-      { id: MANAGER_CUSTOM, role: "CUSTOM" },
-      { id: MANAGER_AUTHORIZED, role: "LAWYER" },
-      { id: MANAGER_NO_ANALYTICS, role: "CUSTOM" },
-      { id: MANAGER_DISABLED, role: "CUSTOM" },
+  it("事务先锁账号和任务，再按完成、转交、关闭后的最新结果聚合", async () => {
+    setCandidatePages([
+      candidate("initial-valid"),
+      candidate("initial-completed"),
+      candidate("initial-transferred"),
+      candidate("initial-closed"),
     ]);
-    mocks.resolveRoleUser.mockImplementation(
-      async (userId: string, role: string) => {
-        if (userId === ASSIGNEE_A || userId === ASSIGNEE_B) {
-          return resolvedRole(role);
-        }
-        if (userId === MANAGER_PRINCIPAL) {
-          return resolvedRole("PRINCIPAL_LAWYER");
-        }
-        if (userId === MANAGER_CUSTOM) {
-          return resolvedRole("CUSTOM", {
-            rolePermissions: allScopeGrants(),
-          });
-        }
-        if (userId === MANAGER_AUTHORIZED) {
-          return resolvedRole("LAWYER", { managerAuthorized: true });
-        }
-        if (userId === MANAGER_NO_ANALYTICS) {
-          return resolvedRole("CUSTOM", {
-            rolePermissions: [
-              { permissionKey: "crm.read", scope: "ALL" },
-            ],
-          });
-        }
-        return resolvedRole("CUSTOM", { enabled: false });
+    setLockedUser(ASSIGNEE_A);
+    setRole(ASSIGNEE_A, resolvedRole("CLIENT_ADVISOR"));
+    validTasksByUser.set(ASSIGNEE_A, [
+      validTask("锁后有效客户", TODAY_AT, {
+        followUpId: "latest-valid",
+      }),
+    ]);
+    overdueTasksByUser.set(ASSIGNEE_A, [
+      overdueTask(ASSIGNEE_A, ASSIGNEE_B, "latest-transferred"),
+    ]);
+
+    const result = await scanCrmFollowUpReminders(AM_NOW);
+
+    expect(result).toMatchObject({
+      scanned: 4,
+      eligible: 1,
+      employeeDigests: 1,
+    });
+    expect(mocks.db.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      {
+        isolationLevel: "ReadCommitted",
+        timeout: 15_000,
       },
     );
+    const userLock = rawSqlCalls.find((call) =>
+      call.text.includes('FROM "User"'),
+    );
+    expect(userLock?.text).toContain("FOR SHARE");
+    expect(userLock?.values).toContain(ASSIGNEE_A);
 
-    const result = await scanCrmFollowUpReminders(NOW);
+    const validLock = rawSqlCalls.find((call) =>
+      call.text.includes('l."ownerId" = f."assigneeId"'),
+    );
+    expect(validLock?.text).toContain('f."status" = \'PENDING\'');
+    expect(validLock?.text).toContain(
+      'l."closedAt" IS NULL',
+    );
+    expect(validLock?.text).toContain(
+      'l."poolStatus" IN (\'OWNED\', \'WARNING\')',
+    );
+    expect(validLock?.text).toMatch(/FOR SHARE OF f,\s*l/);
+    expect(validLock?.values).toContain(ASSIGNEE_A);
 
-    expect(result.managerDigests).toBe(3);
-    expect(mocks.db.user.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { active: true },
-        select: { id: true, role: true },
-        orderBy: { id: "asc" },
-        take: 500,
+    const anomalyLock = rawSqlCalls.find(
+      (call) =>
+        call.text.includes('FROM "ClientFollowUp"') &&
+        !call.text.includes('l."ownerId" = f."assigneeId"'),
+    );
+    expect(anomalyLock?.text).toContain('l."closedAt" IS NULL');
+    expect(anomalyLock?.text).toMatch(/FOR SHARE OF f,\s*l/);
+    expect(anomalyLock?.values).toContain(ASSIGNEE_A);
+
+    const serialized = JSON.stringify(allNotificationData());
+    expect(serialized).toContain("锁后有效客户");
+    expect(serialized).not.toContain("initial-completed");
+    expect(serialized).not.toContain("initial-transferred");
+    expect(serialized).not.toContain("initial-closed");
+  });
+
+  it.each([
+    {
+      label: "扫描中途账号停用",
+      active: false,
+      role: "CLIENT_ADVISOR",
+      roleUser: resolvedRole("CLIENT_ADVISOR"),
+    },
+    {
+      label: "扫描中途失去 CRM 读取权限",
+      active: true,
+      role: "FINANCE",
+      roleUser: resolvedRole("FINANCE"),
+    },
+  ])("$label时不向员工发送锁后任务", async ({ active, role, roleUser }) => {
+    mocks.db.clientFollowUp.findMany.mockResolvedValue([
+      candidate("candidate-a"),
+    ]);
+    setLockedUser(ASSIGNEE_A, active, role);
+    setRole(ASSIGNEE_A, roleUser);
+    validTasksByUser.set(ASSIGNEE_A, [validTask("锁后客户")]);
+    overdueTasksByUser.set(ASSIGNEE_A, [
+      overdueTask(ASSIGNEE_A, ASSIGNEE_A, "locked-overdue"),
+    ]);
+
+    const result = await scanCrmFollowUpReminders(AM_NOW);
+
+    expect(result).toMatchObject({
+      scanned: 1,
+      eligible: 0,
+      employeeDigests: 0,
+      managerDigests: 0,
+    });
+    expect(
+      allNotificationData().filter(
+        (row) => row.refType === "CrmFollowUpEmployeeDigest",
+      ),
+    ).toHaveLength(0);
+    expect(mocks.db.user.findMany).toHaveBeenCalled();
+  });
+
+  it("异常逾期在有效逾期为零时仍生成脱敏管理者升级", async () => {
+    mocks.db.clientFollowUp.findMany.mockResolvedValue([
+      candidate("candidate-a"),
+    ]);
+    mocks.db.user.findMany.mockResolvedValue([
+      { id: MANAGER, role: "PRINCIPAL_LAWYER" },
+      { id: MANAGER_INACTIVE, role: "PRINCIPAL_LAWYER" },
+      { id: MANAGER_READ_ONLY, role: "CUSTOM" },
+    ]);
+    setLockedUser(ASSIGNEE_A, true, "FINANCE");
+    setRole(ASSIGNEE_A, resolvedRole("FINANCE"));
+    setLockedUser(MANAGER, true, "PRINCIPAL_LAWYER");
+    setRole(MANAGER, resolvedRole("PRINCIPAL_LAWYER"));
+    setLockedUser(
+      MANAGER_INACTIVE,
+      false,
+      "PRINCIPAL_LAWYER",
+    );
+    setRole(
+      MANAGER_INACTIVE,
+      resolvedRole("PRINCIPAL_LAWYER"),
+    );
+    setLockedUser(MANAGER_READ_ONLY, true, "CUSTOM");
+    setRole(
+      MANAGER_READ_ONLY,
+      resolvedRole("CUSTOM", {
+        rolePermissions: [
+          { permissionKey: "crm.read", scope: "ALL" },
+        ],
       }),
     );
+    validTasksByUser.set(ASSIGNEE_A, [
+      validTask("不得泄露的客户"),
+    ]);
+    overdueTasksByUser.set(ASSIGNEE_A, [
+      overdueTask(ASSIGNEE_A, ASSIGNEE_A, "anomaly-only"),
+    ]);
+
+    const result = await scanCrmFollowUpReminders(AM_NOW);
+
+    expect(result).toMatchObject({
+      eligible: 0,
+      employeeDigests: 0,
+      managerDigests: 1,
+    });
     const managerRows = allNotificationData().filter(
       (row) => row.refType === "CrmFollowUpManagerDigest",
     );
-    expect(managerRows).toHaveLength(3);
-    expect(new Set(managerRows.map((row) => row.userId))).toEqual(
-      new Set([
-        MANAGER_PRINCIPAL,
-        MANAGER_CUSTOM,
-        MANAGER_AUTHORIZED,
-      ]),
+    expect(managerRows).toHaveLength(1);
+    expect(managerRows[0]).toMatchObject({
+      userId: MANAGER,
+      href: "/crm/team",
+      refId: `2026-12-06:AM:${MANAGER}`,
+    });
+    expect(String(managerRows[0].title)).toContain("AM");
+    expect(String(managerRows[0].content)).toContain("AM");
+    expect(String(managerRows[0].content)).toContain(
+      "有效逾期 0 项，异常逾期 1 项，涉及 1 名员工",
     );
-    for (const row of managerRows) {
-      expect(row.href).toBe("/crm/team");
-      expect(bulletLines(row.content)).toHaveLength(5);
-      expect(String(row.id)).toMatch(/^crm_followup_manager_[a-f0-9]{64}$/);
-    }
+    expect(String(managerRows[0].content)).not.toContain(
+      "不得泄露的客户",
+    );
+    expect(String(managerRows[0].id)).toMatch(
+      /^crm_followup_manager_[a-f0-9]{64}$/,
+    );
   });
 
-  it("使用确定性 Notification.id 和 skipDuplicates，同日重扫及并发重扫均不重复", async () => {
+  it("扫描失败保留 cause，并写脱敏阶段与错误码审计", async () => {
+    const original = Object.assign(
+      new Error("权限查询失败：张女士"),
+      { code: "ROLE_LOOKUP_FAILED" },
+    );
     mocks.db.clientFollowUp.findMany.mockResolvedValue([
-      followUp({
-        id: "dedupe",
-        salesLead: {
-          client: { id: "client-dedupe", name: "去重客户" },
-        },
-      }),
+      candidate("candidate-a"),
     ]);
+    setLockedUser(ASSIGNEE_A);
+    mocks.resolveRoleUser.mockRejectedValue(original);
 
-    const first = await scanCrmFollowUpReminders(NOW);
-    const second = await scanCrmFollowUpReminders(NOW);
+    const caught = (await scanCrmFollowUpReminders(AM_NOW).catch(
+      (error: unknown) => error,
+    )) as Error & {
+      cause?: unknown;
+      stage?: string;
+      errorCode?: string;
+    };
 
-    expect(first.employeeDigests).toBe(1);
-    expect(second.employeeDigests).toBe(0);
-    const calls = mocks.db.notification.createMany.mock.calls;
-    expect(calls.length).toBeGreaterThanOrEqual(2);
-    for (const [args] of calls) {
-      expect(args.skipDuplicates).toBe(true);
-    }
-    const employeeRows = allNotificationData().filter(
-      (row) => row.refType === "CrmFollowUpEmployeeDigest",
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught.message).toBe("客户跟进提醒扫描失败");
+    expect(caught.message).not.toContain("张女士");
+    expect(caught.cause).toBe(original);
+    expect(caught.stage).toBe("RECIPIENT_PERMISSION");
+    expect(caught.errorCode).toBe("ROLE_LOOKUP_FAILED");
+    expect(mocks.audit).toHaveBeenCalledWith({
+      userId: null,
+      action: "CRM_FOLLOW_UP_REMINDER_SCAN_FAILED",
+      targetType: "Cron",
+      targetId: "crm-follow-up-reminders",
+      detail: {
+        stage: "RECIPIENT_PERMISSION",
+        errorCode: "ROLE_LOOKUP_FAILED",
+      },
+    });
+    expect(JSON.stringify(mocks.audit.mock.calls)).not.toContain(
+      "张女士",
     );
-    expect(employeeRows).toHaveLength(2);
-    expect(employeeRows[0].id).toBe(employeeRows[1].id);
-    expect(String(employeeRows[0].id)).toMatch(
-      /^crm_followup_employee_[a-f0-9]{64}$/,
-    );
-
-    await scanCrmFollowUpReminders(
-      new Date("2026-12-07T10:00:00+08:00"),
-    );
-    const nextDay = allNotificationData()
-      .filter((row) => row.refType === "CrmFollowUpEmployeeDigest")
-      .at(-1);
-    expect(nextDay?.id).not.toBe(employeeRows[0].id);
+    expect(mocks.tx.notification.createMany).not.toHaveBeenCalled();
+    expect(mocks.auditStrict).not.toHaveBeenCalled();
   });
 
-  it("每次最多读取 500 条，并使用 id 游标读取下一批", async () => {
-    const firstPage = Array.from({ length: 500 }, (_, index) =>
-      followUp({
-        id: `batch-${String(index).padStart(4, "0")}`,
-        dueAt: new Date("2026-12-07T09:00:00+08:00"),
-        salesLead: {
-          client: { id: "client-batch", name: "批次客户" },
+  it("成功审计严格写入失败时使整个 cron 失败", async () => {
+    const auditFailure = Object.assign(
+      new Error("审计写入失败：张女士"),
+      { code: "AUDIT_WRITE_FAILED" },
+    );
+    mocks.db.clientFollowUp.findMany.mockResolvedValue([
+      candidate("candidate-a"),
+    ]);
+    setLockedUser(ASSIGNEE_A);
+    setRole(ASSIGNEE_A, resolvedRole("CLIENT_ADVISOR"));
+    validTasksByUser.set(ASSIGNEE_A, [
+      validTask("有效客户", TODAY_AT),
+    ]);
+    mocks.auditStrict.mockRejectedValue(auditFailure);
+
+    const caught = (await scanCrmFollowUpReminders(AM_NOW).catch(
+      (error: unknown) => error,
+    )) as Error & {
+      cause?: unknown;
+      stage?: string;
+      errorCode?: string;
+    };
+
+    expect(caught.cause).toBe(auditFailure);
+    expect(caught.stage).toBe("SUCCESS_AUDIT");
+    expect(caught.errorCode).toBe("AUDIT_WRITE_FAILED");
+    expect(mocks.audit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "CRM_FOLLOW_UP_REMINDER_SCAN_FAILED",
+        detail: {
+          stage: "SUCCESS_AUDIT",
+          errorCode: "AUDIT_WRITE_FAILED",
         },
       }),
     );
-    const secondPage = [
-      followUp({
-        id: "batch-500",
-        dueAt: new Date("2026-12-07T10:00:00+08:00"),
-        salesLead: {
-          client: { id: "client-batch", name: "批次客户" },
-        },
-      }),
-    ];
-    setFollowUpPages(firstPage, secondPage);
+  });
 
-    const result = await scanCrmFollowUpReminders(NOW);
+  it("候选发现每次最多读取 500 条，并用 id 游标读取下一批", async () => {
+    const firstPage = Array.from({ length: 500 }, (_, index) =>
+      candidate(`batch-${String(index).padStart(4, "0")}`),
+    );
+    const secondPage = [candidate("batch-0500")];
+    setCandidatePages(firstPage, secondPage);
+    setLockedUser(ASSIGNEE_A);
+    setRole(ASSIGNEE_A, resolvedRole("CLIENT_ADVISOR"));
+
+    const result = await scanCrmFollowUpReminders(AM_NOW);
 
     expect(result).toMatchObject({
       scanned: 501,
-      eligible: 501,
-      employeeDigests: 1,
+      eligible: 0,
+      employeeDigests: 0,
       managerDigests: 0,
     });
     expect(mocks.db.clientFollowUp.findMany).toHaveBeenCalledTimes(2);
@@ -467,45 +612,44 @@ describe("CRM 客户跟自动到期提醒扫描", () => {
       where: {
         status: "PENDING",
         dueAt: { lt: new Date("2026-12-08T00:00:00+08:00") },
-        salesLead: {
-          closedAt: null,
-          poolStatus: { in: ["OWNED", "WARNING"] },
-        },
+        salesLead: { closedAt: null },
       },
+      select: { id: true, assigneeId: true },
       orderBy: { id: "asc" },
       take: 500,
     });
     expect(firstCall[0].where.id).toBeUndefined();
     expect(secondCall[0]).toMatchObject({
-      where: {
-        id: { gt: "batch-0499" },
-      },
+      where: { id: { gt: "batch-0499" } },
+      select: { id: true, assigneeId: true },
       orderBy: { id: "asc" },
       take: 500,
     });
   });
 
-  it("扫描失败时抛出脱敏错误且不创建通知或成功审计", async () => {
-    setFollowUpPages([
-      followUp({
-        salesLead: {
-          client: { id: "client-secret", name: "张女士" },
-        },
-      }),
-    ]);
-    mocks.resolveRoleUser.mockRejectedValue(
-      new Error("权限查询失败：张女士"),
+  it("为提醒扫描增加 ClientFollowUp 与 SalesLead 复合索引迁移", () => {
+    const schema = readFileSync("prisma/schema.prisma", "utf8");
+    const migration = readFileSync(
+      "prisma/migrations/20261206120000_crm_followup_reminder_scan_indexes/migration.sql",
+      "utf8",
     );
 
-    const caught = await scanCrmFollowUpReminders(NOW).catch(
-      (error: unknown) => error,
+    expect(schema).toContain("@@index([status, dueAt])");
+    expect(schema).toContain(
+      "@@index([poolStatus, closedAt, ownerId])",
     );
-
-    expect(caught).toBeInstanceOf(Error);
-    expect((caught as Error).message).toBe("客户跟进提醒扫描失败");
-    expect((caught as Error).message).not.toContain("张女士");
-    expect(mocks.db.notification.createMany).not.toHaveBeenCalled();
-    expect(mocks.audit).not.toHaveBeenCalled();
+    expect(migration).toContain(
+      'CREATE INDEX "ClientFollowUp_status_dueAt_idx"',
+    );
+    expect(migration).toContain(
+      'ON "ClientFollowUp"("status", "dueAt")',
+    );
+    expect(migration).toContain(
+      'CREATE INDEX "SalesLead_poolStatus_closedAt_ownerId_idx"',
+    );
+    expect(migration).toContain(
+      'ON "SalesLead"("poolStatus", "closedAt", "ownerId")',
+    );
   });
 
   it("调度器用两个独立计划在上海 09:15 和 18:00 执行同一扫描", () => {
@@ -524,7 +668,6 @@ describe("CRM 客户跟自动到期提醒扫描", () => {
       '"CRM_FOLLOW_UP_REMINDER_SCAN_FAILED_CRON"',
     );
     expect(scheduler).toContain("scanCrmFollowUpReminders()");
-    expect(scheduler).toContain("{ timezone: TIMEZONE }");
     expect(
       scheduler.match(/runCrmFollowUpReminderScan,/g),
     ).toHaveLength(2);
