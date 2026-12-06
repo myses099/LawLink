@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { signOut } from "next-auth/react";
 import {
   Archive,
+  ArrowRightLeft,
   Bot,
   Building2,
   ChevronRight,
@@ -55,6 +56,12 @@ export const adminNavigation: Array<{ label: string; items: AdminNavItem[] }> = 
     items: [
       { href: "/admin/reminders", label: "期限规则库", icon: Clock3 },
       { href: "/admin/crm-rules", label: "客户公海规则", icon: Waves },
+      {
+        href: "/admin/crm-pool-source",
+        label: "企业档案转公海",
+        icon: ArrowRightLeft,
+        adminOnly: true
+      },
       { href: "/admin/archive-policy", label: "归档制度", icon: Archive, adminOnly: true },
       { href: "/admin/document-templates", label: "文书模板", icon: FileText, adminOnly: true },
       { href: "/admin/templates", label: "阶段模板", icon: Layers, adminOnly: true },
