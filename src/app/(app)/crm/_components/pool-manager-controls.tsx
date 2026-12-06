@@ -94,6 +94,14 @@ export function PoolManagerControls({
   const selectedOwner = owners.find((owner) => owner.id === ownerId);
   const ownerRemaining = remainingFor(selectedOwner);
   const requestedQuantity = Number(quantity);
+  const hasRequestedQuantity =
+    Number.isInteger(requestedQuantity) && requestedQuantity > 0;
+  const previewCanAssign =
+    preview !== null &&
+    hasRequestedQuantity &&
+    preview.matchedCount >= requestedQuantity &&
+    (preview.remainingCapacity === null ||
+      preview.remainingCapacity >= requestedQuantity);
   const selectableLeads = leads.slice(0, MAX_SELECTED_ASSIGNMENT);
   const allSelected =
     selectableLeads.length > 0 &&
@@ -472,6 +480,10 @@ export function PoolManagerControls({
                   aria-label={`选择 ${lead.clientName}`}
                   checked={selectedIds.includes(lead.id)}
                   onChange={() => toggle(lead.id)}
+                  disabled={
+                    !selectedIds.includes(lead.id) &&
+                    selectedIds.length >= MAX_SELECTED_ASSIGNMENT
+                  }
                 />
                 <span className="truncate">{lead.clientName}</span>
               </label>
@@ -567,7 +579,11 @@ export function PoolManagerControls({
               : runPreview()
             : assignSelected())
         }
-        disabled={pending || owners.length === 0}
+        disabled={
+          pending ||
+          owners.length === 0 ||
+          (mode === "QUANTITY" && preview !== null && !previewCanAssign)
+        }
         className="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-[9px] bg-[var(--navy)] text-sm font-medium text-white disabled:opacity-50 sm:w-auto sm:px-5"
       >
         {pending ? (
@@ -584,12 +600,12 @@ export function PoolManagerControls({
             : mode === "QUANTITY"
               ? preview
                 ? `确认分配 ${
-                    Number.isInteger(requestedQuantity)
+                    hasRequestedQuantity
                       ? requestedQuantity
                       : ""
                   } 条`
                 : `预览 ${
-                    Number.isInteger(requestedQuantity)
+                    hasRequestedQuantity
                       ? requestedQuantity
                       : ""
                   } 条`

@@ -219,4 +219,45 @@ describe("公海管理者批量分配", () => {
       }),
     );
   });
+
+  it("筛选结果不足请求数量时禁用确认分配", async () => {
+    mocks.previewPoolQuantityAssignment.mockResolvedValue({
+      ok: true,
+      matchedCount: 400,
+      activeCount: 20,
+      capacity: 1000,
+      remainingCapacity: 980,
+      assignableCount: 400,
+    });
+
+    render(
+      <PoolManagerControls
+        availableCount={1200}
+        leads={[]}
+        owners={[
+          {
+            id: "cmcrmuser0000000000000002",
+            name: "销售乙",
+            activeLeadCount: 20,
+            capacity: 1000,
+          },
+        ]}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("分配数量"), {
+      target: { value: "500" },
+    });
+    fireEvent.change(screen.getByLabelText("分配给"), {
+      target: { value: "cmcrmuser0000000000000002" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "预览 500 条" }));
+
+    expect(
+      await screen.findByText("当前条件最多可分配 400 条，少于请求的 500 条"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "确认分配 500 条" }),
+    ).toBeDisabled();
+  });
 });
