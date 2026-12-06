@@ -96,7 +96,7 @@ LawLink 面向独立律师、小团队和小型律所，采用 MIT 协议，开�
 1. 执行 `prisma/upgrade/v1_3_x_to_v1_4_0.sql`，遇错即停。
 2. `npx prisma migrate resolve --applied 0_init`
 3. `npx prisma migrate resolve --applied 20260921000004_archive_borrow`
-4. `npx prisma migrate deploy`，随后检查迁移状态。
+4. `node scripts/prisma-migrate-deploy.mjs`，随后检查迁移状态。
 
 完整命令、前提及历史财务处理请见[升级指南](https://github.com/lawflow-boop/LawLink/blob/v2.0.0/docs/RELEASE-GUIDE-v1.3.md)。**已有 RC1 新库不重复执行 1.3.x 增量 SQL**，按[2.0 使用指南](https://github.com/lawflow-boop/LawLink/blob/v2.0.0/docs/RELEASE-GUIDE-v2.md)处理。1.0–1.2 不在此次增量升级实测范围内。
 

@@ -760,7 +760,9 @@ describe("NAS 部署契约", () => {
     const readme = await fs.readFile(readmePath, "utf8");
 
     expect(readme).toContain("scripts/init.sh");
-    expect(readme).toContain("npx prisma migrate deploy");
+    expect(readme).toContain(
+      "node scripts/prisma-migrate-deploy.mjs",
+    );
     expect(readme).toContain("npx prisma db seed");
     expect(readme).toContain("STORAGE_ENCRYPTION_KEY");
     expect(readme).toContain("openssl rand -base64 32");

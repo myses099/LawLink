@@ -319,10 +319,10 @@ sudo docker compose build app
 ### 3. 创建数据库表
 
 ```bash
-sudo docker compose run --rm app npx prisma migrate deploy
+sudo docker compose run --rm app node scripts/prisma-migrate-deploy.mjs
 ```
 
-成功标准：看到迁移已经应用完成，且没有红色错误。
+成功标准：看到迁移已经应用完成、并发索引校验通过，且没有红色错误。不要绕过 wrapper 直接运行裸 `prisma migrate deploy`。
 
 ### 4. 创建初始管理员和基础数据
 

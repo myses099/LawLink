@@ -25,7 +25,8 @@ describe("Prisma 迁移与并发索引部署 wrapper", () => {
     expect(wrapper).toMatch(/\.sort\s*\(/);
     expect(wrapper).toContain("options");
     expect(wrapper).toContain("lock_timeout=5s");
-    expect(wrapper).toContain("for (const [index, statement]");
+    expect(wrapper).toContain("for (const [index, definition]");
+    expect(wrapper).toContain("ensureConcurrentIndex");
     expect(wrapper).toContain("DATABASE_URL");
     expect(wrapper).toContain("redactDatabaseOutput");
     expect(wrapper).not.toMatch(
@@ -109,6 +110,29 @@ describe("Prisma 迁移与并发索引部署 wrapper", () => {
     expect(counterRunner).toContain(
       "childEnv.TEST_DATABASE_URL = testDatabaseUrl",
     );
+  });
+
+  it("正式安装与升级文档统一使用 wrapper", async () => {
+    const currentDocs = [
+      "README.md",
+      "CONTRIBUTING.md",
+      "deploy/nas/README.md",
+      "docs/OPERATIONS.md",
+      "docs/CLOUD-SERVER-INSTALLATION-GUIDE.md",
+      "docs/RELEASE-GUIDE-v1.3.md",
+      "docs/RELEASE-NOTES-v2.0.0.md",
+      "docs/verification/2026-12-04-sales-customer-release-handoff.md",
+    ];
+
+    for (const relativePath of currentDocs) {
+      const source = await read(relativePath);
+      expect(source, relativePath).not.toMatch(
+        /^\s*(?:sudo\s+)?(?:docker compose[^\n]*\s+)?npx prisma migrate deploy\s*$/m,
+      );
+      expect(source, relativePath).toContain(
+        "scripts/prisma-migrate-deploy.mjs",
+      );
+    }
   });
 
 });

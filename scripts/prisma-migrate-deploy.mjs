@@ -4,9 +4,11 @@ import { spawn } from "node:child_process";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import prismaPackage from "@prisma/client";
 import { databaseUrlSecrets } from "./support/counter-test-runner.mjs";
 import { redactDatabaseOutput } from "./support/redact-database-output.mjs";
 
+const { PrismaClient } = prismaPackage;
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
@@ -24,6 +26,46 @@ const knownSecrets = databaseUrlSecrets([
   process.env.DATABASE_URL ?? "",
   process.env.PGPASSWORD ?? "",
 ]);
+const INDEX_STATE_SQL = `
+  SELECT
+    index_ns.nspname AS "schemaName",
+    current_schema() AS "currentSchema",
+    table_class.relname AS "tableName",
+    index_class.relname AS "indexName",
+    index_catalog.indisvalid AS "indisvalid",
+    index_catalog.indisready AS "indisready",
+    index_catalog.indisunique AS "indisunique",
+    index_catalog.indnkeyatts::int AS "keyCount",
+    access_method.amname AS "accessMethod",
+    ARRAY(
+      SELECT pg_get_indexdef(
+        index_catalog.indexrelid,
+        key_position,
+        true
+      )
+      FROM generate_series(
+        1,
+        index_catalog.indnkeyatts
+      ) AS key_position
+      ORDER BY key_position
+    ) AS "keyDefinitions",
+    pg_get_expr(
+      index_catalog.indpred,
+      index_catalog.indrelid
+    ) AS "predicate"
+  FROM pg_catalog.pg_class AS index_class
+  INNER JOIN pg_catalog.pg_namespace AS index_ns
+    ON index_ns.oid = index_class.relnamespace
+  INNER JOIN pg_catalog.pg_index AS index_catalog
+    ON index_catalog.indexrelid = index_class.oid
+  INNER JOIN pg_catalog.pg_class AS table_class
+    ON table_class.oid = index_catalog.indrelid
+  INNER JOIN pg_catalog.pg_am AS access_method
+    ON access_method.oid = index_class.relam
+  WHERE index_ns.nspname = current_schema()
+    AND index_class.relname = $1
+  LIMIT 2
+`;
 
 function parseSchemaArgument(argv) {
   let schemaPath = "prisma/schema.prisma";
@@ -112,7 +154,7 @@ function databaseUrlWithLockTimeout(rawUrl) {
   return url.toString();
 }
 
-function concurrentIndexStatements(sql, fileName) {
+export function parseConcurrentIndexStatements(sql, fileName) {
   const withoutComments = sql
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/--[^\r\n]*/g, " ");
@@ -123,20 +165,125 @@ function concurrentIndexStatements(sql, fileName) {
   const lockTimeout = statements.some((statement) =>
     /^SET\s+lock_timeout\s*=\s*'5s'$/i.test(statement),
   );
-  const indexes = statements.filter((statement) =>
-    /^CREATE INDEX CONCURRENTLY IF NOT EXISTS\b/i.test(statement),
-  );
-  const unsupported = statements.filter(
-    (statement) =>
-      !/^SET\s+lock_timeout\s*=\s*'5s'$/i.test(statement) &&
-      !/^CREATE INDEX CONCURRENTLY IF NOT EXISTS\b/i.test(statement),
-  );
-  if (!lockTimeout || indexes.length === 0 || unsupported.length > 0) {
+  const definitions = [];
+  const unsupported = [];
+  for (const statement of statements) {
+    if (/^SET\s+lock_timeout\s*=\s*'5s'$/i.test(statement)) {
+      continue;
+    }
+    const match = statement.match(
+      /^CREATE INDEX CONCURRENTLY IF NOT EXISTS\s+"([^"]+)"\s+ON\s+"([^"]+)"\s*\(([\s\S]+)\)$/i,
+    );
+    if (!match) {
+      unsupported.push(statement);
+      continue;
+    }
+    const columns = match[3].split(",").map((column) => column.trim());
+    if (
+      columns.length === 0 ||
+      columns.some((column) => !/^"[^"]+"$/.test(column))
+    ) {
+      unsupported.push(statement);
+      continue;
+    }
+    definitions.push({
+      indexName: match[1],
+      schemaName: null,
+      tableName: match[2],
+      columns: columns.map((column) => column.slice(1, -1)),
+      statement,
+    });
+  }
+  if (!lockTimeout || definitions.length === 0 || unsupported.length > 0) {
     throw new Error(
       `${fileName} 必须只含 SET lock_timeout 与 CREATE INDEX CONCURRENTLY IF NOT EXISTS`,
     );
   }
-  return indexes;
+  return definitions;
+}
+
+function quoteSqlIdentifier(value) {
+  return `"${String(value).replace(/"/g, '""')}"`;
+}
+
+function normalizedKeyDefinition(value) {
+  const text = String(value).trim();
+  if (text.startsWith('"') && text.endsWith('"')) {
+    return text.slice(1, -1).replace(/""/g, '"');
+  }
+  return text;
+}
+
+export function indexDefinitionMatches(row, definition) {
+  return Boolean(
+    row &&
+      row.schemaName === row.currentSchema &&
+      row.tableName === definition.tableName &&
+      row.indexName === definition.indexName &&
+      row.indisunique === false &&
+      row.keyCount === definition.columns.length &&
+      row.accessMethod === "btree" &&
+      row.predicate == null &&
+      Array.isArray(row.keyDefinitions) &&
+      row.keyDefinitions.length === definition.columns.length &&
+      row.keyDefinitions.every(
+        (key, index) =>
+          normalizedKeyDefinition(key) === definition.columns[index],
+      ),
+  );
+}
+
+async function readIndexState(prisma, definition) {
+  const rows = await prisma.$queryRawUnsafe(
+    INDEX_STATE_SQL,
+    definition.indexName,
+  );
+  if (rows.length > 1) {
+    throw new Error(`索引 ${definition.indexName} 在 current_schema 中重复`);
+  }
+  return rows[0] ?? null;
+}
+
+export async function ensureConcurrentIndex(input) {
+  const state = await readIndexState(input.prisma, input.definition);
+  if (state) {
+    const ready = state.indisvalid === true && state.indisready === true;
+    if (ready && indexDefinitionMatches(state, input.definition)) {
+      return "SKIPPED";
+    }
+    if (ready) {
+      throw new Error(
+        `索引定义不匹配：${input.definition.indexName}`,
+      );
+    }
+    await input.executeDbStatement(
+      `DROP INDEX CONCURRENTLY IF EXISTS ${quoteSqlIdentifier(
+        state.schemaName,
+      )}.${quoteSqlIdentifier(input.definition.indexName)};`,
+    );
+  }
+
+  await input.executeDbStatement(`${input.definition.statement};`);
+  const verified = await readIndexState(input.prisma, input.definition);
+  if (!verified) {
+    throw new Error(
+      `CREATE 后未找到索引：${input.definition.indexName}`,
+    );
+  }
+  if (
+    verified.indisvalid !== true ||
+    verified.indisready !== true
+  ) {
+    throw new Error(
+      `CREATE 后索引未达到 indisvalid + indisready：${input.definition.indexName}`,
+    );
+  }
+  if (!indexDefinitionMatches(verified, input.definition)) {
+    throw new Error(
+      `CREATE 后索引定义不匹配：${input.definition.indexName}`,
+    );
+  }
+  return state ? "RECREATED" : "CREATED";
 }
 
 async function main() {
@@ -173,43 +320,66 @@ async function main() {
     throw new Error(`未找到并发索引 SQL：${concurrentIndexDir}`);
   }
 
-  for (const fileName of indexFiles) {
-    const filePath = path.join(concurrentIndexDir, fileName);
-    const sql = await readFile(filePath, "utf8");
-    const statements = concurrentIndexStatements(sql, fileName);
-    console.log(
-      `[prisma-migrate-deploy] applying concurrent indexes: ${fileName}`,
-    );
-    for (const [index, statement] of statements.entries()) {
+  const prisma = new PrismaClient();
+  try {
+    for (const fileName of indexFiles) {
+      const filePath = path.join(concurrentIndexDir, fileName);
+      const sql = await readFile(filePath, "utf8");
+      const definitions = parseConcurrentIndexStatements(
+        sql,
+        fileName,
+      );
       console.log(
-        `[prisma-migrate-deploy] ${fileName} statement ${index + 1}/${statements.length}`,
+        `[prisma-migrate-deploy] verifying concurrent indexes: ${fileName}`,
       );
-      const code = await runPrisma(
-        [
-          "db",
-          "execute",
-          "--stdin",
-          `--schema=${schemaPath}`,
-        ],
-        `${statement};`,
-        concurrentIndexEnv,
-      );
-      if (code !== 0) {
-        throw new Error(
-          `Prisma db execute ${fileName} statement ${index + 1} 退出码 ${code}`,
+      for (const [index, definition] of definitions.entries()) {
+        const result = await ensureConcurrentIndex({
+          prisma,
+          definition,
+          async executeDbStatement(statement) {
+            const code = await runPrisma(
+              [
+                "db",
+                "execute",
+                "--stdin",
+                `--schema=${schemaPath}`,
+              ],
+              statement,
+              concurrentIndexEnv,
+            );
+            if (code !== 0) {
+              throw new Error(
+                `Prisma db execute ${fileName} index ${index + 1} 退出码 ${code}`,
+              );
+            }
+          },
+        });
+        console.log(
+          `[prisma-migrate-deploy] ${definition.indexName}: ${result}`,
         );
       }
     }
+  } finally {
+    await prisma.$disconnect();
   }
 }
 
-try {
-  await main();
-} catch (error) {
-  console.error(
-    `[prisma-migrate-deploy] ${
-      error instanceof Error ? error.message : String(error)
-    }`,
-  );
-  process.exitCode = 1;
+const isEntrypoint =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isEntrypoint) {
+  try {
+    await main();
+  } catch (error) {
+    console.error(
+      redactDatabaseOutput(
+        `[prisma-migrate-deploy] ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        knownSecrets,
+      ),
+    );
+    process.exitCode = 1;
+  }
 }

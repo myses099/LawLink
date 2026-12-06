@@ -38,7 +38,7 @@ LawLink 是面向独立律师、小团队和中小律所的开源、自部署案
 ## 安装与升级
 
 - **云服务器安装**：按[安装指南](./docs/CLOUD-SERVER-INSTALLATION-GUIDE.md)配置端口、HTTPS、初始化和备份。基础 Compose 文件是开发起点，不是完成生产配置的一键部署。
-- **已有 1.3.x 部署**：按[升级指南](./docs/RELEASE-GUIDE-v1.3.md)执行增量 SQL → 标记 `0_init` → 标记 `20260921000004_archive_borrow` → `migrate deploy`。先备份、停止写入、在副本演练；不要沿用 RC1 前的两步说明。
+- **已有 1.3.x 部署**：按[升级指南](./docs/RELEASE-GUIDE-v1.3.md)执行增量 SQL → 标记 `0_init` → 标记 `20260921000004_archive_borrow` → 运行统一迁移 wrapper。先备份、停止写入、在副本演练；不要沿用 RC1 前的两步说明。
 - **首次登录**：先设置独立账号、岗位、团队、审批权限和归档制度。完整步骤见[首次配置清单](./docs/RELEASE-GUIDE-v2.md#首次登录后的配置顺序)。
 - **版本选择**：部署固定版本标签。`main` 可能继续演进，不能以今天的分支内容推断旧标签包含的功能。
 
@@ -65,10 +65,12 @@ openssl rand -base64 32
 docker compose up -d db
 npm ci
 npm run prisma:generate
-npx prisma migrate deploy
+node scripts/prisma-migrate-deploy.mjs
 npx prisma db seed
 npm run dev
 ```
+
+迁移 wrapper 会先执行 Prisma 记账，再在事务外校验或创建并发索引；不要直接运行裸 `prisma migrate deploy`。
 
 打开 [本地登录页](http://localhost:3000/login)，用首次 seed 时设置的账号登录。模板中的 `admin@lawlink.local` / `ChangeMe!2026` 仅供本地试用；公开部署前须更换。已有账号不会因修改 `.env` 或重跑 seed 而改密码；不要用清空数据库的方式处理忘记密码。
 

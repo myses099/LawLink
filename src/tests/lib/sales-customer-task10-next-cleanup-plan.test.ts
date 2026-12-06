@@ -123,10 +123,10 @@ describe("Task10 Next 生成目录清理计划", () => {
     expect(currentImageBlock).toContain("CURRENT_KNOWN_GOOD_TAG_STATUS='unverified'");
 
     const migrationBlock = releaseShellBlockContaining(
-      "npx prisma migrate deploy",
+      "node scripts/prisma-migrate-deploy.mjs",
     );
     const migrationIndex = migrationBlock.indexOf(
-      "npx prisma migrate deploy",
+      "node scripts/prisma-migrate-deploy.mjs",
     );
     const statusIndex = migrationBlock.indexOf(
       "npx prisma migrate status",

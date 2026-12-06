@@ -125,7 +125,7 @@ sh scripts/init.sh
 
 1. 使用 `docker compose ... config --quiet` 静默校验配置，不输出展开后的环境变量。
 2. 运行一次性 `init` 服务，执行 `node /app/deploy/validate-nas-env.mjs`。
-3. 执行 `npx prisma migrate deploy`。
+3. 执行 `node scripts/prisma-migrate-deploy.mjs`：先由 Prisma 记账，再在事务外校验或创建并发索引。不要直接运行裸 `prisma migrate deploy`。
 4. 执行 `npx prisma db seed`，创建初始超级管理员和 base 数据。
 5. 执行 `docker compose ... up -d --wait` 启动并等待 db、app 与 Caddy 全部 healthy。
 

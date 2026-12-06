@@ -359,7 +359,7 @@ test -s "${BACKUP_DIR}/postgres.list"
 
 ### b. 在部署新应用前执行前向迁移
 
-使用用户提供的新镜像运行且仅运行 `prisma migrate deploy`。禁止先切换 app，禁止
+使用用户提供的新镜像运行统一迁移 wrapper：先完成 Prisma 记账，再执行事务外并发索引。禁止先切换 app，禁止
 运行会展开并打印数据库 URL 的 Compose 配置输出：
 
 ```sh
@@ -382,7 +382,7 @@ fi
 LAWLINK_IMAGE="$NEW_IMAGE_REFERENCE" \
   docker compose --env-file .env -f compose.yaml -f compose.init.yaml \
   --profile init run --rm --no-deps -T init \
-  sh -lc 'npx prisma migrate deploy' \
+  sh -lc 'node scripts/prisma-migrate-deploy.mjs' \
   > "$MIGRATION_DEPLOY_LOG" 2>&1
 chmod 600 "$MIGRATION_DEPLOY_LOG"
 test -s "$MIGRATION_DEPLOY_LOG"
@@ -427,7 +427,7 @@ printf '%s\n' "$VERIFICATION_ROWS" |
 ```
 
 该命令在 `init` 服务内使用生产 `DATABASE_URL`，但不会让新应用接流量，也不会执行
-`seed`。迁移和其后所有验证位于同一 fail-fast 块：`migrate deploy` 失败会立即退出，
+`seed`。迁移和其后所有验证位于同一 fail-fast 块：wrapper 任一步骤失败会立即退出，
 不会执行 status、列查询或切换 app。列缺失、迁移未完成、status 非零、查询报错或
 任一枚举断言失败时停止，不进入部署块。不要通过删除迁移记录、改成 `db push` 或
 跳过失败迁移继续。

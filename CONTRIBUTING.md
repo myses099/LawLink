@@ -33,7 +33,7 @@ cp .env.example .env
 npm ci
 docker compose up -d db
 npm run prisma:generate
-npx prisma migrate deploy
+node scripts/prisma-migrate-deploy.mjs
 npx prisma db seed
 npm run dev
 ```

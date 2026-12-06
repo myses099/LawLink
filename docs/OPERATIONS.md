@@ -68,10 +68,10 @@ docker compose build app
 docker compose up -d app
 
 # 3) 应用数据库迁移（容器启动后执行，或进入容器）
-docker compose exec app npx prisma migrate deploy
+docker compose exec app node scripts/prisma-migrate-deploy.mjs
 ```
 
-**先看迁移说明**：每次升级前阅读版本说明中列出的迁移名。涉及 Schema 变更的版本，迁移不可跳过、不可重复执行（已执行的迁移数据库会自动跳过）。`migrate deploy` 是生产唯一正确的迁移命令，**永远不要**在生产使用 `migrate dev` 或 `prisma db push`。
+**先看迁移说明**：每次升级前阅读版本说明中列出的迁移名。涉及 Schema 变更的版本，迁移不可跳过、不可重复执行（已执行的迁移数据库会自动跳过）。`node scripts/prisma-migrate-deploy.mjs` 是生产唯一正确的迁移入口，会在 Prisma 记账后执行并发索引；**永远不要**在生产绕过 wrapper 直接运行 `migrate deploy`，也不要使用 `migrate dev` 或 `prisma db push`。
 
 ### 2.2 回退
 

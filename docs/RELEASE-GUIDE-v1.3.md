@@ -58,7 +58,7 @@
 
 | 场景 | 影响 |
 |---|---|
-| **全新安装** | `prisma migrate deploy` 正常跑通（含守卫恢复迁移） |
+| **全新安装** | 统一迁移 wrapper 正常跑通（含守卫恢复迁移与事务外并发索引） |
 | **既有 v1.3.x 部署升级** | **必须执行增量脚本 + 两次手工标记**，只做标记会失败（见下） |
 | 业务数据 | 无表级删除；新增必填列由脚本按固定规则回填（见下） |
 
@@ -82,11 +82,13 @@ npx prisma migrate resolve --applied 20260921000004_archive_borrow
 
 # 4. 正常部署（自动应用 20260921000005_restore_db_guards：恢复审计防删、
 #    事项责任、财务余额等数据库层守卫——这些对象 Prisma 基线无法表达）
-npx prisma migrate deploy
+node scripts/prisma-migrate-deploy.mjs
 
 # 5. 确认无待办
 npx prisma migrate status      # 期望：Database schema is up to date!
 ```
+
+wrapper 在 Prisma 迁移记账后执行并发索引；不要直接运行裸 `prisma migrate deploy`。
 
 ### 增量脚本的回填规则
 
