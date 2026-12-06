@@ -65,6 +65,11 @@ describe("企业档案转公海后台", () => {
   it("提供快捷数量并按筛选条件预览", async () => {
     render(<EnterprisePoolBridgeView />);
 
+    expect(
+      screen.getByText(
+        "自动同步已开启，每 5 分钟最多补齐 300 条",
+      ),
+    ).toBeVisible();
     expect(screen.getByRole("button", { name: "100 条" })).toBeVisible();
     expect(screen.getByRole("button", { name: "500 条" })).toBeVisible();
     fireEvent.change(screen.getByLabelText("转入数量"), {
@@ -92,6 +97,21 @@ describe("企业档案转公海后台", () => {
     );
     expect(await screen.findByText("可转入 500 条")).toBeVisible();
     expect(screen.getByText("永久禁呼跳过 2 条")).toBeVisible();
+  });
+
+  it("自动同步关闭时提示使用立即同步", () => {
+    render(
+      <EnterprisePoolBridgeView
+        autoSyncEnabled={false}
+        autoSyncMaxPerRun={300}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        "自动同步已关闭，可使用下方立即同步手动补齐",
+      ),
+    ).toBeVisible();
   });
 
   it("确认后每批 100 条执行并显示累计进度", async () => {

@@ -58,7 +58,7 @@ export const adminNavigation: Array<{ label: string; items: AdminNavItem[] }> = 
       { href: "/admin/crm-rules", label: "客户公海规则", icon: Waves },
       {
         href: "/admin/crm-pool-source",
-        label: "企业档案转公海",
+        label: "企业档案自动同步",
         icon: ArrowRightLeft,
         adminOnly: true
       },

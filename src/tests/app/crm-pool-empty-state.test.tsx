@@ -7,7 +7,7 @@ describe("公海空状态", () => {
     render(<CrmPoolEmptyState canBridge />);
 
     expect(
-      screen.getByRole("link", { name: "从企业档案补充" }),
+      screen.getByRole("link", { name: "自动同步状态" }),
     ).toHaveAttribute("href", "/admin/crm-pool-source");
   });
 
@@ -15,7 +15,7 @@ describe("公海空状态", () => {
     render(<CrmPoolEmptyState canBridge={false} />);
 
     expect(
-      screen.queryByRole("link", { name: "从企业档案补充" }),
+      screen.queryByRole("link", { name: "自动同步状态" }),
     ).not.toBeInTheDocument();
   });
 });

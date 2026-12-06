@@ -115,7 +115,7 @@ export default async function CrmPoolPage() {
             className="inline-flex min-h-11 items-center justify-center gap-2 rounded-[9px] border border-[var(--bd-default)] bg-card px-4 text-sm font-medium text-foreground"
           >
             <ArrowRightLeft aria-hidden="true" size={15} />
-            从企业档案补充
+            自动同步状态
           </Link>
         ) : null}
       </header>

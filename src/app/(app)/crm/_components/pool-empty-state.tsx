@@ -17,7 +17,7 @@ export function CrmPoolEmptyState({
         当前公海没有客户
       </p>
       <p className="mt-1 text-xs text-[var(--t-muted)]">
-        逾期未跟进客户会按规则自动流入这里，也可以从企业档案补充。
+        逾期未跟进客户会按规则流入这里，企业档案库也会定时自动同步。
       </p>
       {canBridge ? (
         <Link
@@ -25,7 +25,7 @@ export function CrmPoolEmptyState({
           className="mt-4 inline-flex min-h-11 items-center justify-center gap-2 rounded-[9px] border border-[var(--bd-default)] bg-card px-4 text-sm font-medium text-foreground"
         >
           <ArrowRightLeft aria-hidden="true" size={15} />
-          从企业档案补充
+          自动同步状态
         </Link>
       ) : null}
     </div>

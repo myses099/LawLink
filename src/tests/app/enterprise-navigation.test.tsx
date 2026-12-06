@@ -36,10 +36,10 @@ describe("企业档案导航", () => {
     );
   });
 
-  it("后台导航只向超级管理员显示企业档案转公海入口", () => {
+  it("后台导航只向超级管理员显示企业档案自动同步入口", () => {
     const item = adminNavigation
       .flatMap((group) => group.items)
-      .find((entry) => entry.label === "企业档案转公海");
+      .find((entry) => entry.label === "企业档案自动同步");
     expect(item).toMatchObject({
       href: "/admin/crm-pool-source",
       adminOnly: true,

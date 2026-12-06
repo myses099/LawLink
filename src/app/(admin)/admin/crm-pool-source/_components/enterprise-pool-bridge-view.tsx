@@ -6,6 +6,7 @@ import {
   Building2,
   Eye,
   LoaderCircle,
+  RefreshCw,
   Search,
   Send,
 } from "lucide-react";
@@ -35,7 +36,13 @@ function optionalValue(value: string) {
   return trimmed || undefined;
 }
 
-export function EnterprisePoolBridgeView() {
+export function EnterprisePoolBridgeView({
+  autoSyncEnabled = true,
+  autoSyncMaxPerRun = 300,
+}: {
+  autoSyncEnabled?: boolean;
+  autoSyncMaxPerRun?: number;
+} = {}) {
   const router = useRouter();
   const [quantity, setQuantity] = useState("");
   const [query, setQuery] = useState("");
@@ -171,6 +178,30 @@ export function EnterprisePoolBridgeView() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-4">
+      <div
+        className={`flex items-start gap-3 rounded-[12px] border p-3 ${
+          autoSyncEnabled
+            ? "border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)]"
+            : "border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)]"
+        }`}
+      >
+        <RefreshCw
+          aria-hidden="true"
+          className={autoSyncEnabled ? "mt-0.5 animate-none" : "mt-0.5"}
+          size={17}
+        />
+        <div>
+          <p className="text-sm font-semibold">
+            {autoSyncEnabled
+              ? `自动同步已开启，每 5 分钟最多补齐 ${autoSyncMaxPerRun} 条`
+              : "自动同步已关闭，可使用下方立即同步手动补齐"}
+          </p>
+          <p className="mt-1 text-xs leading-5">
+            系统按最近导入优先自动转入尚未建档企业，已有客户和永久禁呼企业会持续跳过。
+          </p>
+        </div>
+      </div>
+
       <section className="rounded-[14px] border border-[var(--bd-default)] bg-card p-4">
         <div className="flex items-start gap-3">
           <span className="rounded-[10px] bg-[var(--teal-soft)] p-2 text-[var(--teal)]">
@@ -178,11 +209,11 @@ export function EnterprisePoolBridgeView() {
           </span>
           <div>
             <h2 className="text-sm font-semibold text-foreground">
-              从未建档企业补充公海
+              立即同步与筛选补齐
             </h2>
             <p className="mt-1 text-xs leading-5 text-[var(--t-muted)]">
-              已有客户、已成交或永久禁呼企业会自动跳过。系统每批处理 100
-              条，中断后重新执行会从剩余企业继续。
+              日常无需操作；下方用于指定筛选条件后立即补齐。系统每批处理
+              100 条，中断后重新执行会从剩余企业继续。
             </p>
           </div>
         </div>

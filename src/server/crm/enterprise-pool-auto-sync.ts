@@ -63,7 +63,7 @@ function clampBatchLimit(value: number) {
 
 export function resolveEnterprisePoolAutoSyncBatchLimit(
   input: number | undefined,
-  env: AutoSyncEnv,
+  env: AutoSyncEnv = process.env as AutoSyncEnv,
 ) {
   if (input !== undefined) return clampBatchLimit(input);
   const fromEnv = Number(
