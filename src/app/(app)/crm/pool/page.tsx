@@ -109,6 +109,7 @@ export default async function CrmPoolPage() {
             id: lead.id,
             clientName: lead.client.name,
           }))}
+          availableCount={leads.length}
           owners={ownerOptions}
         />
       ) : null}
