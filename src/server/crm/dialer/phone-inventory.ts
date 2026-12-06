@@ -267,7 +267,7 @@ export async function syncPhoneInventoryForClientTx(
       enterpriseArchive: {
         select: {
           phones: {
-            orderBy: [{ kind: "desc" }, { sourceIndex: "asc" }, { id: "asc" }],
+            orderBy: [{ kind: "asc" }, { sourceIndex: "asc" }, { id: "asc" }],
             select: { encryptedValue: true },
           },
         },
