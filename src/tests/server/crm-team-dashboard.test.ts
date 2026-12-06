@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -8,12 +9,10 @@ const mocks = vi.hoisted(() => ({
     salesLead: {
       groupBy: vi.fn(),
     },
-    clientFollowUp: {
-      findMany: vi.fn(),
-    },
     clientActivity: {
       groupBy: vi.fn(),
     },
+    $queryRaw: vi.fn(),
   },
 }));
 
@@ -31,6 +30,11 @@ const OWNER_A = "owner-a";
 const OWNER_B = "owner-b";
 const OWNER_C = "owner-c";
 
+type RawSql = {
+  text: string;
+  values: unknown[];
+};
+
 function range() {
   return {
     from: "2026-12-01T00:00:00+08:00",
@@ -42,10 +46,22 @@ function owner(id: string, name: string) {
   return { id, name };
 }
 
-function followUp(input: {
+function metric(input: {
+  ownerId: string;
+  overdueCount?: number;
+  dueTodayCount?: number;
+}) {
+  return {
+    ownerId: input.ownerId,
+    overdueCount: input.overdueCount ?? 0,
+    dueTodayCount: input.dueTodayCount ?? 0,
+  };
+}
+
+function warningRow(input: {
   id: string;
-  assigneeId: string;
-  assigneeName: string;
+  ownerId: string;
+  ownerName: string;
   dueAt: string;
   clientName: string;
   intentLevel?: "A" | "B" | "C" | null;
@@ -53,20 +69,30 @@ function followUp(input: {
 }) {
   return {
     id: input.id,
-    assigneeId: input.assigneeId,
-    type: input.type ?? "CALL",
-    title: `${input.clientName}跟进`,
+    ownerId: input.ownerId,
+    ownerName: input.ownerName,
+    followUpType: input.type ?? "CALL",
+    followUpTitle: `${input.clientName}跟进`,
     dueAt: new Date(input.dueAt),
-    assignee: { name: input.assigneeName },
-    salesLead: {
-      id: `lead-${input.id}`,
-      intentLevel: input.intentLevel ?? null,
-      client: {
-        id: `client-${input.id}`,
-        name: input.clientName,
-      },
-    },
+    leadId: `lead-${input.id}`,
+    intentLevel: input.intentLevel ?? null,
+    clientName: input.clientName,
   };
+}
+
+function rawSqlAt(index: number): RawSql {
+  return mocks.prisma.$queryRaw.mock.calls[index][0] as RawSql;
+}
+
+function mockRawQueries(input: {
+  metrics?: ReturnType<typeof metric>[];
+  warnings?: ReturnType<typeof warningRow>[];
+}) {
+  mocks.prisma.$queryRaw.mockImplementation(async (query: RawSql) =>
+    query.text.includes("COUNT(*) FILTER")
+      ? (input.metrics ?? [])
+      : (input.warnings ?? []),
+  );
 }
 
 describe("CRM 团队数据聚合", () => {
@@ -82,43 +108,30 @@ describe("CRM 团队数据聚合", () => {
       owner(OWNER_B, "销售乙"),
     ]);
     mocks.prisma.salesLead.groupBy.mockResolvedValue([]);
-    mocks.prisma.clientFollowUp.findMany.mockResolvedValue([]);
     mocks.prisma.clientActivity.groupBy.mockResolvedValue([]);
+    mockRawQueries({});
   });
 
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  it("聚合两名员工在跟客户、意向等级、到期跟进和本期活动", async () => {
+  it("用数据库聚合指标，并返回两名员工与预约到所数据", async () => {
     mocks.prisma.salesLead.groupBy.mockResolvedValue([
       { ownerId: OWNER_A, intentLevel: "A", _count: { _all: 2 } },
       { ownerId: OWNER_A, intentLevel: "B", _count: { _all: 1 } },
       { ownerId: OWNER_B, intentLevel: "C", _count: { _all: 3 } },
     ]);
-    mocks.prisma.clientFollowUp.findMany.mockResolvedValue([
-      followUp({
-        id: "a-overdue",
-        assigneeId: OWNER_A,
-        assigneeName: "销售甲",
-        clientName: "逾期客户",
-        dueAt: "2026-12-05T09:00:00+08:00",
-      }),
-      followUp({
-        id: "a-today",
-        assigneeId: OWNER_A,
-        assigneeName: "销售甲",
-        clientName: "今日客户",
-        dueAt: "2026-12-06T15:00:00+08:00",
-      }),
-      followUp({
-        id: "b-today",
-        assigneeId: OWNER_B,
-        assigneeName: "销售乙",
-        clientName: "乙今日客户",
-        dueAt: "2026-12-06T16:00:00+08:00",
-      }),
-    ]);
+    mockRawQueries({
+      metrics: [
+        metric({
+          ownerId: OWNER_A,
+          overdueCount: 1,
+          dueTodayCount: 1,
+        }),
+        metric({ ownerId: OWNER_B, dueTodayCount: 1 }),
+      ],
+    });
     mocks.prisma.clientActivity.groupBy.mockImplementation(
       async (args: { where?: { outcome?: string } }) =>
         args.where?.outcome === "VISIT_BOOKED"
@@ -140,7 +153,7 @@ describe("CRM 团队数据聚合", () => {
         dueTodayCount: 1,
         overdueCount: 1,
         communicationCount: 4,
-        visitCount: 1,
+        visitBookedCount: 1,
       },
       {
         ownerId: OWNER_B,
@@ -150,7 +163,7 @@ describe("CRM 团队数据聚合", () => {
         dueTodayCount: 1,
         overdueCount: 0,
         communicationCount: 2,
-        visitCount: 0,
+        visitBookedCount: 0,
       },
     ]);
     expect(result.summary).toEqual({
@@ -159,10 +172,128 @@ describe("CRM 团队数据聚合", () => {
       dueTodayCount: 2,
       overdueCount: 1,
       communicationCount: 6,
-      visitCount: 1,
+      visitBookedCount: 1,
     });
+    expect(mocks.prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(rawSqlAt(0).text).toContain("COUNT(*) FILTER");
     expect(mocks.requireCrmManagementSession).toHaveBeenCalledOnce();
     expect(mocks.listCrmOwnerOptions).toHaveBeenCalledOnce();
+  });
+
+  it("两个待办查询都排除负责人不一致、已关闭和已回公海的陈旧待办", async () => {
+    await getCrmTeamDashboard(range());
+
+    expect(mocks.prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    for (const query of [rawSqlAt(0), rawSqlAt(1)]) {
+      expect(query.text).toContain('followup."status" = \'PENDING\'');
+      expect(query.text).toContain(
+        'lead."ownerId" = followup."assigneeId"',
+      );
+      expect(query.text).toContain('lead."closedAt" IS NULL');
+      expect(query.text).toContain(
+        'lead."poolStatus" IN (\'OWNED\', \'WARNING\')',
+      );
+    }
+  });
+
+  it("预警明细查询使用上海两天窗口的 inclusive end 并硬限制 200 条", async () => {
+    await getCrmTeamDashboard(range());
+
+    const detailSql = rawSqlAt(1);
+    const warningWindowEnd = new Date("2026-12-08T15:59:59.999Z");
+    expect(detailSql.text).toContain('followup."dueAt" <=');
+    expect(detailSql.text).toContain("LIMIT");
+    expect(detailSql.values).toContainEqual(warningWindowEnd);
+    expect(detailSql.values).toContain(200);
+  });
+
+  it("预警按逾期、今日、接下来排序且不再暴露 clientId", async () => {
+    mockRawQueries({
+      warnings: [
+        warningRow({
+          id: "upcoming",
+          ownerId: OWNER_A,
+          ownerName: "销售甲",
+          clientName: "下周客户",
+          intentLevel: "C",
+          type: "WECHAT",
+          dueAt: "2026-12-08T09:00:00+08:00",
+        }),
+        warningRow({
+          id: "overdue",
+          ownerId: OWNER_B,
+          ownerName: "销售乙",
+          clientName: "逾期客户",
+          intentLevel: "A",
+          dueAt: "2026-12-05T09:00:00+08:00",
+        }),
+        warningRow({
+          id: "today",
+          ownerId: OWNER_A,
+          ownerName: "销售甲",
+          clientName: "今日客户",
+          intentLevel: "B",
+          type: "MEETING",
+          dueAt: "2026-12-06T15:00:00+08:00",
+        }),
+      ],
+    });
+
+    const result = await getCrmTeamDashboard(range());
+
+    expect(result.warnings.map((item) => item.kind)).toEqual([
+      "OVERDUE",
+      "TODAY",
+      "UPCOMING",
+    ]);
+    expect(result.warnings[0]).toMatchObject({
+      clientName: "逾期客户",
+      ownerName: "销售乙",
+      intentLevel: "A",
+      followUpType: "CALL",
+      dueAt: "2026-12-05T01:00:00.000Z",
+    });
+    expect(result.warnings[0]).not.toHaveProperty("clientId");
+    expect(result.filterOptions).toEqual({
+      owners: [
+        owner(OWNER_A, "销售甲"),
+        owner(OWNER_B, "销售乙"),
+      ],
+    });
+  });
+
+  it("预警筛选只查询并返回所选分组", async () => {
+    mockRawQueries({
+      warnings: [
+        warningRow({
+          id: "overdue",
+          ownerId: OWNER_A,
+          ownerName: "销售甲",
+          clientName: "逾期客户",
+          dueAt: "2026-12-05T09:00:00+08:00",
+        }),
+      ],
+    });
+
+    const result = await getCrmTeamDashboard({
+      ...range(),
+      ownerId: OWNER_A,
+      warning: "OVERDUE",
+    });
+
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]).toMatchObject({
+      kind: "OVERDUE",
+      clientName: "逾期客户",
+    });
+    expect(result.filters).toMatchObject({
+      ownerId: OWNER_A,
+      warning: "OVERDUE",
+    });
+    const detailSql = rawSqlAt(1);
+    expect(detailSql.text).toContain('followup."dueAt" <');
+    expect(detailSql.values).toContain(OWNER_A);
+    expect(detailSql.values).not.toContain(OWNER_B);
   });
 
   it("没有任何业务数据的员工按零补齐", async () => {
@@ -182,7 +313,7 @@ describe("CRM 团队数据聚合", () => {
         dueTodayCount: 0,
         overdueCount: 0,
         communicationCount: 0,
-        visitCount: 0,
+        visitBookedCount: 0,
       },
       {
         ownerId: OWNER_C,
@@ -192,100 +323,9 @@ describe("CRM 团队数据聚合", () => {
         dueTodayCount: 0,
         overdueCount: 0,
         communicationCount: 0,
-        visitCount: 0,
+        visitBookedCount: 0,
       },
     ]);
-  });
-
-  it("预警按逾期、今日、接下来排序并带客户与员工信息", async () => {
-    mocks.listCrmOwnerOptions.mockResolvedValue([
-      owner(OWNER_A, "销售甲"),
-      owner(OWNER_B, "销售乙"),
-    ]);
-    mocks.prisma.clientFollowUp.findMany.mockResolvedValue([
-      followUp({
-        id: "upcoming",
-        assigneeId: OWNER_A,
-        assigneeName: "销售甲",
-        clientName: "下周客户",
-        intentLevel: "C",
-        type: "WECHAT",
-        dueAt: "2026-12-08T09:00:00+08:00",
-      }),
-      followUp({
-        id: "overdue",
-        assigneeId: OWNER_B,
-        assigneeName: "销售乙",
-        clientName: "逾期客户",
-        intentLevel: "A",
-        dueAt: "2026-12-05T09:00:00+08:00",
-      }),
-      followUp({
-        id: "today",
-        assigneeId: OWNER_A,
-        assigneeName: "销售甲",
-        clientName: "今日客户",
-        intentLevel: "B",
-        type: "MEETING",
-        dueAt: "2026-12-06T15:00:00+08:00",
-      }),
-    ]);
-
-    const result = await getCrmTeamDashboard(range());
-
-    expect(result.warnings.map((item) => item.kind)).toEqual([
-      "OVERDUE",
-      "TODAY",
-      "UPCOMING",
-    ]);
-    expect(result.warnings[0]).toMatchObject({
-      clientName: "逾期客户",
-      ownerName: "销售乙",
-      intentLevel: "A",
-      followUpType: "CALL",
-      dueAt: "2026-12-05T01:00:00.000Z",
-    });
-    expect(result.filterOptions.warnings.map((item) => item.value)).toEqual([
-      "ALL",
-      "OVERDUE",
-      "TODAY",
-      "UPCOMING",
-    ]);
-  });
-
-  it("预警筛选只返回所选分组", async () => {
-    mocks.prisma.clientFollowUp.findMany.mockResolvedValue([
-      followUp({
-        id: "overdue",
-        assigneeId: OWNER_A,
-        assigneeName: "销售甲",
-        clientName: "逾期客户",
-        dueAt: "2026-12-05T09:00:00+08:00",
-      }),
-      followUp({
-        id: "today",
-        assigneeId: OWNER_A,
-        assigneeName: "销售甲",
-        clientName: "今日客户",
-        dueAt: "2026-12-06T15:00:00+08:00",
-      }),
-    ]);
-
-    const result = await getCrmTeamDashboard({
-      ...range(),
-      ownerId: OWNER_A,
-      warning: "OVERDUE",
-    });
-
-    expect(result.warnings).toHaveLength(1);
-    expect(result.warnings[0]).toMatchObject({
-      kind: "OVERDUE",
-      clientName: "逾期客户",
-    });
-    expect(result.filters).toMatchObject({
-      ownerId: OWNER_A,
-      warning: "OVERDUE",
-    });
   });
 
   it("管理权限校验失败时不读取员工目录", async () => {
@@ -297,5 +337,20 @@ describe("CRM 团队数据聚合", () => {
       "仅客户经营管理者可访问团队管理",
     );
     expect(mocks.listCrmOwnerOptions).not.toHaveBeenCalled();
+  });
+
+  it("ClientActivity 增加预约到所聚合索引及对应迁移", () => {
+    const schema = readFileSync("prisma/schema.prisma", "utf8");
+    const migration = readFileSync(
+      "prisma/migrations/20261206050000_crm_team_followup_dashboard/migration.sql",
+      "utf8",
+    );
+
+    expect(schema).toContain(
+      "@@index([createdById, outcome, visitAt])",
+    );
+    expect(migration).toContain(
+      'CREATE INDEX "ClientActivity_createdById_outcome_visitAt_idx"',
+    );
   });
 });

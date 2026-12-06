@@ -34,7 +34,7 @@ export function TeamDashboard({
     { label: "今日到期", value: summary.dueTodayCount },
     { label: "已逾期", value: summary.overdueCount, hot: summary.overdueCount > 0 },
     { label: "本期沟通", value: summary.communicationCount },
-    { label: "本期到所", value: summary.visitCount },
+    { label: "本期预约到所", value: summary.visitBookedCount },
   ];
 
   return (
@@ -118,7 +118,9 @@ export function TeamDashboard({
                 <th className="px-3 py-3 text-right font-medium">今日</th>
                 <th className="px-3 py-3 text-right font-medium">逾期</th>
                 <th className="px-3 py-3 text-right font-medium">沟通</th>
-                <th className="px-4 py-3 text-right font-medium">到所</th>
+                <th className="px-4 py-3 text-right font-medium">
+                  预约到所
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--bd-hair)]">
@@ -164,7 +166,7 @@ export function TeamDashboard({
                       {member.communicationCount}
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums text-[var(--t-secondary)]">
-                      {member.visitCount}
+                      {member.visitBookedCount}
                     </td>
                   </tr>
                 ))

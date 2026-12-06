@@ -1,7 +1,7 @@
 import { forbidden } from "next/navigation";
 import { PageHeader } from "@/components/patterns/moan";
+import { crmTeamMonthToDateRange } from "@/lib/crm/team-period";
 import { requireCrmPageSession } from "@/lib/crm/page-session";
-import { shParts } from "@/lib/ui/sh-time";
 import { crmScopeFor } from "@/lib/roles/catalog";
 import {
   getCrmTeamDashboard,
@@ -18,16 +18,6 @@ type Props = {
   }>;
 };
 
-function currentMonthRange(now = new Date()) {
-  const parts = shParts(now);
-  return {
-    from: new Date(
-      `${parts.y}-${String(parts.m).padStart(2, "0")}-01T00:00:00+08:00`,
-    ),
-    to: now,
-  };
-}
-
 export default async function CrmTeamPage({ searchParams }: Props) {
   const params = await searchParams;
   const { session, scope } = await requireCrmPageSession("crm.read", [
@@ -43,7 +33,7 @@ export default async function CrmTeamPage({ searchParams }: Props) {
   const parsedOwnerId = crmOwnerIdSchema.safeParse(params.ownerId);
   const ownerId = parsedOwnerId.success ? parsedOwnerId.data : null;
   const warning = normalizeCrmTeamWarning(params.warning);
-  const { from, to } = currentMonthRange();
+  const { from, to } = crmTeamMonthToDateRange();
   const data = await getCrmTeamDashboard({
     from,
     to,

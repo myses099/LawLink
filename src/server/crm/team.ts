@@ -1,6 +1,6 @@
-import type {
-  LeadIntentLevel,
-  SalesLeadFollowUpType,
+import {
+  Prisma,
+  type SalesLeadFollowUpType,
 } from "@prisma/client";
 import { shanghaiDayBounds } from "@/lib/crm/display";
 import { prisma } from "@/lib/prisma";
@@ -11,6 +11,7 @@ import {
 } from "./owners";
 
 const DAY_MS = 86_400_000;
+export const CRM_TEAM_WARNING_DETAIL_LIMIT = 200;
 
 export const CRM_TEAM_WARNING_FILTERS = [
   "ALL",
@@ -32,7 +33,7 @@ export type CrmTeamMemberMetrics = {
   dueTodayCount: number;
   overdueCount: number;
   communicationCount: number;
-  visitCount: number;
+  visitBookedCount: number;
 };
 
 export type CrmTeamSummary = {
@@ -41,14 +42,13 @@ export type CrmTeamSummary = {
   dueTodayCount: number;
   overdueCount: number;
   communicationCount: number;
-  visitCount: number;
+  visitBookedCount: number;
 };
 
 export type CrmTeamWarning = {
   id: string;
   kind: CrmTeamWarningKind;
   leadId: string;
-  clientId: string;
   clientName: string;
   ownerId: string;
   ownerName: string;
@@ -68,15 +68,25 @@ export type CrmTeamDashboard = {
   };
   filterOptions: {
     owners: CrmOwnerOption[];
-    warnings: { value: CrmTeamWarningFilter; label: string }[];
   };
 };
 
-const WARNING_LABELS: Record<CrmTeamWarningFilter, string> = {
-  ALL: "全部预警",
-  OVERDUE: "逾期",
-  TODAY: "今日",
-  UPCOMING: "接下来",
+type TeamFollowUpMetricRow = {
+  ownerId: string;
+  overdueCount: number;
+  dueTodayCount: number;
+};
+
+type TeamFollowUpWarningRow = {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  followUpType: SalesLeadFollowUpType;
+  followUpTitle: string;
+  dueAt: Date;
+  leadId: string;
+  intentLevel: CrmTeamIntentLevel | null;
+  clientName: string;
 };
 
 export function normalizeCrmTeamWarning(
@@ -102,7 +112,7 @@ function emptyMember(owner: CrmOwnerOption): CrmTeamMemberMetrics {
     dueTodayCount: 0,
     overdueCount: 0,
     communicationCount: 0,
-    visitCount: 0,
+    visitBookedCount: 0,
   };
 }
 
@@ -110,10 +120,34 @@ function warningKind(
   dueAt: Date,
   todayStart: Date,
   todayEnd: Date,
-): CrmTeamWarningKind | null {
+): CrmTeamWarningKind {
   if (dueAt < todayStart) return "OVERDUE";
   if (dueAt <= todayEnd) return "TODAY";
   return "UPCOMING";
+}
+
+function warningFilterSql(input: {
+  warning: CrmTeamWarningFilter;
+  todayStart: Date;
+  todayEnd: Date;
+  warningWindowEnd: Date;
+}) {
+  if (input.warning === "OVERDUE") {
+    return Prisma.sql`AND followup."dueAt" < ${input.todayStart}`;
+  }
+  if (input.warning === "TODAY") {
+    return Prisma.sql`
+      AND followup."dueAt" >= ${input.todayStart}
+      AND followup."dueAt" <= ${input.todayEnd}
+    `;
+  }
+  if (input.warning === "UPCOMING") {
+    return Prisma.sql`
+      AND followup."dueAt" > ${input.todayEnd}
+      AND followup."dueAt" <= ${input.warningWindowEnd}
+    `;
+  }
+  return Prisma.empty;
 }
 
 export async function getCrmTeamDashboard(input: {
@@ -151,78 +185,127 @@ export async function getCrmTeamDashboard(input: {
     new Date(now.getTime() + 2 * DAY_MS),
   ).end;
 
-  const [leadGroups, followUps, communicationGroups, visitGroups] =
-    await Promise.all([
-      hasSelectedOwners
-        ? prisma.salesLead.groupBy({
-            by: ["ownerId", "intentLevel"],
-            where: {
-              ownerId:
-                selectedOwnerIds.length === 1
-                  ? selectedOwnerIds[0]
-                  : { in: selectedOwnerIds },
-              closedAt: null,
-              poolStatus: { in: ["OWNED", "WARNING"] },
-            },
-            _count: { _all: true },
-          })
-        : Promise.resolve([]),
-      hasSelectedOwners
-        ? prisma.clientFollowUp.findMany({
-            where: {
-              assigneeId:
-                selectedOwnerIds.length === 1
-                  ? selectedOwnerIds[0]
-                  : { in: selectedOwnerIds },
-              status: "PENDING",
-              dueAt: { lt: warningWindowEnd },
-            },
-            orderBy: [{ dueAt: "asc" }, { priority: "desc" }],
-            select: {
-              id: true,
-              assigneeId: true,
-              type: true,
-              title: true,
-              dueAt: true,
-              assignee: { select: { name: true } },
-              salesLead: {
-                select: {
-                  id: true,
-                  intentLevel: true,
-                  client: { select: { id: true, name: true } },
-                },
-              },
-            },
-          })
-        : Promise.resolve([]),
-      hasSelectedOwners
-        ? prisma.clientActivity.groupBy({
-            by: ["createdById"],
-            where: {
-              createdById:
-                selectedOwnerIds.length === 1
-                  ? selectedOwnerIds[0]
-                  : { in: selectedOwnerIds },
-              occurredAt: { gte: from, lt: to },
-            },
-            _count: { _all: true },
-          })
-        : Promise.resolve([]),
-      hasSelectedOwners
-        ? prisma.clientActivity.groupBy({
-            by: ["createdById"],
-            where: {
-              createdById:
-                selectedOwnerIds.length === 1
-                  ? selectedOwnerIds[0]
-                  : { in: selectedOwnerIds },
-              outcome: "VISIT_BOOKED",
-              visitAt: { gte: from, lt: to },
-            },
-            _count: { _all: true },
-          })
-        : Promise.resolve([]),
-    ]);
+  const ownerIdsSql = Prisma.join(selectedOwnerIds);
+  const warningWindowFilter = warningFilterSql({
+    warning,
+    todayStart: today.start,
+    todayEnd: today.end,
+    warningWindowEnd,
+  });
+
+  const followUpMetricsPromise = hasSelectedOwners
+    ? prisma.$queryRaw<TeamFollowUpMetricRow[]>(Prisma.sql`
+        SELECT
+          followup."assigneeId" AS "ownerId",
+          COUNT(*) FILTER (
+            WHERE followup."dueAt" < ${today.start}
+          )::int AS "overdueCount",
+          COUNT(*) FILTER (
+            WHERE followup."dueAt" >= ${today.start}
+              AND followup."dueAt" <= ${today.end}
+          )::int AS "dueTodayCount"
+        FROM "ClientFollowUp" AS followup
+        INNER JOIN "SalesLead" AS lead
+          ON lead."id" = followup."salesLeadId"
+        WHERE followup."status" = 'PENDING'
+          AND followup."assigneeId" IN (${ownerIdsSql})
+          AND followup."dueAt" <= ${warningWindowEnd}
+          AND lead."ownerId" = followup."assigneeId"
+          AND lead."closedAt" IS NULL
+          AND lead."poolStatus" IN ('OWNED', 'WARNING')
+        GROUP BY followup."assigneeId"
+      `)
+    : Promise.resolve([]);
+
+  const followUpWarningsPromise = hasSelectedOwners
+    ? prisma.$queryRaw<TeamFollowUpWarningRow[]>(Prisma.sql`
+        SELECT
+          followup."id" AS "id",
+          followup."assigneeId" AS "ownerId",
+          assignee."name" AS "ownerName",
+          followup."type" AS "followUpType",
+          followup."title" AS "followUpTitle",
+          followup."dueAt" AS "dueAt",
+          lead."id" AS "leadId",
+          lead."intentLevel" AS "intentLevel",
+          client."name" AS "clientName"
+        FROM "ClientFollowUp" AS followup
+        INNER JOIN "SalesLead" AS lead
+          ON lead."id" = followup."salesLeadId"
+        INNER JOIN "Client" AS client
+          ON client."id" = lead."clientId"
+        INNER JOIN "User" AS assignee
+          ON assignee."id" = followup."assigneeId"
+        WHERE followup."status" = 'PENDING'
+          AND followup."assigneeId" IN (${ownerIdsSql})
+          AND followup."dueAt" <= ${warningWindowEnd}
+          AND lead."ownerId" = followup."assigneeId"
+          AND lead."closedAt" IS NULL
+          AND lead."poolStatus" IN ('OWNED', 'WARNING')
+          ${warningWindowFilter}
+        ORDER BY
+          CASE
+            WHEN followup."dueAt" < ${today.start} THEN 0
+            WHEN followup."dueAt" <= ${today.end} THEN 1
+            ELSE 2
+          END ASC,
+          followup."dueAt" ASC,
+          followup."priority" DESC
+        LIMIT ${CRM_TEAM_WARNING_DETAIL_LIMIT}
+      `)
+    : Promise.resolve([]);
+
+  const [
+    leadGroups,
+    followUpMetrics,
+    followUpWarnings,
+    communicationGroups,
+    visitBookedGroups,
+  ] = await Promise.all([
+    hasSelectedOwners
+      ? prisma.salesLead.groupBy({
+          by: ["ownerId", "intentLevel"],
+          where: {
+            ownerId:
+              selectedOwnerIds.length === 1
+                ? selectedOwnerIds[0]
+                : { in: selectedOwnerIds },
+            closedAt: null,
+            poolStatus: { in: ["OWNED", "WARNING"] },
+          },
+          _count: { _all: true },
+        })
+      : Promise.resolve([]),
+    followUpMetricsPromise,
+    followUpWarningsPromise,
+    hasSelectedOwners
+      ? prisma.clientActivity.groupBy({
+          by: ["createdById"],
+          where: {
+            createdById:
+              selectedOwnerIds.length === 1
+                ? selectedOwnerIds[0]
+                : { in: selectedOwnerIds },
+            occurredAt: { gte: from, lt: to },
+          },
+          _count: { _all: true },
+        })
+      : Promise.resolve([]),
+    hasSelectedOwners
+      ? prisma.clientActivity.groupBy({
+          by: ["createdById"],
+          where: {
+            createdById:
+              selectedOwnerIds.length === 1
+                ? selectedOwnerIds[0]
+                : { in: selectedOwnerIds },
+            outcome: "VISIT_BOOKED",
+            visitAt: { gte: from, lt: to },
+          },
+          _count: { _all: true },
+        })
+      : Promise.resolve([]),
+  ]);
 
   for (const group of leadGroups) {
     if (!group.ownerId) continue;
@@ -230,47 +313,40 @@ export async function getCrmTeamDashboard(input: {
     if (!member) continue;
     const count = group._count._all;
     member.activeLeadCount += count;
-    if (group.intentLevel) {
-      member.intentCounts[group.intentLevel as LeadIntentLevel] += count;
+    if (group.intentLevel === "A" || group.intentLevel === "B" || group.intentLevel === "C") {
+      member.intentCounts[group.intentLevel] += count;
     }
   }
 
-  const warnings: CrmTeamWarning[] = [];
-  for (const item of followUps) {
-    const member = memberMap.get(item.assigneeId);
+  for (const row of followUpMetrics) {
+    const member = memberMap.get(row.ownerId);
     if (!member) continue;
-
-    if (item.dueAt < today.start) {
-      member.overdueCount += 1;
-    } else if (item.dueAt <= today.end) {
-      member.dueTodayCount += 1;
-    }
-
-    const kind = warningKind(item.dueAt, today.start, today.end);
-    if (!kind || (warning !== "ALL" && warning !== kind)) continue;
-
-    warnings.push({
-      id: item.id,
-      kind,
-      leadId: item.salesLead.id,
-      clientId: item.salesLead.client.id,
-      clientName: item.salesLead.client.name,
-      ownerId: item.assigneeId,
-      ownerName: item.assignee.name,
-      intentLevel: item.salesLead.intentLevel,
-      followUpType: item.type,
-      followUpTitle: item.title,
-      dueAt: item.dueAt.toISOString(),
-    });
+    member.overdueCount = row.overdueCount;
+    member.dueTodayCount = row.dueTodayCount;
   }
+
+  const warnings = followUpWarnings.map((item): CrmTeamWarning => {
+    return {
+      id: item.id,
+      kind: warningKind(item.dueAt, today.start, today.end),
+      leadId: item.leadId,
+      clientName: item.clientName,
+      ownerId: item.ownerId,
+      ownerName: item.ownerName,
+      intentLevel: item.intentLevel,
+      followUpType: item.followUpType,
+      followUpTitle: item.followUpTitle,
+      dueAt: item.dueAt.toISOString(),
+    };
+  });
 
   for (const group of communicationGroups) {
     const member = memberMap.get(group.createdById);
     if (member) member.communicationCount = group._count._all;
   }
-  for (const group of visitGroups) {
+  for (const group of visitBookedGroups) {
     const member = memberMap.get(group.createdById);
-    if (member) member.visitCount = group._count._all;
+    if (member) member.visitBookedCount = group._count._all;
   }
 
   const kindOrder: Record<CrmTeamWarningKind, number> = {
@@ -297,7 +373,8 @@ export async function getCrmTeamDashboard(input: {
       overdueCount: total.overdueCount + member.overdueCount,
       communicationCount:
         total.communicationCount + member.communicationCount,
-      visitCount: total.visitCount + member.visitCount,
+      visitBookedCount:
+        total.visitBookedCount + member.visitBookedCount,
     }),
     {
       activeLeadCount: 0,
@@ -305,7 +382,7 @@ export async function getCrmTeamDashboard(input: {
       dueTodayCount: 0,
       overdueCount: 0,
       communicationCount: 0,
-      visitCount: 0,
+      visitBookedCount: 0,
     },
   );
 
@@ -319,10 +396,6 @@ export async function getCrmTeamDashboard(input: {
     },
     filterOptions: {
       owners,
-      warnings: CRM_TEAM_WARNING_FILTERS.map((value) => ({
-        value,
-        label: WARNING_LABELS[value],
-      })),
     },
   };
 }

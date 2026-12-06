@@ -42,7 +42,7 @@ const members = [
     dueTodayCount: 1,
     overdueCount: 1,
     communicationCount: 5,
-    visitCount: 2,
+    visitBookedCount: 2,
   },
   {
     ownerId: "owner-b",
@@ -52,7 +52,7 @@ const members = [
     dueTodayCount: 1,
     overdueCount: 0,
     communicationCount: 3,
-    visitCount: 1,
+    visitBookedCount: 1,
   },
 ];
 
@@ -62,7 +62,7 @@ const summary = {
   dueTodayCount: 2,
   overdueCount: 1,
   communicationCount: 8,
-  visitCount: 3,
+  visitBookedCount: 3,
 };
 
 const owners = [
@@ -94,8 +94,21 @@ describe("CRM 团队管理页面组件", () => {
     expect(within(summaryRegion).getByText("在跟客户")).toBeVisible();
     expect(within(summaryRegion).getByText("7")).toBeVisible();
     expect(
-      screen.getByRole("table", { name: "员工客户与跟进数据" }),
+      within(summaryRegion).getByText("本期预约到所"),
     ).toBeVisible();
+    expect(
+      within(summaryRegion).queryByText("本期到所"),
+    ).not.toBeInTheDocument();
+    const table = screen.getByRole("table", {
+      name: "员工客户与跟进数据",
+    });
+    expect(table).toBeVisible();
+    expect(
+      within(table).getByRole("columnheader", { name: "预约到所" }),
+    ).toBeVisible();
+    expect(
+      within(table).queryByRole("columnheader", { name: "到所" }),
+    ).not.toBeInTheDocument();
 
     const row = screen.getByRole("row", { name: /销售甲/ });
     expect(within(row).getByRole("link", { name: "销售甲" })).toHaveAttribute(
@@ -115,7 +128,6 @@ describe("CRM 团队管理页面组件", () => {
             id: "warning-overdue",
             kind: "OVERDUE",
             leadId: "lead-1",
-            clientId: "client-1",
             clientName: "逾期客户",
             ownerId: "owner-a",
             ownerName: "销售甲",
@@ -128,7 +140,6 @@ describe("CRM 团队管理页面组件", () => {
             id: "warning-today",
             kind: "TODAY",
             leadId: "lead-2",
-            clientId: "client-2",
             clientName: "今日客户",
             ownerId: "owner-b",
             ownerName: "销售乙",
@@ -141,7 +152,6 @@ describe("CRM 团队管理页面组件", () => {
             id: "warning-upcoming",
             kind: "UPCOMING",
             leadId: "lead-3",
-            clientId: "client-3",
             clientName: "下周客户",
             ownerId: "owner-a",
             ownerName: "销售甲",

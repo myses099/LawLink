@@ -878,6 +878,7 @@ model ClientActivity {
   @@index([salesLeadId, occurredAt])
   @@index([clientId, occurredAt])
   @@index([createdById, occurredAt])
+  @@index([createdById, outcome, visitAt])
   @@unique([salesLeadId, operationId])
 }
 
