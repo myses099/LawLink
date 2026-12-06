@@ -179,14 +179,20 @@ export function registerCronJobs() {
   );
 
   // 每天 09:15、18:00 提醒客户跟进到期，并向管理者升级有效逾期客户。
+  const runCrmFollowUpReminderScan = () =>
+    runWithFailureAudit(
+      "客户跟进到期提醒",
+      "CRM_FOLLOW_UP_REMINDER_SCAN_FAILED_CRON",
+      () => scanCrmFollowUpReminders(),
+    );
   cron.schedule(
-    "15 9,18 * * *",
-    () =>
-      runWithFailureAudit(
-        "客户跟进到期提醒",
-        "CRM_FOLLOW_UP_REMINDER_SCAN_FAILED_CRON",
-        () => scanCrmFollowUpReminders(),
-      ),
+    "15 9 * * *",
+    runCrmFollowUpReminderScan,
+    { timezone: TIMEZONE },
+  );
+  cron.schedule(
+    "0 18 * * *",
+    runCrmFollowUpReminderScan,
     { timezone: TIMEZONE },
   );
 
@@ -240,11 +246,11 @@ export function registerCronJobs() {
   );
 
   const scheduledJobCount =
-    9 +
+    10 +
     (enterprisePoolAutoSyncRegistered ? 1 : 0) +
     (backupCronEnabled() ? 1 : 0) +
     1;
   console.log(
-    `[cron] 已注册 ${scheduledJobCount} 个定时作业（周报推送 / 归档逾期扫描 / AuditLog 清理 / 台账保留清理 / 企业导入暂存清理 / 到期提醒扫描 / 用章回填提醒扫描 / 客户公海扫描 / 客户跟进到期提醒${enterprisePoolAutoSyncRegistered ? " / 企业档案自动同步" : ""}${backupCronEnabled() ? " / 数据库备份" : ""} / 队列 worker），时区 Asia/Shanghai`
+    `[cron] 已注册 ${scheduledJobCount} 个定时作业（周报推送 / 归档逾期扫描 / AuditLog 清理 / 台账保留清理 / 企业导入暂存清理 / 到期提醒扫描 / 用章回填提醒扫描 / 客户公海扫描 / 客户跟进到期提醒 09:15 / 客户跟进到期提醒 18:00${enterprisePoolAutoSyncRegistered ? " / 企业档案自动同步" : ""}${backupCronEnabled() ? " / 数据库备份" : ""} / 队列 worker），时区 Asia/Shanghai`
   );
 }

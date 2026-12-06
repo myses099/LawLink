@@ -508,7 +508,7 @@ describe("CRM 客户跟自动到期提醒扫描", () => {
     expect(mocks.audit).not.toHaveBeenCalled();
   });
 
-  it("调度器配置为上海每天 09:15 和 18:00，并登记指定失败审计", () => {
+  it("调度器用两个独立计划在上海 09:15 和 18:00 执行同一扫描", () => {
     const scheduler = readFileSync(
       "src/server/cron/scheduler.ts",
       "utf8",
@@ -517,11 +517,19 @@ describe("CRM 客户跟自动到期提醒扫描", () => {
     expect(scheduler).toContain(
       'from "./jobs/scan-crm-follow-up-reminders"',
     );
-    expect(scheduler).toContain('"15 9,18 * * *"');
+    expect(scheduler).toContain('"15 9 * * *"');
+    expect(scheduler).toContain('"0 18 * * *"');
+    expect(scheduler).not.toContain('"15 9,18 * * *"');
     expect(scheduler).toContain(
       '"CRM_FOLLOW_UP_REMINDER_SCAN_FAILED_CRON"',
     );
     expect(scheduler).toContain("scanCrmFollowUpReminders()");
     expect(scheduler).toContain("{ timezone: TIMEZONE }");
+    expect(
+      scheduler.match(/runCrmFollowUpReminderScan,/g),
+    ).toHaveLength(2);
+    expect(scheduler).toMatch(
+      /const scheduledJobCount\s*=\s*10\s*\+/,
+    );
   });
 });
