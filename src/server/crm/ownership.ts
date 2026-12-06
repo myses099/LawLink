@@ -49,6 +49,31 @@ const returnSchema = z.object({
   operationId: z.string().uuid(),
 });
 
+const quantityFiltersSchema = z
+  .object({
+    region: z.string().trim().max(100).optional(),
+    industry: z.string().trim().max(100).optional(),
+    registrationStatus: z.string().trim().max(100).optional(),
+    intentLevel: z.enum(["A", "B", "C"]).optional(),
+    source: z.string().trim().max(100).optional(),
+  })
+  .strict();
+
+const quantityAssignmentBaseSchema = z
+  .object({
+    ownerId: z.string().cuid(),
+    quantity: z.number().int().min(1).max(1000),
+    sort: z.enum(["OLDEST", "NEWEST"]),
+    filters: quantityFiltersSchema.default({}),
+  })
+  .strict();
+
+type QuantityFilters = z.infer<typeof quantityFiltersSchema>;
+
+export type PoolQuantityAssignmentInput = z.infer<
+  typeof quantityAssignmentBaseSchema
+>;
+
 type OperationResult = { id: string; ownerId?: string };
 
 function parseReplayResult(value: unknown): OperationResult {
@@ -127,6 +152,97 @@ async function notifyAssignedOwner(
       href: "/crm/leads",
       refType: "CrmPoolAssignment",
     },
+  });
+}
+
+function quantityWhere(
+  filters: QuantityFilters,
+): Prisma.SalesLeadWhereInput {
+  const enterpriseWhere: Prisma.EnterpriseArchiveWhereInput = {};
+  if (filters.region) {
+    enterpriseWhere.OR = [
+      { province: { contains: filters.region, mode: "insensitive" } },
+      { city: { contains: filters.region, mode: "insensitive" } },
+      { district: { contains: filters.region, mode: "insensitive" } },
+    ];
+  }
+  if (filters.industry) {
+    enterpriseWhere.industry = {
+      contains: filters.industry,
+      mode: "insensitive",
+    };
+  }
+  if (filters.registrationStatus) {
+    enterpriseWhere.registrationStatus = {
+      contains: filters.registrationStatus,
+      mode: "insensitive",
+    };
+  }
+
+  return {
+    poolStatus: "POOL",
+    ownerId: null,
+    closedAt: null,
+    ...(filters.intentLevel ? { intentLevel: filters.intentLevel } : {}),
+    ...(filters.source
+      ? {
+          source: {
+            name: { contains: filters.source, mode: "insensitive" },
+          },
+        }
+      : {}),
+    ...(Object.keys(enterpriseWhere).length > 0
+      ? {
+          client: {
+            enterpriseArchive: {
+              is: enterpriseWhere,
+            },
+          },
+        }
+      : {}),
+  };
+}
+
+export async function previewPoolQuantityAssignment(
+  input: PoolQuantityAssignmentInput,
+) {
+  await requireCrmSession("crm.pool.assign");
+  const data = quantityAssignmentBaseSchema.parse(input);
+  await validateTargetOwner(data.ownerId);
+
+  return prisma.$transaction(async (tx) => {
+    const rule = await tx.leadPoolRule.findUnique({
+      where: { id: "default" },
+      select: { maxActiveLeads: true },
+    });
+    if (!rule) throw new ActionError("公海规则尚未初始化");
+
+    const [matchedCount, activeCount] = await Promise.all([
+      tx.salesLead.count({
+        where: quantityWhere(data.filters),
+      }),
+      tx.salesLead.count({
+        where: {
+          ownerId: data.ownerId,
+          closedAt: null,
+        },
+      }),
+    ]);
+    const capacity = rule.maxActiveLeads ?? null;
+    const remainingCapacity =
+      capacity === null ? null : Math.max(0, capacity - activeCount);
+
+    return {
+      ok: true as const,
+      matchedCount,
+      activeCount,
+      capacity,
+      remainingCapacity,
+      assignableCount:
+        remainingCapacity === null
+          ? matchedCount
+          : Math.min(matchedCount, remainingCapacity),
+    };
   });
 }
 

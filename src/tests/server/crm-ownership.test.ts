@@ -62,6 +62,7 @@ vi.mock("next/cache", () => ({
 import {
   assignSalesLead,
   bulkAssignSalesLeads,
+  previewPoolQuantityAssignment,
   protectSalesLead,
   returnSalesLeadToPool,
   unprotectSalesLead,
@@ -219,6 +220,37 @@ describe("销售机会所有权操作", () => {
       }),
     ).rejects.toThrow("单人在跟上限为 1 个");
     expect(mocks.tx.salesLead.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("预览数量分配时同时计算筛选结果和销售剩余容量", async () => {
+    mocks.tx.leadPoolRule.findUnique.mockResolvedValue({
+      version: 3,
+      firstFollowUpHours: 24,
+      maxActiveLeads: 100,
+    });
+    mocks.tx.salesLead.count
+      .mockResolvedValueOnce(1200)
+      .mockResolvedValueOnce(20);
+
+    await expect(
+      previewPoolQuantityAssignment({
+        ownerId: OTHER_USER_ID,
+        quantity: 500,
+        sort: "OLDEST",
+        filters: {
+          region: "杭州",
+          industry: "科技",
+          intentLevel: "A",
+        },
+      }),
+    ).resolves.toEqual({
+      ok: true,
+      matchedCount: 1200,
+      activeCount: 20,
+      capacity: 100,
+      remainingCapacity: 80,
+      assignableCount: 80,
+    });
   });
 
   it("目标账号停用时分配失败且不写销售机会", async () => {
