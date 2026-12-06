@@ -38,10 +38,8 @@ function optionalValue(value: string) {
 
 export function EnterprisePoolBridgeView({
   autoSyncEnabled = true,
-  autoSyncMaxPerRun = 300,
 }: {
   autoSyncEnabled?: boolean;
-  autoSyncMaxPerRun?: number;
 } = {}) {
   const router = useRouter();
   const [quantity, setQuantity] = useState("");
@@ -193,11 +191,11 @@ export function EnterprisePoolBridgeView({
         <div>
           <p className="text-sm font-semibold">
             {autoSyncEnabled
-              ? `自动同步已开启，每 5 分钟最多补齐 ${autoSyncMaxPerRun} 条`
+              ? "自动同步已开启，每天 00:00 自动补齐全部企业档案"
               : "自动同步已关闭，可使用下方立即同步手动补齐"}
           </p>
           <p className="mt-1 text-xs leading-5">
-            系统按最近导入优先自动转入尚未建档企业，已有客户和永久禁呼企业会持续跳过。
+            夜间任务会持续分批直到当前可同步企业全部处理完；已有客户和永久禁呼企业会持续跳过。
           </p>
         </div>
       </div>

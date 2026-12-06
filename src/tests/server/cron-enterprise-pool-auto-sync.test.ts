@@ -9,7 +9,7 @@ import {
 vi.mock("server-only", () => ({}));
 
 describe("企业档案自动同步定时器", () => {
-  it("默认每 5 分钟注册一个自动同步任务", async () => {
+  it("默认每天 00:00 注册一个自动同步任务", async () => {
     const run = vi.fn().mockResolvedValue({ createdCount: 100 });
     let callback: (() => Promise<unknown>) | undefined;
     const schedule = vi.fn(
@@ -18,7 +18,7 @@ describe("企业档案自动同步定时器", () => {
         task: () => Promise<unknown>,
         options: { timezone: string },
       ) => {
-        expect(expression).toBe("*/5 * * * *");
+        expect(expression).toBe("0 0 * * *");
         expect(options).toEqual({ timezone: "Asia/Shanghai" });
         callback = task;
       },
@@ -33,7 +33,7 @@ describe("企业档案自动同步定时器", () => {
       }),
     ).toBe(true);
     expect(schedule).toHaveBeenCalledTimes(1);
-    expect(ENTERPRISE_POOL_AUTO_SYNC_CRON).toBe("*/5 * * * *");
+    expect(ENTERPRISE_POOL_AUTO_SYNC_CRON).toBe("0 0 * * *");
     await callback?.();
     expect(run).toHaveBeenCalledTimes(1);
   });

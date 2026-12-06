@@ -4,7 +4,6 @@ import { getSession } from "@/lib/auth/session";
 import { isSystemAdmin } from "@/lib/auth/system-role";
 import {
   enterprisePoolAutoSyncEnabled,
-  resolveEnterprisePoolAutoSyncBatchLimit,
 } from "@/server/crm/enterprise-pool-auto-sync";
 import { EnterprisePoolBridgeView } from "./_components/enterprise-pool-bridge-view";
 
@@ -14,8 +13,6 @@ export default async function CrmPoolSourcePage() {
   if (!isSystemAdmin(session.user)) redirect("/admin");
 
   const autoSyncEnabled = enterprisePoolAutoSyncEnabled();
-  const autoSyncMaxPerRun =
-    resolveEnterprisePoolAutoSyncBatchLimit(undefined) * 100;
 
   return (
     <div className="space-y-5">
@@ -25,7 +22,6 @@ export default async function CrmPoolSourcePage() {
       />
       <EnterprisePoolBridgeView
         autoSyncEnabled={autoSyncEnabled}
-        autoSyncMaxPerRun={autoSyncMaxPerRun}
       />
     </div>
   );

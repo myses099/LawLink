@@ -5,8 +5,8 @@ import { audit } from "@/server/audit";
 import { bridgeEnterprisePoolBatch } from "./enterprise-pool-bridge";
 
 const SYNC_LOCK_KEY = "lawlink:enterprise-pool-auto-sync:v1";
-const DEFAULT_BATCH_LIMIT = 3;
-const MAX_BATCH_LIMIT = 10;
+const DEFAULT_BATCH_LIMIT = 200;
+const MAX_BATCH_LIMIT = 200;
 const BATCH_SIZE = 100;
 
 type BatchSummary = {
@@ -100,7 +100,7 @@ async function withDatabaseLock(
         value: await operation(),
       };
     },
-    { timeout: 10 * 60_000 },
+    { timeout: 2 * 60 * 60_000 },
   );
 }
 

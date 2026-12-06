@@ -67,7 +67,7 @@ describe("企业档案转公海后台", () => {
 
     expect(
       screen.getByText(
-        "自动同步已开启，每 5 分钟最多补齐 300 条",
+        "自动同步已开启，每天 00:00 自动补齐全部企业档案",
       ),
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "100 条" })).toBeVisible();
@@ -101,10 +101,7 @@ describe("企业档案转公海后台", () => {
 
   it("自动同步关闭时提示使用立即同步", () => {
     render(
-      <EnterprisePoolBridgeView
-        autoSyncEnabled={false}
-        autoSyncMaxPerRun={300}
-      />,
+      <EnterprisePoolBridgeView autoSyncEnabled={false} />,
     );
 
     expect(

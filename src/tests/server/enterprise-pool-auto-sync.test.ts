@@ -151,8 +151,10 @@ describe("企业档案自动同步公海", () => {
     expect(runBatch).toHaveBeenCalledTimes(1);
   });
 
-  it("批次数默认 3 并限制在 1 到 10", () => {
-    expect(resolveEnterprisePoolAutoSyncBatchLimit(undefined, {})).toBe(3);
+  it("批次数默认 200 并限制在 1 到 200", () => {
+    expect(resolveEnterprisePoolAutoSyncBatchLimit(undefined, {})).toBe(
+      200,
+    );
     expect(
       resolveEnterprisePoolAutoSyncBatchLimit(undefined, {
         CRM_ENTERPRISE_POOL_AUTO_SYNC_BATCHES: "8",
@@ -162,6 +164,11 @@ describe("企业档案自动同步公海", () => {
       resolveEnterprisePoolAutoSyncBatchLimit(undefined, {
         CRM_ENTERPRISE_POOL_AUTO_SYNC_BATCHES: "99",
       }),
-    ).toBe(10);
+    ).toBe(99);
+    expect(
+      resolveEnterprisePoolAutoSyncBatchLimit(undefined, {
+        CRM_ENTERPRISE_POOL_AUTO_SYNC_BATCHES: "999",
+      }),
+    ).toBe(200);
   });
 });

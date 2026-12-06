@@ -5,7 +5,7 @@ import {
   runEnterprisePoolAutoSync,
 } from "@/server/crm/enterprise-pool-auto-sync";
 
-export const ENTERPRISE_POOL_AUTO_SYNC_CRON = "*/5 * * * *";
+export const ENTERPRISE_POOL_AUTO_SYNC_CRON = "0 0 * * *";
 export const ENTERPRISE_POOL_AUTO_SYNC_FAILED_ACTION =
   "CRM_ENTERPRISE_POOL_AUTO_SYNC_FAILED_CRON";
 
