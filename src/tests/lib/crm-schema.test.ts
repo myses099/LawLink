@@ -509,4 +509,15 @@ describe("CRM Prisma 契约", () => {
       "operationId",
     ]);
   });
+
+  it("拨号设备声明设备身份、撤销原因和法定代表人快照字段", async () => {
+    const schema = await fs.readFile(
+      path.join(process.cwd(), "prisma/schema.prisma"),
+      "utf8",
+    );
+
+    expect(schema).toContain("fingerprintHash");
+    expect(schema).toContain("revocationReason");
+    expect(schema).toContain("legalRepresentativeSnapshot");
+  });
 });

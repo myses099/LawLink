@@ -1076,9 +1076,11 @@ model CrmDialDevice {
   platform        String           @default("ANDROID")
   tokenHash       String           @unique @db.VarChar(64)
   appVersion      String?
+  fingerprintHash String?          @db.VarChar(64)
   online          Boolean          @default(false)
   lastHeartbeatAt DateTime?
   revokedAt       DateTime?
+  revocationReason String?
   sessions        CrmDialSession[]
   commands        CrmDialCommand[]
   createdAt       DateTime         @default(now())
@@ -1164,6 +1166,7 @@ model CrmDialCommand {
   phoneNumber            CrmPhoneNumber       @relation(fields: [phoneNumberId], references: [id], onDelete: Restrict)
   clientNameSnapshot     String
   salesLeadTitleSnapshot String?
+  legalRepresentativeSnapshot String?
   contactNameSnapshot    String?
   companyKey             String               @db.VarChar(64)
   phoneKey               String               @db.VarChar(64)
