@@ -98,4 +98,25 @@ class DialerApiTest {
             )
         }
     }
+
+    @Test
+    fun `服务端错误响应保留 errorCode 和 retryable`() {
+        val error = parseDialerApiResponseError(
+            statusCode = 503,
+            payload = """
+                {
+                  "error": "SERVICE_BUSY",
+                  "message": "外呼服务繁忙，请稍后重试",
+                  "retryable": true
+                }
+            """.trimIndent(),
+            retryAfterMillis = 1_000,
+        )
+
+        assertEquals(503, error.statusCode)
+        assertEquals("SERVICE_BUSY", error.errorCode)
+        assertEquals("外呼服务繁忙，请稍后重试", error.message)
+        assertTrue(error.retryable)
+        assertEquals(1_000L, error.retryAfterMillis)
+    }
 }

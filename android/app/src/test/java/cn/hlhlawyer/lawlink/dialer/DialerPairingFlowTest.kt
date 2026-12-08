@@ -3,6 +3,7 @@ package cn.hlhlawyer.lawlink.dialer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DialerPairingFlowTest {
@@ -64,5 +65,65 @@ class DialerPairingFlowTest {
 
         assertEquals(FINGERPRINT_HASH, submittedFingerprint)
         assertEquals("device-a", result.credentials.deviceId)
+    }
+
+    @Test
+    fun `设备绑定业务错误完整传递到 JS 数据`() {
+        for (code in listOf(
+            "DEVICE_BOUND_TO_ANOTHER_USER",
+            "DEVICE_ALREADY_BOUND",
+            "USER_ALREADY_HAS_DEVICE",
+        )) {
+            val failure = pairingFailureFrom(
+                DialerApiException(
+                    message = "服务端业务拒绝",
+                    statusCode = 409,
+                    errorCode = code,
+                ),
+            )
+            val data = pairingFailureData(failure)
+
+            assertEquals(code, failure.errorCode)
+            assertEquals("服务端业务拒绝", failure.message)
+            assertFalse(failure.retryable)
+            assertEquals(code, data.getString("errorCode"))
+            assertEquals("服务端业务拒绝", data.getString("message"))
+            assertFalse(data.getBoolean("retryable"))
+            assertEquals(409, data.getInt("statusCode"))
+        }
+    }
+
+    @Test
+    fun `SERVICE_BUSY 保留可重试标记`() {
+        val failure = pairingFailureFrom(
+            DialerApiException(
+                message = "外呼服务繁忙，请稍后重试",
+                statusCode = 503,
+                errorCode = "SERVICE_BUSY",
+                retryable = true,
+                retryAfterMillis = 1_000,
+            ),
+        )
+        val data = pairingFailureData(failure)
+
+        assertEquals("SERVICE_BUSY", failure.errorCode)
+        assertTrue(failure.retryable)
+        assertEquals("SERVICE_BUSY", data.getString("errorCode"))
+        assertTrue(data.getBoolean("retryable"))
+        assertEquals(1_000L, data.getLong("retryAfterMillis"))
+    }
+
+    @Test
+    fun `普通网络错误仍使用稳定的 PAIR_FAILED`() {
+        val failure = pairingFailureFrom(
+            DialerApiException(
+                message = "无法连接外呼服务",
+                retryable = true,
+            ),
+        )
+
+        assertEquals("PAIR_FAILED", failure.errorCode)
+        assertEquals("无法连接外呼服务", failure.message)
+        assertTrue(failure.retryable)
     }
 }

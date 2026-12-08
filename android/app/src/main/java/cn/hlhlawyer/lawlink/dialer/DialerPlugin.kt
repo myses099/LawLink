@@ -25,6 +25,60 @@ internal fun pairWithDeviceIdentity(
     return pairRequest(fingerprintHash)
 }
 
+internal data class DialerPairingFailure(
+    val message: String,
+    val errorCode: String,
+    val retryable: Boolean,
+    val statusCode: Int? = null,
+    val retryAfterMillis: Long? = null,
+)
+
+internal fun pairingFailureFrom(
+    error: Exception,
+): DialerPairingFailure {
+    return when (error) {
+        is DialerApiException -> DialerPairingFailure(
+            message = error.message
+                ?.takeIf(String::isNotBlank)
+                ?: "设备配对失败",
+            errorCode = error.errorCode
+                ?.takeIf(String::isNotBlank)
+                ?: "PAIR_FAILED",
+            retryable = error.retryable,
+            statusCode = error.statusCode,
+            retryAfterMillis = error.retryAfterMillis,
+        )
+        is DeviceIdentityException -> DialerPairingFailure(
+            message = error.message
+                ?.takeIf(String::isNotBlank)
+                ?: "无法读取设备指纹，请稍后重试",
+            errorCode = error.code,
+            retryable = false,
+        )
+        else -> DialerPairingFailure(
+            message = error.message
+                ?.takeIf(String::isNotBlank)
+                ?: "设备配对失败",
+            errorCode = "PAIR_FAILED",
+            retryable = false,
+        )
+    }
+}
+
+internal fun pairingFailureData(
+    failure: DialerPairingFailure,
+): JSObject {
+    val data = JSObject()
+        .put("errorCode", failure.errorCode)
+        .put("message", failure.message)
+        .put("retryable", failure.retryable)
+    failure.statusCode?.let { data.put("statusCode", it) }
+    failure.retryAfterMillis?.let {
+        data.put("retryAfterMillis", it)
+    }
+    return data
+}
+
 @CapacitorPlugin(
     name = "LawLinkDialer",
     permissions = [
@@ -80,15 +134,12 @@ class DialerPlugin : Plugin() {
                 payload.put("deviceId", result.credentials.deviceId)
                 payload.put("deviceName", result.deviceName)
                 call.resolve(payload)
-            } catch (error: DeviceIdentityException) {
-                call.reject(
-                    error.message ?: "无法读取设备指纹，请稍后重试",
-                    error.code,
-                )
             } catch (error: Exception) {
+                val failure = pairingFailureFrom(error)
                 call.reject(
-                    error.message ?: "设备配对失败",
-                    "PAIR_FAILED",
+                    failure.message,
+                    failure.errorCode,
+                    pairingFailureData(failure),
                 )
             }
         }

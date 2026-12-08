@@ -55,6 +55,24 @@ internal fun buildPairRequestBody(
         .put("appVersion", appVersion)
 }
 
+internal fun parseDialerApiResponseError(
+    statusCode: Int,
+    payload: String,
+    retryAfterMillis: Long?,
+): DialerApiException {
+    val error = runCatching { JSONObject(payload) }.getOrNull()
+    return DialerApiException(
+        message = error?.optString("message")
+            ?.takeIf(String::isNotBlank)
+            ?: "外呼服务请求失败",
+        statusCode = statusCode,
+        errorCode = error?.optString("error")
+            ?.takeIf(String::isNotBlank),
+        retryable = error?.optBoolean("retryable") == true,
+        retryAfterMillis = retryAfterMillis,
+    )
+}
+
 private val DIAL_COMMAND_STATUSES = setOf(
     "PENDING",
     "RECEIVED",
@@ -284,15 +302,9 @@ class DialerApi(serverUrl: String) {
                 it.readText()
             }.orEmpty()
             if (status !in 200..299) {
-                val error = runCatching { JSONObject(payload) }
-                    .getOrNull()
-                throw DialerApiException(
-                    message = error?.optString("message")
-                        ?.takeIf(String::isNotBlank)
-                        ?: "外呼服务请求失败",
+                throw parseDialerApiResponseError(
                     statusCode = status,
-                    errorCode = error?.optString("error"),
-                    retryable = error?.optBoolean("retryable") == true,
+                    payload = payload,
                     retryAfterMillis = parseRetryAfterMillis(
                         connection.getHeaderField("Retry-After"),
                     ),

@@ -26,6 +26,8 @@ import {
   hashDialDevicePairingCode,
   hashDialDeviceToken,
   isDeviceOnline,
+  resolveDialDevicePairingAttemptBudget,
+  DIAL_DEVICE_PAIR_TOTAL_BUDGET_MS,
   DIAL_DEVICE_ONLINE_TTL_MS,
   PAIRING_CODE_TTL_MS,
 } from "@/server/crm/dialer/devices";
@@ -53,6 +55,14 @@ type PairingExchangeInput = {
   fingerprintHash?: string;
   now?: Date;
   generateToken?: () => string;
+  pairingBudget?: {
+    totalMs?: number;
+    maxWaitMs?: number;
+    transactionTimeoutMs?: number;
+    minTransactionMs?: number;
+    safetyMs?: number;
+    clock?: () => number;
+  };
 };
 
 function exchangePairing(input: PairingExchangeInput) {
@@ -402,6 +412,8 @@ describe("外呼设备配对与鉴权", () => {
   );
 
   it("P2002 后冲突记录消失时重新获取锁并完成配对", async () => {
+    let elapsed = 0;
+    const clock = () => elapsed;
     database.crmOperationReceipt.findFirst.mockResolvedValue(
       pendingPairing(),
     );
@@ -409,9 +421,10 @@ describe("外呼设备配对与鉴权", () => {
       count: 1,
     });
     database.crmDialDevice.create
-      .mockRejectedValueOnce(
-        p2002("CrmDialDevice_fingerprint_active_key"),
-      )
+      .mockImplementationOnce(async () => {
+        elapsed += 1_000;
+        throw p2002("CrmDialDevice_fingerprint_active_key");
+      })
       .mockResolvedValueOnce(
         deviceRow({
           userId: "user-a",
@@ -429,12 +442,23 @@ describe("外呼设备配对与鉴权", () => {
         fingerprintHash: FINGERPRINT_A,
         now: NOW,
         generateToken: () => TOKEN,
+        pairingBudget: { clock },
       }),
     ).resolves.toMatchObject({
       token: TOKEN,
       device: { userId: "user-a" },
     });
     expect(database.$transaction).toHaveBeenCalledTimes(2);
+    expect(database.$transaction).toHaveBeenNthCalledWith(
+      1,
+      expect.any(Function),
+      { maxWait: 500, timeout: 3_500 },
+    );
+    expect(database.$transaction).toHaveBeenNthCalledWith(
+      2,
+      expect.any(Function),
+      { maxWait: 500, timeout: 3_500 },
+    );
     expect(database.$executeRaw).toHaveBeenCalledTimes(2);
     expect(database.crmDialDevice.create).toHaveBeenCalledTimes(2);
     expect(database.crmOperationReceipt.update).toHaveBeenCalledTimes(1);
@@ -504,6 +528,129 @@ describe("外呼设备配对与鉴权", () => {
       retryable: true,
     });
     expect(database.crmOperationReceipt.update).not.toHaveBeenCalled();
+  });
+
+  it("多次锁超时按总 deadline 收缩事务预算并提前返回 SERVICE_BUSY", async () => {
+    let elapsed = 0;
+    const clock = () => elapsed;
+    database.crmOperationReceipt.findFirst.mockResolvedValue(
+      pendingPairing(),
+    );
+    database.crmOperationReceipt.updateMany.mockResolvedValue({
+      count: 1,
+    });
+    database.$executeRaw.mockImplementation(async () => {
+      const options = database.$transaction.mock.calls.at(-1)?.[1] as
+        | { maxWait: number; timeout: number }
+        | undefined;
+      expect(options).toBeDefined();
+      if (!options) throw new Error("transaction options missing");
+      elapsed += options.maxWait + options.timeout;
+      throw p2028();
+    });
+
+    await expect(
+      exchangePairing({
+        code: "ABCD2345EFGH",
+        deviceName: "预算耗尽手机",
+        fingerprintHash: FINGERPRINT_A,
+        now: NOW,
+        generateToken: () => TOKEN,
+        pairingBudget: {
+          totalMs: 7_000,
+          clock,
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "SERVICE_BUSY",
+      status: 503,
+      retryable: true,
+    });
+
+    expect(database.$transaction).toHaveBeenCalledTimes(2);
+    expect(database.$transaction).toHaveBeenNthCalledWith(
+      1,
+      expect.any(Function),
+      { maxWait: 500, timeout: 3_500 },
+    );
+    expect(database.$transaction).toHaveBeenNthCalledWith(
+      2,
+      expect.any(Function),
+      { maxWait: 500, timeout: 2_250 },
+    );
+    expect(elapsed).toBe(6_750);
+    expect(elapsed).toBeLessThan(7_000);
+  });
+
+  it("总预算和事务预算求解器始终保留安全余量", () => {
+    expect(DIAL_DEVICE_PAIR_TOTAL_BUDGET_MS).toBe(12_000);
+    expect(
+      resolveDialDevicePairingAttemptBudget({
+        deadlineAt: 12_000,
+        now: 0,
+      }),
+    ).toEqual({
+      maxWait: 500,
+      timeout: 3_500,
+      remainingMs: 11_750,
+    });
+    expect(
+      resolveDialDevicePairingAttemptBudget({
+        deadlineAt: 12_000,
+        now: 11_000,
+      }),
+    ).toEqual({
+      maxWait: 500,
+      timeout: 250,
+      remainingMs: 750,
+    });
+    expect(
+      resolveDialDevicePairingAttemptBudget({
+        deadlineAt: 12_000,
+        now: 12_000,
+      }),
+    ).toBeNull();
+  });
+
+  it("锁前预查询耗时计入同一个总 deadline", async () => {
+    let elapsed = 0;
+    const clock = () => elapsed;
+    database.crmOperationReceipt.findFirst
+      .mockImplementationOnce(async () => {
+        elapsed += 10_000;
+        return pendingPairing();
+      })
+      .mockResolvedValue(pendingPairing());
+    database.crmOperationReceipt.updateMany.mockResolvedValue({
+      count: 1,
+    });
+    database.crmDialDevice.create.mockResolvedValue(
+      deviceRow({
+        userId: "user-a",
+        tokenHash: hashDialDeviceToken(TOKEN),
+      }),
+    );
+    database.crmOperationReceipt.update.mockResolvedValue({
+      id: "pair-1",
+    });
+
+    await expect(
+      exchangePairing({
+        code: "ABCD2345EFGH",
+        deviceName: "预算预查询手机",
+        fingerprintHash: FINGERPRINT_A,
+        now: NOW,
+        generateToken: () => TOKEN,
+        pairingBudget: { clock },
+      }),
+    ).resolves.toMatchObject({
+      token: TOKEN,
+      device: { userId: "user-a" },
+    });
+    expect(database.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      { maxWait: 500, timeout: 1_250 },
+    );
   });
 
   it("明显无效的配对码在获取全局锁前直接拒绝", async () => {
