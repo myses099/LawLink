@@ -12,12 +12,32 @@ import {
   dialSessionActionErrorMessage,
   normalizeDialSessionError,
   renderDialSessionControls,
+  sessionRefreshRetryDelay,
 } from "../../mobile/dialer/session-controls.js";
 
 const root = process.cwd();
 
 function read(relativePath: string) {
   return readFileSync(path.join(root, relativePath), "utf8");
+}
+
+function sleep(milliseconds: number) {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, milliseconds);
+  });
+}
+
+async function waitUntil(
+  condition: () => boolean,
+  timeoutMillis = 500,
+) {
+  const deadline = Date.now() + timeoutMillis;
+  while (!condition()) {
+    if (Date.now() >= deadline) {
+      throw new Error("等待异步条件超时");
+    }
+    await sleep(5);
+  }
 }
 
 describe("Android 外呼终端工程契约", () => {
@@ -769,37 +789,122 @@ describe("Android 外呼终端工程契约", () => {
     }
   });
 
-  it("合并轮询只保留一个 in-flight 和一个 trailing 刷新", async () => {
+  it("10ms tick 与 30ms 请求持续 220ms 不会发生 epoch 饥饿", async () => {
     const requests: number[] = [];
-    const applied: string[] = [];
+    const applied: number[] = [];
+    const busyChanges: boolean[] = [];
+    let activeRequests = 0;
+    let maxActiveRequests = 0;
+    let scheduleCalls = 0;
+    const coordinator: ReturnType<
+      typeof createMergedRefreshCoordinator
+    > = createMergedRefreshCoordinator({
+      refresh: async (token: number) => {
+        requests.push(token);
+        activeRequests += 1;
+        maxActiveRequests = Math.max(
+          maxActiveRequests,
+          activeRequests,
+        );
+        try {
+          await sleep(30);
+          if (coordinator.isCurrent(token)) {
+            applied.push(token);
+          }
+        } finally {
+          activeRequests -= 1;
+        }
+      },
+      onBusyChange(busy) {
+        busyChanges.push(busy);
+      },
+    });
+    const tick = () => {
+      scheduleCalls += 1;
+      coordinator.schedule();
+    };
+    const interval = setInterval(tick, 10);
+    tick();
+
+    await sleep(220);
+    clearInterval(interval);
+    await waitUntil(() => !coordinator.busy && activeRequests === 0);
+
+    expect(applied.length).toBeGreaterThan(0);
+    expect(applied[0]).toBe(requests[0]);
+    expect(maxActiveRequests).toBe(1);
+    expect(requests.length).toBeLessThan(scheduleCalls);
+    expect(requests.length).toBeLessThanOrEqual(9);
+    expect(busyChanges[0]).toBe(true);
+    expect(busyChanges.at(-1)).toBe(false);
+  });
+
+  it("invalidate 使旧请求失效且 force schedule 只尾随一次", async () => {
+    const requests: number[] = [];
+    const applied: number[] = [];
     let releaseFirst: () => void = () => undefined;
     const firstGate = new Promise<void>((resolve) => {
       releaseFirst = resolve;
     });
-    const coordinator = createMergedRefreshCoordinator({
+    const coordinator: ReturnType<
+      typeof createMergedRefreshCoordinator
+    > = createMergedRefreshCoordinator({
       refresh: async (token: number) => {
         requests.push(token);
         if (requests.length === 1) {
           await firstGate;
-          applied.push("old");
-          return;
         }
-        applied.push("latest");
+        if (coordinator.isCurrent(token)) {
+          applied.push(token);
+        }
       },
     });
 
     const first = coordinator.schedule();
+    coordinator.invalidate();
     const second = coordinator.schedule();
     const third = coordinator.schedule();
-    await Promise.resolve();
     expect(requests).toEqual([1]);
 
     releaseFirst();
     await Promise.all([first, second, third]);
 
-    expect(requests).toHaveLength(2);
     expect(requests).toEqual([1, 3]);
-    expect(applied.at(-1)).toBe("latest");
+    expect(applied).toEqual([3]);
+  });
+
+  it("refresh 抛错后 coordinator 释放 busy 并可继续调度", async () => {
+    const busyChanges: boolean[] = [];
+    let calls = 0;
+    const coordinator = createMergedRefreshCoordinator({
+      refresh: async () => {
+        calls += 1;
+        if (calls === 1) {
+          throw new Error("temporary failure");
+        }
+      },
+      onBusyChange(busy) {
+        busyChanges.push(busy);
+      },
+    });
+
+    await expect(coordinator.schedule()).rejects.toThrow(
+      "temporary failure",
+    );
+    expect(coordinator.busy).toBe(false);
+    expect(busyChanges).toEqual([true, false]);
+
+    await expect(coordinator.schedule()).resolves.toBeUndefined();
+    expect(calls).toBe(2);
+    expect(coordinator.busy).toBe(false);
+  });
+
+  it("retryAfter 刷新等待有上下限且不会永久卡死", () => {
+    expect(sessionRefreshRetryDelay(undefined)).toBe(0);
+    expect(sessionRefreshRetryDelay(0)).toBe(0);
+    expect(sessionRefreshRetryDelay(500)).toBe(1_500);
+    expect(sessionRefreshRetryDelay(5_000)).toBe(5_000);
+    expect(sessionRefreshRetryDelay(60_000)).toBe(15_000);
   });
 
   it("扫码绑定使用本地 ML Kit 相机流并完整清理扫描状态", () => {

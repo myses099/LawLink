@@ -605,10 +605,20 @@ Session status returns the authenticated device's `deviceOnline` state.
 Pause only requires a paired device with confirmed server status; resume also
 requires online state and dialing permissions. Refresh device and session with
 one in-flight plus one trailing request in the existing 1.5 second loop.
+Advance the request epoch only when a new request starts: an ordinary schedule
+without an in-flight request starts immediately, schedules during a request
+only set `trailing`, and the trailing request receives a new epoch only when it
+starts. `invalidate()` explicitly advances the epoch so operation-triggered
+refreshes cannot be overwritten by the previous poll.
 
 **Step 4: Confirm GREEN**
 
 Run the same test command.
+
+The contract test also runs a real asynchronous 220ms probe with 10ms ticks and
+30ms requests, checks `isCurrent(token)` before applying each result, and
+verifies busy release, one in-flight request, one trailing refresh,
+invalidation, exception recovery, and bounded `retryAfterMillis`.
 
 **Step 5: Commit**
 

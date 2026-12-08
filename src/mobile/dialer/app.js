@@ -8,6 +8,7 @@ import {
   dialSessionActionErrorMessage,
   normalizeDialSessionError,
   renderDialSessionControls,
+  sessionRefreshRetryDelay,
 } from "./session-controls.js";
 
 const plugin = () => window.Capacitor?.Plugins?.LawLinkDialer;
@@ -339,11 +340,9 @@ function clearSessionRetryDelay() {
 function honorSessionRetryAfter(error) {
   const retryAfterMillis =
     normalizeDialSessionError(error)?.retryAfterMillis;
-  if (!retryAfterMillis || retryAfterMillis <= 0) return;
-  const delayMillis = Math.min(
-    15_000,
-    Math.max(1_500, retryAfterMillis),
-  );
+  const delayMillis =
+    sessionRefreshRetryDelay(retryAfterMillis);
+  if (!delayMillis) return;
   sessionRefreshNotBefore = Date.now() + delayMillis;
   window.clearTimeout(sessionRetryTimer);
   sessionRetryTimer = window.setTimeout(() => {

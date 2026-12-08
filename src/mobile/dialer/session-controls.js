@@ -175,16 +175,19 @@ export function createMergedRefreshCoordinator({
     return token === epoch;
   }
 
-  async function drain() {
+  async function drain(initialToken) {
     onBusyChange(true);
     try {
-      do {
-        trailing = false;
-        const token = epoch;
+      let token = initialToken;
+      while (true) {
         if (isCurrent(token)) {
           await refresh(token);
         }
-      } while (trailing);
+        if (!trailing) break;
+        trailing = false;
+        epoch += 1;
+        token = epoch;
+      }
     } finally {
       inFlight = null;
       onBusyChange(false);
@@ -193,12 +196,12 @@ export function createMergedRefreshCoordinator({
 
   return {
     schedule() {
-      epoch += 1;
       if (inFlight) {
         trailing = true;
         return inFlight;
       }
-      inFlight = drain();
+      epoch += 1;
+      inFlight = drain(epoch);
       return inFlight;
     },
     invalidate() {
@@ -210,6 +213,12 @@ export function createMergedRefreshCoordinator({
       return Boolean(inFlight);
     },
   };
+}
+
+export function sessionRefreshRetryDelay(retryAfterMillis) {
+  const requested = finiteNumber(retryAfterMillis);
+  if (requested === null || requested <= 0) return 0;
+  return Math.min(15_000, Math.max(1_500, requested));
 }
 
 function sessionStateLabel(session) {
