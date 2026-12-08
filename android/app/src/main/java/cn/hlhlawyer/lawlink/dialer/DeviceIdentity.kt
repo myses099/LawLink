@@ -4,13 +4,15 @@ import android.content.Context
 import android.provider.Settings
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.Locale
 
 class DeviceIdentityException(
     val code: String,
     message: String,
 ) : IllegalStateException(message) {
     companion object {
-        const val ANDROID_ID_UNAVAILABLE = "ANDROID_ID_UNAVAILABLE"
+        const val DEVICE_FINGERPRINT_UNAVAILABLE =
+            "DEVICE_FINGERPRINT_UNAVAILABLE"
     }
 }
 
@@ -19,18 +21,17 @@ object DeviceIdentity {
         "lawlink:crm-dialer:device:v1:"
     private const val HEX = "0123456789abcdef"
 
-    fun hash(androidId: String): String {
-        if (androidId.isBlank()) {
-            throw DeviceIdentityException(
-                DeviceIdentityException.ANDROID_ID_UNAVAILABLE,
-                "无法读取 Android 设备标识",
-            )
+    internal fun hash(packageName: String, androidId: String): String {
+        val normalizedAndroidId = androidId.trim().lowercase(Locale.ROOT)
+        if (packageName.isBlank() || normalizedAndroidId.isBlank()) {
+            throw unavailable()
         }
+        val input = DOMAIN_SEPARATED_PREFIX +
+            packageName +
+            ":" +
+            normalizedAndroidId
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest(
-                (DOMAIN_SEPARATED_PREFIX + androidId)
-                    .toByteArray(StandardCharsets.UTF_8),
-            )
+            .digest(input.toByteArray(StandardCharsets.UTF_8))
         val encoded = CharArray(digest.size * 2)
         digest.forEachIndexed { index, byte ->
             val value = byte.toInt() and 0xff
@@ -40,20 +41,38 @@ object DeviceIdentity {
         return String(encoded)
     }
 
-    private fun readAndroidId(context: Context): String {
-        val androidId = Settings.Secure.getString(
-            context.contentResolver,
-            Settings.Secure.ANDROID_ID,
-        )
-        if (androidId.isNullOrBlank()) {
-            throw DeviceIdentityException(
-                DeviceIdentityException.ANDROID_ID_UNAVAILABLE,
-                "无法读取 Android 设备标识",
-            )
+    internal fun fingerprint(
+        packageName: String,
+        androidIdProvider: () -> String?,
+    ): String {
+        if (packageName.isBlank()) {
+            throw unavailable()
         }
-        return androidId
+        val androidId = try {
+            androidIdProvider()
+        } catch (_: Exception) {
+            throw unavailable()
+        }
+        if (androidId.isNullOrBlank()) {
+            throw unavailable()
+        }
+        return try {
+            hash(packageName, androidId)
+        } catch (_: Exception) {
+            throw unavailable()
+        }
     }
 
     fun fingerprint(context: Context): String =
-        hash(readAndroidId(context))
+        fingerprint(context.packageName) {
+            Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ANDROID_ID,
+            )
+        }
+
+    private fun unavailable() = DeviceIdentityException(
+        DeviceIdentityException.DEVICE_FINGERPRINT_UNAVAILABLE,
+        "无法读取设备指纹",
+    )
 }

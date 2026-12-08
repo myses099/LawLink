@@ -121,8 +121,11 @@ class DialerPlugin : Plugin() {
                 DeviceIdentity.fingerprint(context),
             )
             call.resolve(payload)
-        } catch (error: DeviceIdentityException) {
-            call.reject(error.message, error.code)
+        } catch (_: Exception) {
+            call.reject(
+                "无法读取设备指纹，请稍后重试",
+                DeviceIdentityException.DEVICE_FINGERPRINT_UNAVAILABLE,
+            )
         }
     }
 

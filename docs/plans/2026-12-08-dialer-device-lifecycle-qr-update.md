@@ -204,14 +204,36 @@ git commit -m "feat(dialer): enforce one active device per phone and user"
 ```kotlin
 @Test
 fun fingerprintIsStableAndNeverReturnsRawId() {
-    val first = DeviceIdentity.hash("android-id-1")
-    val second = DeviceIdentity.hash("android-id-1")
+    val first = DeviceIdentity.hash(
+        "cn.hlhlawyer.lawlink.dialer",
+        "android-id-1",
+    )
+    val second = DeviceIdentity.hash(
+        "cn.hlhlawyer.lawlink.dialer",
+        "android-id-1",
+    )
 
     assertEquals(first, second)
     assertEquals(64, first.length)
     assertFalse(first.contains("android-id-1"))
 }
+
+@Test
+fun injectedAndroidIdProviderFailsClosed() {
+    assertThrows(DeviceIdentityException::class.java) {
+        DeviceIdentity.fingerprint("cn.hlhlawyer.lawlink.dialer") {
+            throw SecurityException("provider failure")
+        }
+    }
+}
 ```
+
+Also cover different package names producing different fingerprints, the fixed
+golden vector for the approved package and `android-id-1`, ID normalization,
+and blank package/ID input.
+
+Golden vector: `cn.hlhlawyer.lawlink.dialer` + `android-id-1` must hash to
+`2dd51c29a6d006de16016c4c4c464d787bdf12995636e61d9d54f514efc17cf7`.
 
 **Step 2: Confirm RED**
 
@@ -222,21 +244,34 @@ subst Z: 'D:\CODEX数据库\AI法律\.tmp\lawlink-upstream'
 & 'Z:\android\gradlew.bat' -p Z:\android testDebugUnitTest --tests '*DeviceIdentityTest'
 ```
 
-Expected: FAIL because `DeviceIdentity` does not exist.
+Expected: FAIL because the package-scoped hash/read seam and stable failure
+behavior are not implemented.
 
 **Step 3: Implement**
 
 Use SHA-256 over:
 
 ```text
-lawlink:crm-dialer:device:v1:<ANDROID_ID>
+lawlink:crm-dialer:device:v1:<context.packageName>:<normalized ANDROID_ID>
 ```
 
-Read `Settings.Secure.ANDROID_ID`; never persist or transmit the raw value.
+Use the actual Android `context.packageName`, or `BuildConfig.APPLICATION_ID`
+only after proving it is identical. Normalize the ID with
+`trim().lowercase(Locale.ROOT)`. Read `Settings.Secure.ANDROID_ID` through an
+injectable provider for JVM tests. A blank package/ID, null provider, or any
+provider/digest exception fails with `DEVICE_FINGERPRINT_UNAVAILABLE`; never
+fall back to IMEI or serial numbers, and never persist or transmit the raw ID.
+The plugin boundary catches all `Exception` values and rejects with the same
+stable code and a generic Chinese message without exposing the original
+exception or Android ID.
 
 **Step 4: Confirm GREEN**
 
 Run the Task 4 Gradle command.
+
+```powershell
+& 'Z:\android\gradlew.bat' -p Z:\android compileDebugKotlin
+```
 
 Expected: PASS.
 
@@ -244,7 +279,8 @@ Expected: PASS.
 
 ```powershell
 git add android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DeviceIdentity.kt android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DeviceIdentityTest.kt android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerPlugin.kt
-git commit -m "feat(dialer): derive hashed Android device identity"
+git add docs/plans/2026-12-08-dialer-device-lifecycle-qr-update.md
+git commit -m "fix(dialer): scope device fingerprint to app package"
 ```
 
 ---
