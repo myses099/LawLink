@@ -13,82 +13,97 @@
   <body>
     <main class="shell">
       <header class="brand">
-        <span class="mark">LL</span>
+        <span class="mark" aria-hidden="true">LL</span>
         <div>
           <p class="eyebrow">LAWLINK</p>
-          <h1>外呼终端</h1>
+          <h1>外呼手机</h1>
         </div>
       </header>
 
       <section class="status" aria-labelledby="status-title">
         <div class="status-heading">
           <div>
-            <p class="eyebrow">DEVICE</p>
+            <p class="eyebrow">设备状态</p>
             <h2 id="status-title">正在读取设备状态</h2>
           </div>
-          <span class="badge" id="service-status">服务未启动</span>
+          <span class="status-pill" id="service-status"> 读取中 </span>
         </div>
         <p class="description" id="device-description">
-          请在电脑端“自动外呼控制台”生成一次性配对码，再回到此手机完成绑定。
+          正在检查设备绑定和运行权限。
         </p>
-      </section>
-
-      <section class="panel" aria-labelledby="pair-title">
-        <p class="eyebrow">PAIR</p>
-        <h2 id="pair-title">设备配对</h2>
-        <label for="server-url">LawLink 服务器地址</label>
-        <input
-          id="server-url"
-          inputmode="url"
-          autocomplete="url"
-          placeholder="https://crm.example.com"
-        />
-        <label for="pairing-code">一次性配对码</label>
-        <input
-          id="pairing-code"
-          inputmode="text"
-          autocomplete="one-time-code"
-          maxlength="12"
-          placeholder="输入 12 位配对码"
-        />
-        <button id="pair-button" type="button">绑定这台手机</button>
-        <p id="pair-message" class="message" role="status"></p>
-      </section>
-
-      <section class="panel" aria-labelledby="control-title">
-        <p class="eyebrow">CONTROL</p>
-        <h2 id="control-title">外呼服务</h2>
-        <div class="button-stack">
-          <button id="permissions-button" type="button" class="secondary">
-            授予电话与通知权限
+        <div class="primary-actions">
+          <button id="start-button" type="button" hidden>启动外呼服务</button>
+          <button id="stop-button" type="button" class="danger" hidden>
+            暂停外呼服务
           </button>
           <button
-            id="background-dial-button"
+            id="permissions-button"
             type="button"
             class="secondary"
+            hidden
           >
-            开启后台拨号权限
-          </button>
-          <button id="start-button" type="button">启动外呼服务</button>
-          <button id="stop-button" type="button" class="danger">
-            应急暂停
-          </button>
-          <button id="unpair-button" type="button" class="danger">
-            解除本机绑定
+            完成权限设置
           </button>
         </div>
         <p id="service-message" class="message" role="status"></p>
       </section>
 
-      <section class="limits">
-        <h2>权限说明</h2>
-        <ul>
-          <li>仅读取本次外呼匹配到的一条通话记录。</li>
-          <li>不读取通讯录、短信或无关历史通话。</li>
-          <li>不录音，不上传真实通话内容。</li>
-          <li>后台拨号权限仅用于从电脑端发起已受控的电话呼出。</li>
-        </ul>
-      </section>
+      <details id="pairing-panel" class="panel">
+        <summary>
+          <span>
+            <span class="summary-title">设备绑定</span>
+            <span class="summary-note">更换手机或重新绑定</span>
+          </span>
+          <span id="pairing-summary-status" class="summary-meta"> 未绑定 </span>
+        </summary>
+        <div class="panel-body">
+          <label for="server-url">LawLink 服务器地址</label>
+          <input
+            id="server-url"
+            inputmode="url"
+            autocomplete="url"
+            placeholder="https://crm.example.com"
+          />
+          <label for="pairing-code">一次性配对码</label>
+          <input
+            id="pairing-code"
+            inputmode="text"
+            autocomplete="one-time-code"
+            maxlength="12"
+            placeholder="输入 12 位配对码"
+          />
+          <button id="pair-button" type="button">绑定这台手机</button>
+          <p id="pair-message" class="message" role="status"></p>
+        </div>
+      </details>
+
+      <details class="panel">
+        <summary>
+          <span>
+            <span class="summary-title">更多设置</span>
+            <span class="summary-note">后台运行、解绑与权限说明</span>
+          </span>
+        </summary>
+        <div class="panel-body">
+          <div class="button-stack">
+            <button id="background-dial-button" type="button" class="secondary">
+              开启后台拨号权限
+            </button>
+            <button id="unpair-button" type="button" class="danger">
+              解除本机绑定
+            </button>
+          </div>
+          <section class="limits">
+            <h2>权限说明</h2>
+            <ul>
+              <li>仅读取本次外呼匹配到的一条通话记录。</li>
+              <li>不读取通讯录、短信或无关历史通话。</li>
+              <li>不录音，不上传真实通话内容。</li>
+              <li>后台拨号权限仅用于从电脑端发起受控呼出。</li>
+            </ul>
+          </section>
+        </div>
+      </details>
     </main>
     <script src="./app.js"></script>
   </body>
