@@ -79,6 +79,57 @@ internal fun pairingFailureData(
     return data
 }
 
+internal fun shouldClearPairingAfterRevokeFailure(
+    error: Exception,
+): Boolean {
+    return error is DialerApiException &&
+        (error.statusCode == 401 || error.errorCode == "INVALID_DEVICE")
+}
+
+internal fun clearPairingFailureFrom(
+    error: Exception,
+): DialerPairingFailure {
+    val failure = pairingFailureFrom(error)
+    val retryable =
+        error !is DialerApiException ||
+            error.retryable ||
+            error.statusCode == null ||
+            error.statusCode >= 500
+    return failure.copy(
+        message = if (retryable) {
+            "设备尚未解绑，请检查网络后重试"
+        } else {
+            failure.message
+        },
+        errorCode = if (retryable) {
+            "REVOKE_RETRYABLE"
+        } else {
+            failure.errorCode
+        },
+        retryable = retryable,
+    )
+}
+
+internal fun revokeThenClearPairing(
+    credentials: DeviceCredentials?,
+    revoke: (DeviceCredentials) -> Unit,
+    clearLocal: () -> Unit,
+    stopService: () -> Unit,
+): DialerPairingFailure? {
+    if (credentials != null) {
+        try {
+            revoke(credentials)
+        } catch (error: Exception) {
+            if (!shouldClearPairingAfterRevokeFailure(error)) {
+                return clearPairingFailureFrom(error)
+            }
+        }
+    }
+    clearLocal()
+    stopService()
+    return null
+}
+
 @CapacitorPlugin(
     name = "LawLinkDialer",
     permissions = [
@@ -314,11 +365,38 @@ class DialerPlugin : Plugin() {
 
     @PluginMethod
     fun clearPairing(call: PluginCall) {
-        context.stopService(
-            Intent(context, OutboundDialService::class.java),
-        )
-        DialerSecureStore(context).clear()
-        call.resolve()
+        executor.execute {
+            val secureStore = DialerSecureStore(context)
+            val failure = try {
+                revokeThenClearPairing(
+                    credentials = secureStore.load(),
+                    revoke = { credentials ->
+                        DialerApi(credentials.serverUrl)
+                            .revoke(credentials)
+                    },
+                    clearLocal = { secureStore.clear() },
+                    stopService = {
+                        context.stopService(
+                            Intent(
+                                context,
+                                OutboundDialService::class.java,
+                            ),
+                        )
+                    },
+                )
+            } catch (error: Exception) {
+                clearPairingFailureFrom(error)
+            }
+            if (failure == null) {
+                call.resolve()
+            } else {
+                call.reject(
+                    failure.message,
+                    failure.errorCode,
+                    pairingFailureData(failure),
+                )
+            }
+        }
     }
 
     private fun allRequiredPermissionsGranted(): Boolean {

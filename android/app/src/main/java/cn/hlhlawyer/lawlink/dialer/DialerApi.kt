@@ -12,6 +12,16 @@ data class DeviceCredentials(
     val token: String,
 )
 
+internal data class DialerRequestSpec(
+    val method: String,
+    val path: String,
+    val token: String? = null,
+    val body: String? = null,
+) {
+    val authorizationHeader: String?
+        get() = token?.let { "Bearer $it" }
+}
+
 data class PairResult(
     val credentials: DeviceCredentials,
     val deviceName: String,
@@ -53,6 +63,17 @@ internal fun buildPairRequestBody(
         .put("fingerprintHash", fingerprintHash)
         .put("platform", "ANDROID")
         .put("appVersion", appVersion)
+}
+
+internal fun buildRevokeRequestSpec(
+    credentials: DeviceCredentials,
+): DialerRequestSpec {
+    return DialerRequestSpec(
+        method = "POST",
+        path = "/api/dialer/device/revoke",
+        token = credentials.token,
+        body = "{}",
+    )
 }
 
 internal fun parseDialerApiResponseError(
@@ -167,6 +188,16 @@ class DialerApi(serverUrl: String) {
             path = "/api/dialer/device/heartbeat",
             token = credentials.token,
             body = body,
+        )
+    }
+
+    fun revoke(credentials: DeviceCredentials) {
+        val spec = buildRevokeRequestSpec(credentials)
+        request(
+            method = spec.method,
+            path = spec.path,
+            token = spec.token,
+            body = spec.body,
         )
     }
 

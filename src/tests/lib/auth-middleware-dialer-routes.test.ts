@@ -10,6 +10,7 @@ describe("authentication middleware dialer routes", () => {
   it("lets device-token APIs handle their own authentication", () => {
     expect(matchesMiddleware("/api/dialer/device/pair")).toBe(false);
     expect(matchesMiddleware("/api/dialer/device/heartbeat")).toBe(false);
+    expect(matchesMiddleware("/api/dialer/device/revoke")).toBe(false);
     expect(matchesMiddleware("/api/dialer/commands/next")).toBe(false);
     expect(
       matchesMiddleware("/api/dialer/commands/command-a/ack"),

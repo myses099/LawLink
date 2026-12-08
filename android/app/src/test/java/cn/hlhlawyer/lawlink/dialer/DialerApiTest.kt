@@ -2,6 +2,8 @@ package cn.hlhlawyer.lawlink.dialer
 
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -118,5 +120,109 @@ class DialerApiTest {
         assertEquals("外呼服务繁忙，请稍后重试", error.message)
         assertTrue(error.retryable)
         assertEquals(1_000L, error.retryAfterMillis)
+    }
+
+    @Test
+    fun `设备撤销请求使用 bearer 和新空 JSON 接口`() {
+        val credentials = DeviceCredentials(
+            serverUrl = "https://crm.example.com",
+            deviceId = "device-a",
+            token = "device-secret-token",
+        )
+
+        val request = buildRevokeRequestSpec(credentials)
+
+        assertEquals("POST", request.method)
+        assertEquals("/api/dialer/device/revoke", request.path)
+        assertEquals(
+            "Bearer device-secret-token",
+            request.authorizationHeader,
+        )
+        assertEquals("{}", request.body)
+        assertFalse(request.path.contains(credentials.deviceId))
+    }
+
+    @Test
+    fun `解绑成功时先撤销服务器再清理本地并停止服务`() {
+        val calls = mutableListOf<String>()
+
+        val failure = revokeThenClearPairing(
+            credentials = DeviceCredentials(
+                "https://crm.example.com",
+                "device-a",
+                "device-secret-token",
+            ),
+            revoke = { calls += "revoke" },
+            clearLocal = { calls += "clear" },
+            stopService = { calls += "stop" },
+        )
+
+        assertNull(failure)
+        assertEquals(
+            listOf("revoke", "clear", "stop"),
+            calls,
+        )
+    }
+
+    @Test
+    fun `解绑网络失败和五百错误保留本地凭证并返回可重试`() {
+        for (error in listOf(
+            DialerApiException(
+                message = "无法连接外呼服务",
+                retryable = true,
+            ),
+            DialerApiException(
+                message = "外呼服务暂时不可用",
+                statusCode = 500,
+                errorCode = "INTERNAL_ERROR",
+            ),
+        )) {
+            val calls = mutableListOf<String>()
+            val failure = revokeThenClearPairing(
+                credentials = DeviceCredentials(
+                    "https://crm.example.com",
+                    "device-a",
+                    "device-secret-token",
+                ),
+                revoke = {
+                    calls += "revoke"
+                    throw error
+                },
+                clearLocal = { calls += "clear" },
+                stopService = { calls += "stop" },
+            )
+
+            assertNotNull(failure)
+            assertTrue(failure!!.retryable)
+            assertEquals(listOf("revoke"), calls)
+        }
+    }
+
+    @Test
+    fun `服务端明确 INVALID_DEVICE 时允许清理本地并停止服务`() {
+        val calls = mutableListOf<String>()
+        val failure = revokeThenClearPairing(
+            credentials = DeviceCredentials(
+                "https://crm.example.com",
+                "device-a",
+                "device-secret-token",
+            ),
+            revoke = {
+                calls += "revoke"
+                throw DialerApiException(
+                    message = "设备凭证无效或已撤销",
+                    statusCode = 401,
+                    errorCode = "INVALID_DEVICE",
+                )
+            },
+            clearLocal = { calls += "clear" },
+            stopService = { calls += "stop" },
+        )
+
+        assertNull(failure)
+        assertEquals(
+            listOf("revoke", "clear", "stop"),
+            calls,
+        )
     }
 }

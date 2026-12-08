@@ -14,6 +14,8 @@ import {
   hashDialDevicePairingCode,
   hashDialDeviceToken,
   parseDialPairingQrPayload,
+  recordDialDeviceHeartbeat,
+  revokeDialDeviceByToken,
 } from "@/server/crm/dialer/devices";
 import { DIALER_STATE_LOCK_KEY } from "@/server/crm/dialer/locks";
 
@@ -106,17 +108,21 @@ async function createDevice(input: {
   userId: string;
   fingerprintHash: string;
   revoked?: boolean;
+  token?: string;
 }) {
-  return prisma.crmDialDevice.create({
+  const token =
+    input.token ?? `token-${randomUUID()}-${randomUUID()}`;
+  const device = await prisma.crmDialDevice.create({
     data: {
       userId: input.userId,
       name: `既有设备-${randomUUID()}`,
-      tokenHash: hashDialDeviceToken(`token-${randomUUID()}`),
+      tokenHash: hashDialDeviceToken(token),
       fingerprintHash: input.fingerprintHash,
       revokedAt: input.revoked ? new Date(NOW.getTime() - 1_000) : null,
       revocationReason: input.revoked ? "TEST_REVOKED" : null,
     },
   });
+  return { ...device, token };
 }
 
 async function receiptStatus(
@@ -314,6 +320,67 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
       status: "SUCCESS",
       resultJson: { deviceId: result.device.id },
     });
+  });
+
+  it("设备 token 自助撤销只撤销自身，记录 USER_UNBIND 并立即失效隐藏", async () => {
+    const owner = await createActor("self-revoke-owner");
+    const other = await createActor("self-revoke-other");
+    const ownerDevice = await createDevice({
+      userId: owner.id,
+      fingerprintHash: fingerprint("8"),
+      token: `owner-${randomUUID()}-${randomUUID()}`,
+    });
+    const otherDevice = await createDevice({
+      userId: other.id,
+      fingerprintHash: fingerprint("9"),
+      token: `other-${randomUUID()}-${randomUUID()}`,
+    });
+    const revokedAt = new Date(NOW.getTime() + 1_000);
+
+    await revokeDialDeviceByToken(prisma, {
+      token: ownerDevice.token,
+      now: revokedAt,
+    });
+
+    await expect(
+      prisma.crmDialDevice.findUniqueOrThrow({
+        where: { id: ownerDevice.id },
+        select: {
+          revokedAt: true,
+          revocationReason: true,
+          online: true,
+        },
+      }),
+    ).resolves.toEqual({
+      revokedAt,
+      revocationReason: "USER_UNBIND",
+      online: false,
+    });
+    await expect(
+      prisma.crmDialDevice.findUniqueOrThrow({
+        where: { id: otherDevice.id },
+        select: { revokedAt: true, revocationReason: true },
+      }),
+    ).resolves.toEqual({
+      revokedAt: null,
+      revocationReason: null,
+    });
+    await expect(
+      recordDialDeviceHeartbeat(prisma, {
+        deviceId: ownerDevice.id,
+        token: ownerDevice.token,
+        now: revokedAt,
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_DEVICE",
+      status: 401,
+    });
+    await expect(
+      prisma.crmDialDevice.findMany({
+        where: { userId: owner.id, revokedAt: null },
+        select: { id: true },
+      }),
+    ).resolves.toEqual([]);
   });
 
   it("两个独立连接并发兑换同指纹时仅一个成功且失败 receipt 可重试", async () => {

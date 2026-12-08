@@ -168,6 +168,8 @@ describe("Android 外呼终端工程契约", () => {
     expect(api).toContain("uri.rawQuery != null");
     expect(api).toContain("uri.rawFragment != null");
     expect(api).toContain("activeCommandId");
+    expect(api).toContain("fun revoke(");
+    expect(api).toContain("/api/dialer/device/revoke");
     expect(service).toContain("activeCommandId.set(command.id)");
     const plugin = read(
       "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerPlugin.kt",
@@ -175,6 +177,20 @@ describe("Android 外呼终端工程契约", () => {
     expect(plugin).toContain("openBackgroundDialSettings");
     expect(plugin).toContain("Settings.canDrawOverlays(context)");
     expect(plugin).toContain('"activeCall"');
+    const clearPairingStart = plugin.indexOf("fun clearPairing");
+    const permissionsStart = plugin.indexOf(
+      "private fun allRequiredPermissionsGranted",
+    );
+    expect(clearPairingStart).toBeGreaterThan(-1);
+    expect(permissionsStart).toBeGreaterThan(clearPairingStart);
+    const clearPairingBody = plugin.slice(
+      clearPairingStart,
+      permissionsStart,
+    );
+    expect(clearPairingBody).toContain("revokeThenClearPairing(");
+    expect(clearPairingBody).not.toContain(
+      "DialerSecureStore(context).clear()",
+    );
     const secureStore = read(
       "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerSecureStore.kt",
     );

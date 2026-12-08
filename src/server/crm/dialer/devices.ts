@@ -733,6 +733,7 @@ export async function revokeDialDevice(
   input: {
     deviceId: string;
     byUserId: string;
+    revocationReason?: string | null;
     now?: Date;
   },
 ) {
@@ -823,9 +824,42 @@ export async function revokeDialDevice(
       data: {
         revokedAt: device.revokedAt ?? now,
         online: false,
+        ...(input.revocationReason !== undefined
+          ? { revocationReason: input.revocationReason }
+          : {}),
       },
       select: publicDeviceSelect,
     });
     return { device: toPublicDevice(updated, now) };
+  });
+}
+
+export async function revokeDialDeviceByToken(
+  prisma: PrismaClient,
+  input: {
+    token: string;
+    now?: Date;
+  },
+) {
+  const token = input.token.trim();
+  if (!token) throw invalidDeviceError();
+  const device = await prisma.crmDialDevice.findUnique({
+    where: { tokenHash: hashDialDeviceToken(token) },
+    select: authDeviceSelect,
+  });
+  if (
+    !device ||
+    !hasCurrentCrmAccess(device.user) ||
+    device.revokedAt !== null ||
+    !safeTokenHashMatch(token, device.tokenHash)
+  ) {
+    throw invalidDeviceError();
+  }
+
+  return revokeDialDevice(prisma, {
+    deviceId: device.id,
+    byUserId: device.userId,
+    revocationReason: "USER_UNBIND",
+    now: input.now,
   });
 }

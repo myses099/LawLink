@@ -16,7 +16,18 @@ const database = vi.hoisted(() => ({
     findUnique: vi.fn(),
     update: vi.fn(),
   },
+  crmDialCommand: {
+    findMany: vi.fn(),
+    updateMany: vi.fn(),
+  },
+  crmCompanyLease: {
+    deleteMany: vi.fn(),
+  },
+  crmDialSession: {
+    updateMany: vi.fn(),
+  },
   $executeRaw: vi.fn(),
+  $queryRaw: vi.fn(),
   $transaction: vi.fn(),
 }));
 
@@ -45,6 +56,7 @@ import {
   hashDialDeviceToken,
   isDeviceOnline,
   parseDialPairingQrPayload,
+  revokeDialDeviceByToken,
   resolveDialDevicePairingAttemptBudget,
   DIAL_PAIRING_QR_PREFIX,
   DIAL_PAIRING_TOKEN_ALPHABET_SIZE,
@@ -1174,6 +1186,69 @@ describe("外呼设备配对与鉴权", () => {
         now: NOW,
       }),
     ).resolves.toMatchObject({ id: "device-a" });
+  });
+
+  it("设备 token 自助撤销复用全局锁并写入 USER_UNBIND", async () => {
+    database.crmDialDevice.findUnique.mockImplementation(
+      async ({ where }: { where: Record<string, unknown> }) => {
+        if ("tokenHash" in where) {
+          return deviceRow();
+        }
+        return {
+          id: "device-a",
+          userId: "user-a",
+          revokedAt: null,
+        };
+      },
+    );
+    database.crmDialCommand.findMany.mockResolvedValue([]);
+    database.crmDialSession.updateMany.mockResolvedValue({ count: 0 });
+    database.crmDialDevice.update.mockResolvedValue(
+      deviceRow({ revokedAt: NOW }),
+    );
+
+    await expect(
+      revokeDialDeviceByToken(database as never, {
+        token: TOKEN,
+        now: NOW,
+      }),
+    ).resolves.toMatchObject({
+      device: { id: "device-a" },
+    });
+
+    expect(
+      database.$executeRaw.mock.calls.some((call) =>
+        isAdvisoryLockCall(call[0]),
+      ),
+    ).toBe(true);
+    expect(database.crmDialDevice.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "device-a" },
+        data: expect.objectContaining({
+          online: false,
+          revokedAt: NOW,
+          revocationReason: "USER_UNBIND",
+        }),
+      }),
+    );
+    expect(database.crmDialDevice.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "another-device" },
+      }),
+    );
+
+    database.crmDialDevice.findUnique.mockResolvedValue(
+      deviceRow({ revokedAt: NOW }),
+    );
+    await expect(
+      revokeDialDeviceByToken(database as never, {
+        token: TOKEN,
+        now: NOW,
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_DEVICE",
+      status: 401,
+    });
   });
 
   it("配对兑换必须同时实时拥有 crm.read 和 crm.write", async () => {

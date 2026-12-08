@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   prisma: {},
   exchangeDialDevicePairingCode: vi.fn(),
   recordDialDeviceHeartbeat: vi.fn(),
+  revokeDialDeviceByToken: vi.fn(),
   getNextDialCommand: vi.fn(),
   ackDialCommand: vi.fn(),
   progressDialCommand: vi.fn(),
@@ -25,6 +26,7 @@ vi.mock("@/server/crm/dialer/devices", () => ({
   exchangeDialDevicePairingCode:
     mocks.exchangeDialDevicePairingCode,
   recordDialDeviceHeartbeat: mocks.recordDialDeviceHeartbeat,
+  revokeDialDeviceByToken: mocks.revokeDialDeviceByToken,
 }));
 vi.mock("@/server/crm/dialer/commands", () => ({
   getNextDialCommand: mocks.getNextDialCommand,
@@ -37,12 +39,14 @@ vi.mock("@/server/crm/dialer/commands", () => ({
 
 import { POST as pairDevice } from "@/app/api/dialer/device/pair/route";
 import { POST as heartbeat } from "@/app/api/dialer/device/heartbeat/route";
+import { POST as revokeDevice } from "@/app/api/dialer/device/revoke/route";
 import { GET as nextCommand } from "@/app/api/dialer/commands/next/route";
 import { POST as acknowledgeCommand } from "@/app/api/dialer/commands/[id]/ack/route";
 import { POST as reportProgress } from "@/app/api/dialer/commands/[id]/progress/route";
 import { POST as completeCommand } from "@/app/api/dialer/commands/[id]/complete/route";
 import { runtime as pairRuntime } from "@/app/api/dialer/device/pair/route";
 import { runtime as heartbeatRuntime } from "@/app/api/dialer/device/heartbeat/route";
+import { runtime as revokeRuntime } from "@/app/api/dialer/device/revoke/route";
 import { runtime as nextRuntime } from "@/app/api/dialer/commands/next/route";
 import { runtime as ackRuntime } from "@/app/api/dialer/commands/[id]/ack/route";
 import { runtime as progressRuntime } from "@/app/api/dialer/commands/[id]/progress/route";
@@ -97,13 +101,15 @@ describe("外呼设备与指令 API", () => {
     expect([
       pairRuntime,
       heartbeatRuntime,
+      revokeRuntime,
       nextRuntime,
       ackRuntime,
       progressRuntime,
       completeRuntime,
-    ]).toEqual(Array(6).fill("nodejs"));
+    ]).toEqual(Array(7).fill("nodejs"));
     expect(pairDevice).toBeTypeOf("function");
     expect(heartbeat).toBeTypeOf("function");
+    expect(revokeDevice).toBeTypeOf("function");
     expect(nextCommand).toBeTypeOf("function");
     expect(acknowledgeCommand).toBeTypeOf("function");
     expect(reportProgress).toBeTypeOf("function");
@@ -250,6 +256,72 @@ describe("外呼设备与指令 API", () => {
         activeCommandId: "command-active",
       }),
     );
+  });
+
+  it("设备只能凭 bearer 撤销自身并返回空 JSON", async () => {
+    mocks.revokeDialDeviceByToken.mockResolvedValue({
+      device: { id: "device-owned-by-token" },
+    });
+
+    const response = await revokeDevice(
+      jsonRequest(
+        "https://firm.test/api/dialer/device/revoke",
+        {
+          deviceId: "another-users-device",
+          token: "must-not-be-read-from-body",
+        },
+        { token: TOKEN },
+      ),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain(
+      "no-store",
+    );
+    await expect(response.json()).resolves.toEqual({});
+    expect(mocks.revokeDialDeviceByToken).toHaveBeenCalledWith(
+      mocks.prisma,
+      { token: TOKEN },
+    );
+    expect(mocks.revokeDialDeviceByToken).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        deviceId: "another-users-device",
+      }),
+    );
+  });
+
+  it("设备撤销缺少 token 或 token 无效时统一返回 401 且不泄露凭证", async () => {
+    const missing = await revokeDevice(
+      jsonRequest(
+        "https://firm.test/api/dialer/device/revoke",
+        {},
+      ),
+    );
+    expect(missing.status).toBe(401);
+    expect(mocks.revokeDialDeviceByToken).not.toHaveBeenCalled();
+
+    mocks.revokeDialDeviceByToken.mockRejectedValue(
+      new DialerApiError(
+        "INVALID_DEVICE",
+        401,
+        "设备凭证无效或已撤销",
+      ),
+    );
+    const invalid = await revokeDevice(
+      new Request(
+        "https://firm.test/api/dialer/device/revoke",
+        {
+          method: "POST",
+          headers: { authorization: `Bearer ${TOKEN}` },
+        },
+      ),
+    );
+    expect(invalid.status).toBe(401);
+    const payload = JSON.stringify(await invalid.json());
+    expect(payload).toContain("INVALID_DEVICE");
+    expect(payload).not.toContain(TOKEN);
+    expect(payload).not.toContain(DEVICE_ID);
   });
 
   it("next 使用 bearer 和 deviceId 长轮询且返回完整拨号号码", async () => {
