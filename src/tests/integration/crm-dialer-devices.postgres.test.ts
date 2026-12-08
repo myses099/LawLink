@@ -13,6 +13,7 @@ import {
   exchangeDialDevicePairingCode,
   hashDialDevicePairingCode,
   hashDialDeviceToken,
+  parseDialPairingQrPayload,
 } from "@/server/crm/dialer/devices";
 import { DIALER_STATE_LOCK_KEY } from "@/server/crm/dialer/locks";
 
@@ -84,11 +85,21 @@ async function pairingCode(
   suffix: string,
   db: PrismaClient = prisma,
 ) {
+  const generatedCode = `${suffix}-${randomUUID()}`
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .replace(/[01IO]/g, "2")
+    .padEnd(24, "2")
+    .slice(0, 24);
   return createDialDevicePairingCode(db, {
     userId,
     now: NOW,
-    generateCode: () => `bind${suffix}${randomUUID().slice(0, 8)}`,
+    generateCode: () => generatedCode,
   });
+}
+
+function pairingToken(pairing: { qrPayload: string }) {
+  return parseDialPairingQrPayload(pairing.qrPayload);
 }
 
 async function createDevice(input: {
@@ -160,7 +171,7 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
 
     await expect(
       exchange({
-        code: pairing.code,
+        code: pairingToken(pairing),
         deviceName: "非法指纹手机",
         fingerprintHash: "A".repeat(64),
       }),
@@ -169,7 +180,7 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
       status: 400,
     });
 
-    await expect(receiptStatus(pairing.code)).resolves.toMatchObject({
+    await expect(receiptStatus(pairingToken(pairing))).resolves.toMatchObject({
       status: "PENDING",
       resultJson: null,
     });
@@ -189,14 +200,14 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
       fingerprintHash,
     });
     const pairing = await pairingCode(other.id, "cross");
-    await expect(receiptStatus(pairing.code)).resolves.toMatchObject({
+    await expect(receiptStatus(pairingToken(pairing))).resolves.toMatchObject({
       status: "PENDING",
       resultJson: null,
     });
 
     await expect(
       exchange({
-        code: pairing.code,
+        code: pairingToken(pairing),
         deviceName: "跨账号手机",
         fingerprintHash,
       }),
@@ -205,7 +216,7 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
       status: 409,
     });
 
-    await expect(receiptStatus(pairing.code)).resolves.toMatchObject({
+    await expect(receiptStatus(pairingToken(pairing))).resolves.toMatchObject({
       status: "PENDING",
       resultJson: null,
     });
@@ -234,7 +245,7 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
     const duplicate = await pairingCode(actor.id, "duplicate");
     await expect(
       exchange({
-        code: duplicate.code,
+        code: pairingToken(duplicate),
         deviceName: "同账号重复手机",
         fingerprintHash: fingerprintA,
       }),
@@ -243,13 +254,13 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
       status: 409,
     });
     await expect(
-      receiptStatus(duplicate.code),
+      receiptStatus(pairingToken(duplicate)),
     ).resolves.toMatchObject({ status: "PENDING", resultJson: null });
 
     const second = await pairingCode(actor.id, "second");
     await expect(
       exchange({
-        code: second.code,
+        code: pairingToken(second),
         deviceName: "第二台手机",
         fingerprintHash: fingerprintB,
       }),
@@ -258,7 +269,7 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
       status: 409,
     });
     await expect(
-      receiptStatus(second.code),
+      receiptStatus(pairingToken(second)),
     ).resolves.toMatchObject({ status: "PENDING", resultJson: null });
     expect(
       await prisma.crmDialDevice.count({
@@ -279,7 +290,7 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
     const pairing = await pairingCode(next.id, "rebind");
 
     const result = await exchange({
-      code: pairing.code,
+      code: pairingToken(pairing),
       deviceName: "重新绑定手机",
       fingerprintHash,
     });
@@ -299,7 +310,7 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
       fingerprintHash,
       revokedAt: null,
     });
-    await expect(receiptStatus(pairing.code)).resolves.toMatchObject({
+    await expect(receiptStatus(pairingToken(pairing))).resolves.toMatchObject({
       status: "SUCCESS",
       resultJson: { deviceId: result.device.id },
     });
@@ -331,8 +342,8 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
           ),
         );
       const requests = [
-        start(firstClient, firstPairing.code, "并发手机甲"),
-        start(secondClient, secondPairing.code, "并发手机乙"),
+        start(firstClient, pairingToken(firstPairing), "并发手机甲"),
+        start(secondClient, pairingToken(secondPairing), "并发手机乙"),
       ];
       release();
 
@@ -363,13 +374,15 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
         loserIndex === 0 ? secondPairing : firstPairing;
       const loserActorId =
         loserIndex === 0 ? first.id : second.id;
-      const winnerReceipt = await receiptStatus(winnerPairing.code);
+      const winnerReceipt = await receiptStatus(
+        pairingToken(winnerPairing),
+      );
       expect(winnerReceipt.status).toBe("SUCCESS");
       expect(winnerReceipt.resultJson).toMatchObject({
         deviceId: expect.any(String),
       });
       await expect(
-        receiptStatus(loserPairing.code),
+        receiptStatus(pairingToken(loserPairing)),
       ).resolves.toMatchObject({ status: "PENDING", resultJson: null });
       expect(
         await prisma.crmDialDevice.count({
@@ -413,13 +426,13 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
       const requests = [
         start(
           firstClient,
-          firstPairing.code,
+          pairingToken(firstPairing),
           "同账号并发甲",
           firstFingerprint,
         ),
         start(
           secondClient,
-          secondPairing.code,
+          pairingToken(secondPairing),
           "同账号并发乙",
           secondFingerprint,
         ),
@@ -451,13 +464,15 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
         loserIndex === 0 ? firstPairing : secondPairing;
       const winnerPairing =
         loserIndex === 0 ? secondPairing : firstPairing;
-      const winnerReceipt = await receiptStatus(winnerPairing.code);
+      const winnerReceipt = await receiptStatus(
+        pairingToken(winnerPairing),
+      );
       expect(winnerReceipt.status).toBe("SUCCESS");
       expect(winnerReceipt.resultJson).toMatchObject({
         deviceId: expect.any(String),
       });
       await expect(
-        receiptStatus(loserPairing.code),
+        receiptStatus(pairingToken(loserPairing)),
       ).resolves.toMatchObject({ status: "PENDING", resultJson: null });
     } finally {
       await Promise.all([
@@ -503,7 +518,7 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
       await expect(
         exchange(
           {
-            code: pairing.code,
+            code: pairingToken(pairing),
             deviceName: "锁超时手机",
             fingerprintHash,
             pairingBudget: {
@@ -527,7 +542,7 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
       );
       expect(elapsedMs).toBeGreaterThanOrEqual(600);
       expect(elapsedMs).toBeLessThan(1_800);
-      await expect(receiptStatus(pairing.code)).resolves.toMatchObject({
+      await expect(receiptStatus(pairingToken(pairing))).resolves.toMatchObject({
         status: "PENDING",
         resultJson: null,
       });
@@ -542,7 +557,7 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
 
       const retried = await exchange(
         {
-          code: pairing.code,
+          code: pairingToken(pairing),
           deviceName: "锁释放后重试手机",
           fingerprintHash,
           pairingBudget: {
@@ -556,7 +571,7 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
         contender,
       );
       expect(retried.device.userId).toBe(actor.id);
-      await expect(receiptStatus(pairing.code)).resolves.toMatchObject({
+      await expect(receiptStatus(pairingToken(pairing))).resolves.toMatchObject({
         status: "SUCCESS",
         resultJson: { deviceId: retried.device.id },
       });

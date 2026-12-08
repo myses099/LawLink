@@ -30,12 +30,17 @@ vi.mock("@/lib/crm/session", () => ({
 
 import {
   authenticateDialDevice,
+  buildDialPairingQrPayload,
   createDialDevicePairingCode,
   exchangeDialDevicePairingCode,
   hashDialDevicePairingCode,
   hashDialDeviceToken,
   isDeviceOnline,
+  parseDialPairingQrPayload,
   resolveDialDevicePairingAttemptBudget,
+  DIAL_PAIRING_QR_PREFIX,
+  DIAL_PAIRING_TOKEN_ALPHABET_SIZE,
+  DIAL_PAIRING_TOKEN_LENGTH,
   DIAL_DEVICE_PAIR_TOTAL_BUDGET_MS,
   DIAL_DEVICE_ONLINE_TTL_MS,
   PAIRING_CODE_TTL_MS,
@@ -55,7 +60,6 @@ import {
 const NOW = new Date("2026-12-05T10:00:00+08:00");
 const TOKEN = "test-device-token-with-at-least-32-bytes";
 const PAIRING_TOKEN = "ABCD2345EFGH6789JKLMNPQR";
-const QR_PAIRING_PREFIX = "lawlink-pair:v1:";
 const FINGERPRINT_A = "a".repeat(64);
 const FINGERPRINT_B = "b".repeat(64);
 
@@ -81,12 +85,15 @@ function exchangePairing(input: PairingExchangeInput) {
   return exchangeDialDevicePairingCode(database as never, input as never);
 }
 
-function pendingPairing(actorId = "user-a") {
+function pendingPairing(
+  actorId = "user-a",
+  token = "ABCD2345EFGH",
+) {
   return {
     id: "pair-1",
     actorId,
     action: "CRM_DIAL_DEVICE_PAIR",
-    operationId: hashDialDevicePairingCode("ABCD2345EFGH"),
+    operationId: hashDialDevicePairingCode(token),
     status: "PENDING",
     expiresAt: new Date(NOW.getTime() + 60_000),
     actor: {
@@ -190,6 +197,53 @@ describe("外呼设备配对与鉴权", () => {
     );
   });
 
+  describe("二维码绑定载荷契约", () => {
+    it("二维码载荷可严格 round-trip 且保持约 120 bit 熵", () => {
+      const payload = buildDialPairingQrPayload(PAIRING_TOKEN);
+
+      expect(payload).toBe(
+        `${DIAL_PAIRING_QR_PREFIX}${PAIRING_TOKEN}`,
+      );
+      expect(parseDialPairingQrPayload(payload)).toBe(
+        PAIRING_TOKEN,
+      );
+      expect(DIAL_PAIRING_TOKEN_LENGTH).toBe(24);
+      expect(
+        Math.log2(DIAL_PAIRING_TOKEN_ALPHABET_SIZE) *
+          DIAL_PAIRING_TOKEN_LENGTH,
+      ).toBe(120);
+    });
+
+    it.each([
+      [
+        "错误版本前缀",
+        `lawlink-pair:v2:${PAIRING_TOKEN}`,
+      ],
+      [
+        "令牌少一位",
+        `${DIAL_PAIRING_QR_PREFIX}${PAIRING_TOKEN.slice(0, -1)}`,
+      ],
+      [
+        "令牌多一位",
+        `${DIAL_PAIRING_QR_PREFIX}${PAIRING_TOKEN}2`,
+      ],
+      [
+        "令牌含歧义字符",
+        `${DIAL_PAIRING_QR_PREFIX}OOOOOOOOOOOOOOOOOOOOOOOO`,
+      ],
+    ])("%s时拒绝解析", (_label, payload) => {
+      expect(() => parseDialPairingQrPayload(payload)).toThrow(
+        "绑定二维码无效",
+      );
+    });
+
+    it("构建器拒绝不符合共享契约的令牌", () => {
+      expect(() => buildDialPairingQrPayload("short")).toThrow(
+        "绑定二维码令牌无效",
+      );
+    });
+  });
+
   it("二维码载荷只含一次性令牌且服务端只落域隔离哈希", async () => {
     database.crmOperationReceipt.create.mockResolvedValue({ id: "pair-1" });
 
@@ -200,7 +254,7 @@ describe("外呼设备配对与鉴权", () => {
     });
 
     expect(result).toEqual({
-      qrPayload: `${QR_PAIRING_PREFIX}${PAIRING_TOKEN}`,
+      qrPayload: `${DIAL_PAIRING_QR_PREFIX}${PAIRING_TOKEN}`,
       expiresAt: new Date(NOW.getTime() + PAIRING_CODE_TTL_MS),
     });
     expect(result).not.toHaveProperty("code");
@@ -253,7 +307,7 @@ describe("外呼设备配对与鉴权", () => {
       expect(serializedResult).not.toContain("user-a");
       expect(serializedResult).not.toContain(
         hashDialDevicePairingCode(
-          result.qrPayload.slice(QR_PAIRING_PREFIX.length),
+          parseDialPairingQrPayload(result.qrPayload),
         ),
       );
     } finally {
@@ -261,7 +315,7 @@ describe("外呼设备配对与鉴权", () => {
     }
   });
 
-  it("兑换时只存设备令牌哈希，明文令牌仅在返回值出现一次", async () => {
+  it("旧版原始配对码仍兼容，兑换只存设备令牌哈希", async () => {
     database.crmOperationReceipt.findFirst.mockResolvedValue(
       pendingPairing(),
     );
@@ -317,6 +371,38 @@ describe("外呼设备配对与鉴权", () => {
     ).toBeLessThan(
       database.crmOperationReceipt.findFirst.mock
         .invocationCallOrder[1],
+    );
+  });
+
+  it("兑换接受完整二维码载荷并只哈希解析出的令牌", async () => {
+    database.crmOperationReceipt.findFirst.mockResolvedValue(
+      pendingPairing("user-a", PAIRING_TOKEN),
+    );
+    database.crmOperationReceipt.updateMany.mockResolvedValue({ count: 1 });
+    database.crmDialDevice.create.mockResolvedValue(
+      deviceRow({
+        userId: "user-a",
+        tokenHash: hashDialDeviceToken(TOKEN),
+      }),
+    );
+    database.crmOperationReceipt.update.mockResolvedValue({ id: "pair-1" });
+
+    const result = await exchangePairing({
+      code: buildDialPairingQrPayload(PAIRING_TOKEN),
+      deviceName: "扫码手机",
+      platform: "ANDROID",
+      fingerprintHash: FINGERPRINT_A,
+      now: NOW,
+      generateToken: () => TOKEN,
+    });
+
+    expect(result.token).toBe(TOKEN);
+    expect(database.crmOperationReceipt.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          operationId: hashDialDevicePairingCode(PAIRING_TOKEN),
+        }),
+      }),
     );
   });
 

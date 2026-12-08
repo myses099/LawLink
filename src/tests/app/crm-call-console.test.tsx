@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   recordDialBusinessResultAction: vi.fn(),
   markDialDecisionMakerAction: vi.fn(),
   setDialLeadIntentLevelAction: vi.fn(),
+  qrCodeToDataURL: vi.fn(),
   refresh: vi.fn(),
 }));
 
@@ -31,6 +32,10 @@ vi.mock("@/server/crm/dialer/actions", () => ({
   recordDialBusinessResultAction: mocks.recordDialBusinessResultAction,
   markDialDecisionMakerAction: mocks.markDialDecisionMakerAction,
   setDialLeadIntentLevelAction: mocks.setDialLeadIntentLevelAction,
+}));
+vi.mock("qrcode", () => ({
+  default: { toDataURL: mocks.qrCodeToDataURL },
+  toDataURL: mocks.qrCodeToDataURL,
 }));
 
 import {
@@ -309,7 +314,7 @@ describe("电脑端自动外呼控制台", () => {
     expect(screen.getByRole("button", { name: "刷新设备状态" })).toBeEnabled();
     for (const name of [
       "开始自动外呼",
-      "生成配对码",
+      "生成绑定二维码",
       "撤销 销售外呼手机",
       "已加微信",
       "暂未加成功",
@@ -319,6 +324,40 @@ describe("电脑端自动外呼控制台", () => {
     ]) {
       expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     }
+  });
+
+  it("生成设备绑定二维码且不显示短码或二维码载荷明文", async () => {
+    const payload =
+      "lawlink-pair:v1:ABCD2345EFGH6789JKLMNPQR";
+    const dataUrl = "data:image/png;base64,QR_TEST_IMAGE";
+    mocks.createDialDevicePairingCodeAction.mockResolvedValue({
+      qrPayload: payload,
+      expiresAt: new Date("2026-12-08T10:05:00.000Z"),
+    });
+    mocks.qrCodeToDataURL.mockResolvedValue(dataUrl);
+    render(
+      <CallConsole canWrite devices={[]} session={null} call={null} />,
+    );
+
+    fireEvent.click(screen.getByText("设备与配对"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "生成绑定二维码" }),
+    );
+
+    await waitFor(() =>
+      expect(mocks.qrCodeToDataURL).toHaveBeenCalledWith(
+        payload,
+        expect.any(Object),
+      ),
+    );
+    const image = await screen.findByRole("img", {
+      name: "设备绑定二维码",
+    });
+    expect(image).toHaveAttribute("src", dataUrl);
+    expect(screen.queryByText(payload)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("ABCD2345EFGH6789JKLMNPQR"),
+    ).not.toBeInTheDocument();
   });
 
   it("撤销设备先使用统一确认框，确认后再调用服务", async () => {

@@ -21,6 +21,7 @@ import {
   createDialDevicePairingCode,
   exchangeDialDevicePairingCode,
   hashDialDeviceToken,
+  parseDialPairingQrPayload,
   recordDialDeviceHeartbeat,
   revokeDialDevice,
 } from "@/server/crm/dialer/devices";
@@ -64,6 +65,9 @@ if (configuredUrl && configFailure) {
 }
 
 const NOW = new Date("2099-12-07T11:00:00+08:00");
+const PAIRING_TOKEN = "ABCD2345EFGH6789JKLMNPQR";
+const EXPIRING_PAIRING_TOKEN = "2345EFGH6789JKLMNPQRABCD";
+const WRITE_ONLY_PAIRING_TOKEN = "EFGH6789JKLMNPQRABCD2345";
 let prisma: PrismaClient;
 
 async function createActor(input: {
@@ -617,10 +621,10 @@ describe.skipIf(!configuredUrl)(
       const pairing = await createDialDevicePairingCode(prisma, {
         userId: actor.id,
         now: NOW,
-        generateCode: () => "abcd2345efgh",
+        generateCode: () => PAIRING_TOKEN,
       });
       const exchanged = await exchangeDialDevicePairingCode(prisma, {
-        code: pairing.code,
+        code: parseDialPairingQrPayload(pairing.qrPayload),
         deviceName: "配对手机",
         fingerprintHash: "a".repeat(64),
         platform: "ANDROID",
@@ -640,7 +644,7 @@ describe.skipIf(!configuredUrl)(
       expect(stored.tokenHash).not.toBe(exchanged.token);
       await expect(
         exchangeDialDevicePairingCode(prisma, {
-          code: pairing.code,
+          code: parseDialPairingQrPayload(pairing.qrPayload),
           deviceName: "重复兑换手机",
           fingerprintHash: "a".repeat(64),
           platform: "ANDROID",
@@ -653,12 +657,12 @@ describe.skipIf(!configuredUrl)(
         {
           userId: actor.id,
           now: NOW,
-          generateCode: () => "expire2345ef",
+          generateCode: () => EXPIRING_PAIRING_TOKEN,
         },
       );
       await expect(
         exchangeDialDevicePairingCode(prisma, {
-          code: expiring.code,
+          code: parseDialPairingQrPayload(expiring.qrPayload),
           deviceName: "过期手机",
           fingerprintHash: "b".repeat(64),
           platform: "ANDROID",
@@ -680,12 +684,12 @@ describe.skipIf(!configuredUrl)(
       const pairing = await createDialDevicePairingCode(prisma, {
         userId: actor.id,
         now: NOW,
-        generateCode: () => "writeonly234",
+        generateCode: () => WRITE_ONLY_PAIRING_TOKEN,
       });
 
       await expect(
         exchangeDialDevicePairingCode(prisma, {
-          code: pairing.code,
+          code: parseDialPairingQrPayload(pairing.qrPayload),
           deviceName: "写权限手机",
           fingerprintHash: "c".repeat(64),
           platform: "ANDROID",

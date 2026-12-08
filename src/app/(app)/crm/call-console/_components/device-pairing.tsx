@@ -3,7 +3,6 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Copy,
   KeyRound,
   RefreshCw,
   Smartphone,
@@ -11,6 +10,7 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
+import QRCode from "qrcode";
 import { confirmDialog } from "@/components/patterns/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { ActionError, actionErrorMessage } from "@/lib/action-error";
@@ -39,21 +39,27 @@ export function DevicePairing({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [pairing, setPairing] = useState<{
-    code: string;
+    qrDataUrl: string;
     expiresAt: string;
   } | null>(null);
   const [error, setError] = useState("");
-  const [copied, setCopied] = useState(false);
 
-  function createCode() {
+  function createPairingQr() {
     setError("");
-    setCopied(false);
     startTransition(async () => {
       try {
         const result =
           await createDialDevicePairingCodeAction();
+        const qrDataUrl = await QRCode.toDataURL(
+          result.qrPayload,
+          {
+            errorCorrectionLevel: "M",
+            margin: 2,
+            width: 320,
+          },
+        );
         setPairing({
-          code: result.code,
+          qrDataUrl,
           expiresAt: result.expiresAt.toISOString(),
         });
       } catch (caught) {
@@ -61,25 +67,10 @@ export function DevicePairing({
           caught instanceof ActionError
             ? caught.message
             : actionErrorMessage(caught) ||
-                "配对码生成失败，请稍后重试",
+                "二维码生成失败，请稍后重试",
         );
       }
     });
-  }
-
-  async function copyCode() {
-    if (!pairing) return;
-    setError("");
-    try {
-      if (!navigator.clipboard?.writeText) {
-        throw new Error("Clipboard unavailable");
-      }
-      await navigator.clipboard.writeText(pairing.code);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-      setError("复制失败，请长按配对码手动复制。");
-    }
   }
 
   async function revoke(deviceId: string, name: string) {
@@ -122,7 +113,7 @@ export function DevicePairing({
               尚未绑定外呼手机
             </p>
             <p className="mt-1 text-xs text-[var(--t-muted)]">
-              生成一次性配对码，在安卓外呼 App 中输入即可绑定。
+              生成绑定二维码，在安卓外呼 App 中扫码即可绑定。
             </p>
           </div>
         ) : (
@@ -184,11 +175,11 @@ export function DevicePairing({
             type="button"
             variant="outline"
             className="min-h-11"
-            onClick={createCode}
+            onClick={createPairingQr}
             disabled={pending}
           >
             <KeyRound aria-hidden="true" />
-            生成配对码
+            生成绑定二维码
           </Button>
         ) : null}
         <Button
@@ -208,29 +199,28 @@ export function DevicePairing({
           role="status"
           className="rounded-[10px] border border-[var(--teal-line)] bg-[var(--teal-soft)] p-3"
         >
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-xs text-[var(--t-secondary)]">
-                一次性配对码
+          <div className="grid gap-3 sm:grid-cols-[240px_minmax(0,1fr)] sm:items-center">
+            {/* eslint-disable-next-line @next/next/no-img-element -- QR data URL is generated in-browser and must not be transformed. */}
+            <img
+              src={pairing.qrDataUrl}
+              alt="设备绑定二维码"
+              width={240}
+              height={240}
+              className="size-60 rounded-[8px] bg-white p-2"
+            />
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-foreground">
+                设备绑定二维码
               </p>
-              <p className="mt-1 font-mono text-xl font-semibold tracking-[0.18em] text-foreground">
-                {pairing.code}
+              <p className="mt-2 text-xs leading-5 text-[var(--t-muted)]">
+                请使用安卓外呼 App 扫码绑定。二维码仅可使用一次，
+                不要转发或截图分享。
+              </p>
+              <p className="mt-3 text-xs text-[var(--t-muted)]">
+                有效至 {formatCrmDateTime(pairing.expiresAt)}
               </p>
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="min-h-11"
-              onClick={copyCode}
-            >
-              <Copy aria-hidden="true" />
-              {copied ? "已复制" : "复制"}
-            </Button>
           </div>
-          <p className="mt-2 text-xs text-[var(--t-muted)]">
-            有效至 {formatCrmDateTime(pairing.expiresAt)}，使用一次后失效。
-          </p>
         </div>
       ) : null}
 

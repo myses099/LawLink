@@ -1,6 +1,7 @@
 import {
   createHash,
   randomBytes,
+  randomInt,
   timingSafeEqual,
 } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
@@ -22,6 +23,14 @@ import {
 } from "@/lib/roles/catalog";
 
 export const PAIRING_CODE_TTL_MS = 5 * 60_000;
+const DIAL_PAIRING_QR_FAMILY_PREFIX = "lawlink-pair:";
+export const DIAL_PAIRING_QR_PREFIX =
+  `${DIAL_PAIRING_QR_FAMILY_PREFIX}v1:`;
+export const DIAL_PAIRING_TOKEN_LENGTH = 24;
+export const DIAL_PAIRING_TOKEN_ALPHABET =
+  "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+export const DIAL_PAIRING_TOKEN_ALPHABET_SIZE =
+  DIAL_PAIRING_TOKEN_ALPHABET.length;
 export const DIAL_DEVICE_ONLINE_TTL_MS = 90_000;
 export const DIAL_DEVICE_PAIR_ACTION = "CRM_DIAL_DEVICE_PAIR";
 export const DIAL_DEVICE_FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/;
@@ -31,9 +40,9 @@ const PAIRING_CODE_DOMAIN =
   "lawlink:crm-dialer:pairing-code:v1:";
 const DEVICE_TOKEN_DOMAIN =
   "lawlink:crm-dialer:device-token:v1:";
-const PAIRING_QR_PREFIX = "lawlink-pair:v1:";
-const PAIRING_TOKEN_LENGTH = 24;
-const PAIRING_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const DIAL_PAIRING_TOKEN_PATTERN = new RegExp(
+  `^[${DIAL_PAIRING_TOKEN_ALPHABET}]{${DIAL_PAIRING_TOKEN_LENGTH}}$`,
+);
 const PAIR_TRANSACTION_MAX_ATTEMPTS = 3;
 const PAIR_TRANSACTION_MAX_WAIT_MS = 500;
 const PAIR_TRANSACTION_TIMEOUT_MS = 3_500;
@@ -184,6 +193,40 @@ export function normalizeDialPairingCode(value: string) {
     .replace(/[^A-Z0-9]/g, "");
 }
 
+function assertDialPairingToken(token: string) {
+  if (!DIAL_PAIRING_TOKEN_PATTERN.test(token)) {
+    throw new DialerApiError(
+      "INVALID_INPUT",
+      400,
+      "绑定二维码令牌无效",
+    );
+  }
+}
+
+export function buildDialPairingQrPayload(token: string) {
+  assertDialPairingToken(token);
+  return `${DIAL_PAIRING_QR_PREFIX}${token}`;
+}
+
+export function parseDialPairingQrPayload(payload: string) {
+  if (!payload.startsWith(DIAL_PAIRING_QR_PREFIX)) {
+    throw new DialerApiError(
+      "INVALID_INPUT",
+      400,
+      "绑定二维码无效",
+    );
+  }
+  const token = payload.slice(DIAL_PAIRING_QR_PREFIX.length);
+  if (!DIAL_PAIRING_TOKEN_PATTERN.test(token)) {
+    throw new DialerApiError(
+      "INVALID_INPUT",
+      400,
+      "绑定二维码无效",
+    );
+  }
+  return token;
+}
+
 export function hashDialDevicePairingCode(value: string) {
   return createHash("sha256")
     .update(PAIRING_CODE_DOMAIN)
@@ -199,10 +242,12 @@ export function hashDialDeviceToken(token: string) {
 }
 
 function randomPairingCode() {
-  const bytes = randomBytes(PAIRING_TOKEN_LENGTH);
   return Array.from(
-    bytes,
-    (byte) => PAIRING_CODE_ALPHABET[byte % PAIRING_CODE_ALPHABET.length],
+    { length: DIAL_PAIRING_TOKEN_LENGTH },
+    () =>
+      DIAL_PAIRING_TOKEN_ALPHABET[
+        randomInt(DIAL_PAIRING_TOKEN_ALPHABET_SIZE)
+      ],
   ).join("");
 }
 
@@ -267,9 +312,7 @@ export async function createDialDevicePairingCode(
   const code = normalizeDialPairingCode(
     input.generateCode?.() ?? randomPairingCode(),
   );
-  if (!/^[A-Z0-9]{8,24}$/.test(code)) {
-    throw new Error("外呼设备配对码格式无效");
-  }
+  assertDialPairingToken(code);
   const expiresAt = new Date(
     now.getTime() + PAIRING_CODE_TTL_MS,
   );
@@ -289,7 +332,7 @@ export async function createDialDevicePairingCode(
   });
 
   return {
-    qrPayload: `${PAIRING_QR_PREFIX}${code}`,
+    qrPayload: buildDialPairingQrPayload(code),
     expiresAt,
   };
 }
@@ -396,6 +439,13 @@ function toPublicDevice(
   };
 }
 
+function resolveDialPairingToken(value: string) {
+  if (value.trim().startsWith(DIAL_PAIRING_QR_FAMILY_PREFIX)) {
+    return parseDialPairingQrPayload(value);
+  }
+  return normalizeDialPairingCode(value);
+}
+
 export async function exchangeDialDevicePairingCode(
   prisma: PrismaClient,
   input: {
@@ -417,7 +467,7 @@ export async function exchangeDialDevicePairingCode(
   },
 ) {
   const now = input.now ?? new Date();
-  const normalizedCode = normalizeDialPairingCode(input.code);
+  const normalizedCode = resolveDialPairingToken(input.code);
   const fingerprintHash = input.fingerprintHash;
   assertDialDeviceFingerprint(fingerprintHash);
   const platform = (input.platform ?? "ANDROID").toUpperCase();
