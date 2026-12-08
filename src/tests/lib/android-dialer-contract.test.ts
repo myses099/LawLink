@@ -2,6 +2,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import {
+  pairingScanBlockedReason,
+  parsePairingPayload,
+} from "../../mobile/dialer/pairing-scan.js";
 
 const root = process.cwd();
 
@@ -71,6 +75,7 @@ describe("Android 外呼终端工程契约", () => {
       .map((match) => match[1])
       .sort();
     expect(declaredPermissions).toEqual([
+      "android.permission.CAMERA",
       "android.permission.CALL_PHONE",
       "android.permission.READ_PHONE_STATE",
       "android.permission.READ_CALL_LOG",
@@ -270,6 +275,152 @@ describe("Android 外呼终端工程契约", () => {
     expect(manifest).toContain(
       "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE",
     );
+  });
+
+  it("手机端只接受严格的 LawLink 配对二维码载荷", () => {
+    const validToken = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+    expect(parsePairingPayload(`lawlink-pair:v1:${validToken}`)).toBe(
+      validToken,
+    );
+
+    for (const invalidPayload of [
+      "",
+      "普通文本",
+      validToken,
+      `https://lawlink.test/pair?token=${validToken}`,
+      `lawlink-pair:v2:${validToken}`,
+      `lawlink-pair:v1:${validToken.toLowerCase()}`,
+      `lawlink-pair:v1:${validToken.slice(0, -1)}`,
+      `lawlink-pair:v1:${validToken}A`,
+      ` lawlink-pair:v1:${validToken}`,
+      `lawlink-pair:v1:${validToken}\n`,
+      `lawlink-pair:v1:${validToken}-`,
+    ]) {
+      expect(parsePairingPayload(invalidPayload), invalidPayload).toBeNull();
+    }
+
+    expect(pairingScanBlockedReason({ paired: false })).toBeNull();
+    expect(pairingScanBlockedReason({ paired: true })).toBe("paired");
+    expect(
+      pairingScanBlockedReason({ paired: true, pendingDeviceRevocation: {} }),
+    ).toBe("pending-revocation");
+  });
+
+  it("扫码绑定使用本地 ML Kit 相机流并完整清理扫描状态", () => {
+    const mobileIndex = read("src/mobile/dialer/index.html");
+    const mobileApp = read("src/mobile/dialer/app.js");
+
+    for (const requiredText of [
+      "扫码绑定",
+      'id="scan-pairing-button"',
+      'id="cancel-pairing-scan-button"',
+      'id="open-camera-settings-button"',
+      "进入系统设置",
+      "启动后台服务",
+      "停止后台服务",
+    ]) {
+      expect(mobileIndex).toContain(requiredText);
+    }
+    expect(mobileIndex).not.toContain('id="pairing-code"');
+    expect(mobileIndex).not.toContain("<input");
+    expect(mobileIndex).not.toContain("一次性配对码");
+
+    for (const requiredText of [
+      "checkPermissions()",
+      "requestPermissions()",
+      "addListener(",
+      '"barcodesScanned"',
+      '"scanError"',
+      "startScan()",
+      "stopScan()",
+      "openSettings()",
+      "barcode-scanner-active",
+      "scanPairingButton.disabled =",
+      "pairingScanBlockedReason(",
+    ]) {
+      expect(mobileApp).toContain(requiredText);
+    }
+    expect(mobileApp).not.toMatch(/BarcodeScanner\.scan\s*\(/);
+    expect(mobileApp).not.toContain(
+      "isGoogleBarcodeScannerModuleAvailable",
+    );
+    expect(mobileApp).not.toContain(
+      "installGoogleBarcodeScannerModule",
+    );
+
+    const cleanupStart = mobileApp.indexOf(
+      "async function stopPairingScan",
+    );
+    const cleanupEnd = mobileApp.indexOf(
+      "async function pairScannedToken",
+      cleanupStart,
+    );
+    expect(cleanupStart).toBeGreaterThan(-1);
+    expect(cleanupEnd).toBeGreaterThan(cleanupStart);
+    const cleanupBody = mobileApp.slice(cleanupStart, cleanupEnd);
+    expect(cleanupBody).toContain("listener.remove()");
+    expect(cleanupBody).toContain("stopScan()");
+    expect(cleanupBody).toContain(
+      'classList.remove("barcode-scanner-active")',
+    );
+
+    const pairStart = mobileApp.indexOf("async function pairScannedToken");
+    const pairEnd = mobileApp.indexOf(
+      "async function handleBarcodesScanned",
+      pairStart,
+    );
+    expect(pairStart).toBe(cleanupEnd);
+    expect(pairEnd).toBeGreaterThan(pairStart);
+    const pairBody = mobileApp.slice(pairStart, pairEnd);
+    expect(pairBody).toContain("code: scannedToken");
+    expect(pairBody).not.toContain("rawValue");
+    expect(pairBody).not.toContain("serverUrl");
+
+    const barcodeHandlerStart = mobileApp.indexOf(
+      "async function handleBarcodesScanned",
+    );
+    const barcodeHandlerEnd = mobileApp.indexOf(
+      "async function handleScanError",
+      barcodeHandlerStart,
+    );
+    const errorHandlerEnd = mobileApp.indexOf(
+      "async function startPairingScan",
+      barcodeHandlerEnd,
+    );
+    expect(mobileApp.slice(barcodeHandlerStart, barcodeHandlerEnd)).toContain(
+      "await stopPairingScan()",
+    );
+    expect(mobileApp.slice(barcodeHandlerEnd, errorHandlerEnd)).toContain(
+      "await stopPairingScan()",
+    );
+    const cancelStart = mobileApp.indexOf(
+      'cancelPairingScanButton?.addEventListener("click"',
+    );
+    const cancelEnd = mobileApp.indexOf(
+      'openCameraSettingsButton?.addEventListener("click"',
+      cancelStart,
+    );
+    expect(mobileApp.slice(cancelStart, cancelEnd)).toContain(
+      "await stopPairingScan()",
+    );
+  });
+
+  it("Android 清单声明相机与本地 ML Kit 模块，不新增 GMS 清单依赖", () => {
+    const manifest = read(
+      "android/app/src/main/AndroidManifest.xml",
+    );
+    expect(manifest).toContain(
+      '<uses-permission android:name="android.permission.CAMERA" />',
+    );
+    const applicationStart = manifest.indexOf("<application");
+    const applicationEnd = manifest.indexOf("</application>");
+    expect(applicationStart).toBeGreaterThan(-1);
+    expect(applicationEnd).toBeGreaterThan(applicationStart);
+    const application = manifest.slice(applicationStart, applicationEnd);
+    expect(application).toContain(
+      '<meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />',
+    );
+    expect(manifest).not.toContain("com.google.android.gms");
   });
 
   it("签名材料不入库，release 配置从本地属性读取签名", () => {

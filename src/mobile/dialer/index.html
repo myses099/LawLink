@@ -32,9 +32,9 @@
           正在检查设备绑定和运行权限。
         </p>
         <div class="primary-actions">
-          <button id="start-button" type="button" hidden>启动外呼服务</button>
+          <button id="start-button" type="button" hidden>启动后台服务</button>
           <button id="stop-button" type="button" class="danger" hidden>
-            暂停外呼服务
+            停止后台服务
           </button>
           <button
             id="permissions-button"
@@ -77,7 +77,7 @@
         <section class="pending-guidance">
           <h3>电脑端处理指引</h3>
           <p>
-            进程被系统回收后，手机无法再自动恢复这次撤销。无法恢复时到电脑后台撤销本设备，再重新生成配对码。
+            进程被系统回收后，手机无法再自动恢复这次撤销。无法恢复时到电脑后台撤销本设备，再重新生成绑定二维码。
           </p>
         </section>
       </section>
@@ -104,7 +104,7 @@
 
       <p id="desktop-recovery-note" class="desktop-recovery-note">
         如手机曾提示“设备撤销待处理”，即使重启后提示消失，也请到电脑端
-        LawLink 外呼控制台撤销本设备，再重新生成配对码。手机无法自动恢复
+        LawLink 外呼控制台撤销本设备，再重新生成绑定二维码。手机无法自动恢复
         已丢失的待撤销凭证。
       </p>
 
@@ -117,21 +117,60 @@
           <span id="pairing-summary-status" class="summary-meta"> 未绑定 </span>
         </summary>
         <div class="panel-body">
-          <label for="pairing-code">一次性配对码</label>
-          <input
-            id="pairing-code"
-            inputmode="text"
-            autocomplete="one-time-code"
-            maxlength="12"
-            placeholder="输入 12 位配对码"
-          />
-          <button id="pair-button" type="button">绑定这台手机</button>
+          <p class="pairing-copy">
+            在电脑端 LawLink 外呼控制台生成绑定二维码，再用本机扫描。
+          </p>
+          <button id="scan-pairing-button" type="button">扫码绑定</button>
+          <section
+            id="camera-permission-guidance"
+            class="permission-guidance"
+            hidden
+          >
+            <h3>需要相机权限</h3>
+            <p>
+              请进入系统设置，在 LawLink 外呼的应用权限中允许使用相机，然后返回重新扫码。
+            </p>
+            <button
+              id="open-camera-settings-button"
+              type="button"
+              class="secondary"
+            >
+              进入系统设置
+            </button>
+          </section>
           <p id="pair-message" class="message" role="status"></p>
           <p id="pairing-desktop-guidance" class="message" hidden>
             当前手机或账号仍有服务器设备绑定。请到电脑端 LawLink 外呼控制台撤销本设备，再回到手机重新配对。
           </p>
         </div>
       </details>
+
+      <section
+        id="pairing-scan-overlay"
+        class="pairing-scan-overlay"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pairing-scan-title"
+        hidden
+      >
+        <div class="pairing-scan-top">
+          <p class="eyebrow">绑定设备</p>
+          <h2 id="pairing-scan-title">扫描电脑端绑定二维码</h2>
+        </div>
+        <div class="scan-frame" aria-hidden="true"></div>
+        <div class="pairing-scan-bottom">
+          <p id="pairing-scan-message" role="status">
+            请将二维码放入取景框，识别成功后将自动绑定。
+          </p>
+          <button
+            id="cancel-pairing-scan-button"
+            type="button"
+            class="secondary"
+          >
+            取消扫描
+          </button>
+        </div>
+      </section>
 
       <details class="panel">
         <summary>
@@ -161,6 +200,6 @@
         </div>
       </details>
     </main>
-    <script src="./app.js"></script>
+    <script type="module" src="./app.js"></script>
   </body>
 </html>
