@@ -788,6 +788,10 @@ class DialerPlugin : Plugin() {
                 JSObject()
                     .put("commandId", runtime.commandId)
                     .put("clientName", runtime.clientName)
+                    .put(
+                        "legalRepresentative",
+                        runtime.legalRepresentative,
+                    )
                     .put("phoneLast4", runtime.phoneLast4)
                     .put("phase", runtime.phase)
                     .put("technicalResult", runtime.technicalResult)

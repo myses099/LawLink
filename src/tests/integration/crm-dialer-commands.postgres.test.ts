@@ -190,12 +190,33 @@ async function createPoolCandidate(input: {
   actorId: string;
   name: string;
   phone: string;
+  legalRep?: string | null;
+  archiveLegalRepresentative?: string | null;
 }) {
+  const enterpriseArchive =
+    input.archiveLegalRepresentative === undefined
+      ? null
+      : await prisma.enterpriseArchive.create({
+          data: {
+            name: input.name,
+            normalizedName: input.name.toLocaleLowerCase("zh-CN"),
+            unifiedSocialCreditCodeEncrypted: `encrypted-${randomUUID()}`,
+            unifiedSocialCreditCodeBlind: `${randomUUID()}${randomUUID()}`
+              .replaceAll("-", ""),
+            unifiedSocialCreditCodeLast4: "0000",
+            legalRepresentative:
+              input.archiveLegalRepresentative,
+            sourceType: "MANUAL",
+          },
+          select: { id: true },
+        });
   const client = await prisma.client.create({
     data: {
       name: input.name,
       type: "COMPANY",
       idNumberBlind: `blind-${randomUUID()}`,
+      legalRep: input.legalRep,
+      enterpriseArchiveId: enterpriseArchive?.id,
     },
     select: { id: true, name: true },
   });
@@ -232,6 +253,7 @@ async function createPoolCandidate(input: {
   });
   return {
     client,
+    enterpriseArchive,
     lead,
     phone,
     companyKey: companyKeyFromClientId(client.id),
@@ -409,6 +431,96 @@ describe.skipIf(!configuredUrl)(
           where: { commandId },
         }),
       ).toBeNull();
+    }, 30_000);
+
+    it("创建指令时固化客户法定代表人且历史指令不随客户更新", async () => {
+      const actor = await createActor();
+      const device = await createDevice({
+        userId: actor.id,
+        name: "法人快照优先设备",
+      });
+      await createSession({
+        userId: actor.id,
+        deviceId: device.id,
+      });
+      const candidate = await createPoolCandidate({
+        actorId: actor.id,
+        name: `法人优先企业-${randomUUID()}`,
+        phone: mobile("2"),
+        legalRep: " 客户法人 ",
+        archiveLegalRepresentative: "档案法人",
+      });
+
+      const first = await getNextDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        maxWaitMs: 0,
+        now: () => NOW,
+      });
+
+      expect(first?.command.legalRepresentative).toBe("客户法人");
+      expect(
+        await prisma.crmDialCommand.findUniqueOrThrow({
+          where: { id: first!.command.id },
+          select: { legalRepresentativeSnapshot: true },
+        }),
+      ).toEqual({ legalRepresentativeSnapshot: "客户法人" });
+
+      await prisma.client.update({
+        where: { id: candidate.client.id },
+        data: { legalRep: "新客户法人" },
+      });
+      await prisma.enterpriseArchive.update({
+        where: { id: candidate.enterpriseArchive!.id },
+        data: { legalRepresentative: "新档案法人" },
+      });
+
+      const duplicate = await getNextDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        maxWaitMs: 0,
+        now: () => NOW,
+      });
+      expect(duplicate?.command.id).toBe(first?.command.id);
+      expect(duplicate?.command.legalRepresentative).toBe(
+        "客户法人",
+      );
+    }, 30_000);
+
+    it("客户法定代表人缺失时指令回退企业档案快照", async () => {
+      const actor = await createActor();
+      const device = await createDevice({
+        userId: actor.id,
+        name: "法人档案回退设备",
+      });
+      await createSession({
+        userId: actor.id,
+        deviceId: device.id,
+      });
+      await createPoolCandidate({
+        actorId: actor.id,
+        name: `法人回退企业-${randomUUID()}`,
+        phone: mobile("3"),
+        legalRep: null,
+        archiveLegalRepresentative: " 档案法人 ",
+      });
+
+      const next = await getNextDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        maxWaitMs: 0,
+        now: () => NOW,
+      });
+
+      expect(next?.command.legalRepresentative).toBe(
+        "档案法人",
+      );
+      expect(
+        await prisma.crmDialCommand.findUniqueOrThrow({
+          where: { id: next!.command.id },
+          select: { legalRepresentativeSnapshot: true },
+        }),
+      ).toEqual({ legalRepresentativeSnapshot: "档案法人" });
     }, 30_000);
 
     it("状态推进幂等，跳步拒绝，完成后释放唯一企业 lease", async () => {

@@ -58,6 +58,7 @@ class DialerApiTest {
                 "clientName": "客户",
                 "phone": "13800000001",
                 "phoneLast4": "0001",
+                "legalRepresentative": "张三",
                 "status": "DIALING",
                 "expiresAt": "2026-12-07T03:00:30.000Z",
                 "dialingAt": "2026-12-07T03:00:00.000Z"
@@ -69,6 +70,27 @@ class DialerApiTest {
         assertEquals("c1", command?.id)
         assertEquals("DIALING", command?.status)
         assertEquals("13800000001", command?.phone)
+        assertEquals("张三", command?.legalRepresentative)
+    }
+
+    @Test
+    fun `法定代表人字段缺失时按 null 解析`() {
+        val command = parseDialCommandResponse(
+            """
+            {
+              "command": {
+                "id": "c1",
+                "clientName": "客户",
+                "phone": "13800000001",
+                "phoneLast4": "0001",
+                "status": "DIALING",
+                "expiresAt": "2026-12-07T03:00:30.000Z"
+              }
+            }
+            """.trimIndent(),
+        )
+
+        assertNull(command?.legalRepresentative)
     }
 
     @Test

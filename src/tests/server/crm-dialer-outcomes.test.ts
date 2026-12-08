@@ -14,6 +14,9 @@ import {
   isConnectedDialResult,
 } from "@/server/crm/dialer/attempts";
 import {
+  resolveDialLegalRepresentativeSnapshot,
+} from "@/server/crm/dialer/commands";
+import {
   dialBusinessResultEffect,
   markDialAttemptDecisionMaker,
   recordDialBusinessResult,
@@ -711,5 +714,43 @@ describe("外呼结果映射", () => {
     );
     expect(clientFollowUpCreate).not.toHaveBeenCalled();
     expect(clientActivityCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe("外呼法定代表人快照", () => {
+  it("客户登记法定代表人优先于企业档案", () => {
+    expect(
+      resolveDialLegalRepresentativeSnapshot({
+        clientLegalRep: " 客户法人 ",
+        archiveLegalRepresentative: "档案法人",
+      }),
+    ).toBe("客户法人");
+  });
+
+  it("客户缺失时回退企业档案并去除首尾空白", () => {
+    expect(
+      resolveDialLegalRepresentativeSnapshot({
+        clientLegalRep: "   ",
+        archiveLegalRepresentative: " 档案法人 ",
+      }),
+    ).toBe("档案法人");
+  });
+
+  it("客户与企业档案均缺失时返回 null", () => {
+    expect(
+      resolveDialLegalRepresentativeSnapshot({
+        clientLegalRep: null,
+        archiveLegalRepresentative: "",
+      }),
+    ).toBeNull();
+  });
+
+  it("法定代表人快照限制为一百个字符", () => {
+    expect(
+      resolveDialLegalRepresentativeSnapshot({
+        clientLegalRep: ` ${"法".repeat(101)} `,
+        archiveLegalRepresentative: null,
+      }),
+    ).toBe("法".repeat(100));
   });
 });

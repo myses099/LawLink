@@ -670,6 +670,7 @@ describe("外呼设备与指令 API", () => {
         status: "PENDING",
         phone: "13800000001",
         phoneLast4: "0001",
+        legalRepresentative: "张三",
       },
     });
     const request = new Request(
@@ -689,6 +690,7 @@ describe("外呼设备与指令 API", () => {
       command: {
         id: "command-a",
         phone: "13800000001",
+        legalRepresentative: "张三",
       },
     });
     expect(mocks.getNextDialCommand).toHaveBeenCalledWith(

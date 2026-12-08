@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicReference
 data class DialerRuntimeSnapshot(
     val commandId: String? = null,
     val clientName: String? = null,
+    val legalRepresentative: String? = null,
     val phoneLast4: String? = null,
     val phase: String = "IDLE",
     val technicalResult: String? = null,
@@ -26,6 +27,7 @@ object DialerRuntimeState {
             DialerRuntimeSnapshot(
                 commandId = command.id,
                 clientName = command.clientName,
+                legalRepresentative = command.legalRepresentative,
                 phoneLast4 = command.phoneLast4,
                 phase = "PREPARING",
                 message = "正在准备外呼",

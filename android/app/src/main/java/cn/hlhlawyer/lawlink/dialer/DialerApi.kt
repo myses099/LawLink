@@ -44,6 +44,7 @@ data class PairResult(
 data class DialCommand(
     val id: String,
     val clientName: String,
+    val legalRepresentative: String? = null,
     val phone: String,
     val phoneLast4: String,
     val status: String,
@@ -266,6 +267,11 @@ internal fun parseDialCommandResponse(body: String): DialCommand? {
     return DialCommand(
         id = id,
         clientName = command.optString("clientName", "客户"),
+        legalRepresentative = command
+            .optString("legalRepresentative")
+            .trim()
+            .take(100)
+            .takeIf { it.isNotBlank() && it != "null" },
         phone = phone,
         phoneLast4 = command.optString("phoneLast4"),
         status = status,

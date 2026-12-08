@@ -31,6 +31,29 @@ export const DIALER_LONG_POLL_RETRY_MS = 2_000;
 export const DIALER_LONG_POLL_MAX_ROUNDS = 13;
 export const DIALER_TRANSACTION_BUSY_MAX_ATTEMPTS = 3;
 export const DIALER_EXPIRED_CLEANUP_BATCH_SIZE = 100;
+export const DIAL_LEGAL_REPRESENTATIVE_SNAPSHOT_MAX_LENGTH = 100;
+
+function normalizeDialLegalRepresentative(
+  value: string | null | undefined,
+) {
+  const normalized = value?.trim();
+  if (!normalized) return null;
+  return Array.from(normalized)
+    .slice(0, DIAL_LEGAL_REPRESENTATIVE_SNAPSHOT_MAX_LENGTH)
+    .join("");
+}
+
+export function resolveDialLegalRepresentativeSnapshot(input: {
+  clientLegalRep?: string | null;
+  archiveLegalRepresentative?: string | null;
+}) {
+  return (
+    normalizeDialLegalRepresentative(input.clientLegalRep) ??
+    normalizeDialLegalRepresentative(
+      input.archiveLegalRepresentative,
+    )
+  );
+}
 
 export function resolveDialCommandTiming(input: {
   commandTimeoutSeconds: number;
@@ -143,6 +166,7 @@ const commandSelect = {
   clientId: true,
   salesLeadId: true,
   clientNameSnapshot: true,
+  legalRepresentativeSnapshot: true,
   contactNameSnapshot: true,
   phoneType: true,
   phoneRoleSnapshot: true,
@@ -182,6 +206,7 @@ export type DialerCommandDto = {
   salesLeadId: string;
   operationId: string;
   clientName: string;
+  legalRepresentative: string | null;
   contactName: string | null;
   phone: string;
   phoneLast4: string;
@@ -210,6 +235,7 @@ function commandDto(
     salesLeadId: command.salesLeadId,
     operationId: command.operationId,
     clientName: command.clientNameSnapshot,
+    legalRepresentative: command.legalRepresentativeSnapshot,
     contactName: command.contactNameSnapshot,
     phone: options.includeFullPhone
       ? normalizedPhone
@@ -606,6 +632,26 @@ export async function getNextDialCommand(
 
           await updateDialSweepCursor(tx, sweepPage.nextCursor);
           const candidate = sweepPage.candidate;
+          const client = await tx.client.findUnique({
+            where: { id: candidate.clientId },
+            select: {
+              legalRep: true,
+              enterpriseArchive: {
+                select: {
+                  legalRepresentative: true,
+                },
+              },
+            },
+          });
+          if (!client) {
+            throw new Error("外呼候选客户不存在");
+          }
+          const legalRepresentativeSnapshot =
+            resolveDialLegalRepresentativeSnapshot({
+              clientLegalRep: client.legalRep,
+              archiveLegalRepresentative:
+                client.enterpriseArchive?.legalRepresentative,
+            });
 
           const expiresAt = new Date(
             attemptNow.getTime() + timing.commandTtlMs,
@@ -623,6 +669,7 @@ export async function getNextDialCommand(
               phoneNumberId: candidate.phoneNumberId,
               clientNameSnapshot: candidate.clientName,
               salesLeadTitleSnapshot: null,
+              legalRepresentativeSnapshot,
               contactNameSnapshot: null,
               companyKey: candidate.companyKey,
               phoneKey: candidate.phoneKey,

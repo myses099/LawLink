@@ -1096,4 +1096,45 @@ describe("Android 外呼终端工程契约", () => {
       "signingConfig signingConfigs.release",
     );
   });
+
+  it("法定代表人快照贯通后端 DTO、Android 运行时和当前呼叫卡片", () => {
+    const commands = read("src/server/crm/dialer/commands.ts");
+    const api = read(
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerApi.kt",
+    );
+    const runtime = read(
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerRuntimeState.kt",
+    );
+    const plugin = read(
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerPlugin.kt",
+    );
+    const mobileApp = read("src/mobile/dialer/app.js");
+    const mobileIndex = read("src/mobile/dialer/index.html");
+
+    expect(commands).toContain("legalRepresentativeSnapshot");
+    expect(commands).toContain(
+      "legalRepresentative: command.legalRepresentativeSnapshot",
+    );
+    expect(api).toContain(
+      "val legalRepresentative: String? = null",
+    );
+    expect(api).toContain(
+      'optString("legalRepresentative")',
+    );
+    expect(runtime).toContain(
+      "val legalRepresentative: String? = null",
+    );
+    expect(runtime).toContain(
+      "legalRepresentative = command.legalRepresentative",
+    );
+    expect(plugin).toContain('"legalRepresentative"');
+    expect(plugin).toContain("runtime.legalRepresentative");
+    expect(mobileIndex).toContain(
+      'id="call-legal-representative"',
+    );
+    expect(mobileIndex).toContain("法定代表人：未登记");
+    expect(mobileApp).toContain(
+      '`法定代表人：${activeCall.legalRepresentative || "未登记"}`',
+    );
+  });
 });

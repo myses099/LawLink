@@ -44,6 +44,9 @@ const stopButton = document.querySelector("#stop-button");
 const unpairButton = document.querySelector("#unpair-button");
 const liveCallPanel = document.querySelector("#live-call-panel");
 const callClient = document.querySelector("#call-client");
+const callLegalRepresentative = document.querySelector(
+  "#call-legal-representative",
+);
 const callPhase = document.querySelector("#call-phase");
 const callPhone = document.querySelector("#call-phone");
 const callDuration = document.querySelector("#call-duration");
@@ -236,6 +239,8 @@ function renderActiveCall(activeCall) {
 
   liveCallPanel.hidden = false;
   callClient.textContent = activeCall.clientName || "外呼客户";
+  callLegalRepresentative.textContent =
+    `法定代表人：${activeCall.legalRepresentative || "未登记"}`;
   callPhone.textContent = activeCall.phoneLast4
     ? `手机尾号 ${activeCall.phoneLast4}`
     : "手机尾号 —";
