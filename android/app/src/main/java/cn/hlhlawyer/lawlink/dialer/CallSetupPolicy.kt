@@ -29,6 +29,8 @@ internal object CallSetupErrorCodes {
     const val CALL_PERMISSION_REQUIRED =
         "CALL_PERMISSION_REQUIRED"
     const val NO_DIALER_HANDLER = "NO_DIALER_HANDLER"
+    const val CALL_STATE_UNAVAILABLE =
+        "CALL_STATE_UNAVAILABLE"
 }
 
 internal object CallSetupFailurePolicy {
@@ -40,6 +42,7 @@ internal object CallSetupFailurePolicy {
         CallSetupErrorCodes.FULL_SCREEN_INTENT_PERMISSION_REQUIRED,
         CallSetupErrorCodes.CALL_PERMISSION_REQUIRED,
         CallSetupErrorCodes.NO_DIALER_HANDLER,
+        CallSetupErrorCodes.CALL_STATE_UNAVAILABLE,
     )
 
     fun isFencingFailure(errorCode: String?): Boolean {

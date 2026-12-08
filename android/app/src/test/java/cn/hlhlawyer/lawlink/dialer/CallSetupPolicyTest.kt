@@ -107,6 +107,7 @@ class CallSetupPolicyTest {
             "FULL_SCREEN_INTENT_PERMISSION_REQUIRED",
             "CALL_PERMISSION_REQUIRED",
             "NO_DIALER_HANDLER",
+            "CALL_STATE_UNAVAILABLE",
         )
         for (code in fencingCodes) {
             assertTrue(

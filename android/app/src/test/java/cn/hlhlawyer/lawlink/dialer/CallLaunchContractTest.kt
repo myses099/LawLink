@@ -30,6 +30,9 @@ class CallLaunchContractTest {
         val setupPolicy = readMainFile(
             "java/cn/hlhlawyer/lawlink/dialer/CallSetupPolicy.kt",
         )
+        val dispatchPolicy = readMainFile(
+            "java/cn/hlhlawyer/lawlink/dialer/CallDispatchPolicy.kt",
+        )
 
         assertTrue(
             service.contains(
@@ -47,10 +50,59 @@ class CallLaunchContractTest {
             ),
         )
         assertTrue(service.contains("stopAfterCallSetupFailure()"))
+        assertTrue(
+            service.contains("awaitDispatchConfirmation("),
+        )
+        assertTrue(
+            service.contains("dispatchMarkerStore.load()"),
+        )
+        val resumeDispatchedIndex = service.indexOf(
+            "private fun resumeDispatchedCommand(",
+        )
+        val recoverExistingIndex = service.indexOf(
+            "private fun recoverExistingCall(",
+        )
+        val monitorExistingIndex = service.indexOf(
+            "private fun monitorCallAndComplete(",
+        )
+        assertTrue(resumeDispatchedIndex >= 0)
+        assertTrue(recoverExistingIndex > resumeDispatchedIndex)
+        assertTrue(monitorExistingIndex > recoverExistingIndex)
+        val resumeDispatchedBlock = service.substring(
+            resumeDispatchedIndex,
+            recoverExistingIndex,
+        )
+        val recoverExistingBlock = service.substring(
+            recoverExistingIndex,
+            monitorExistingIndex,
+        )
+        assertTrue(
+            resumeDispatchedBlock.contains(
+                "failWhenDialerDoesNotOpen = true",
+            ),
+        )
+        assertTrue(
+            recoverExistingBlock.contains(
+                "failWhenDialerDoesNotOpen = dispatchMarker != null",
+            ),
+        )
+        val dispatchConfirmationIndex = service.indexOf(
+            "dispatchMarkerStore.load()",
+        )
+        val recoveredDialingIndex = service.indexOf(
+            "event = \"DIALING\"",
+            dispatchConfirmationIndex,
+        )
+        assertTrue(dispatchConfirmationIndex >= 0)
+        assertTrue(recoveredDialingIndex > dispatchConfirmationIndex)
         assertTrue(service.contains("PendingIntent.FLAG_IMMUTABLE"))
         assertTrue(service.contains("setFullScreenIntent("))
         assertTrue(setupPolicy.contains("IMPORTANCE_HIGH"))
         assertTrue(setupPolicy.contains("canUseFullScreenIntent()"))
+        assertTrue(dispatchPolicy.contains("KEY_COMMAND_ID"))
+        assertTrue(dispatchPolicy.contains("KEY_DISPATCHED_AT"))
+        assertTrue(dispatchPolicy.contains("KEY_PHONE"))
+        assertFalse(dispatchPolicy.contains("token"))
         assertTrue(
             service.contains(
                 "CallSetupFailurePolicy.isFencingFailure",
@@ -60,18 +112,23 @@ class CallLaunchContractTest {
             service.indexOf("api.acknowledge(credentials, command.id)")
         val initialIndex =
             service.indexOf("CallStartPolicy.evaluateInitial(")
-        val dialingIndex = service.indexOf(
-            "event = \"DIALING\"",
-            initialIndex,
-        )
         val notificationIndex = service.indexOf(
             "postOutgoingCallNotification(command)",
-            dialingIndex,
+            initialIndex,
+        )
+        val awaitDispatchIndex = service.indexOf(
+            "awaitDispatchConfirmation(",
+            notificationIndex,
+        )
+        val dialingIndex = service.indexOf(
+            "event = \"DIALING\"",
+            awaitDispatchIndex,
         )
         assertTrue(acknowledgeIndex >= 0)
         assertTrue(initialIndex > acknowledgeIndex)
-        assertTrue(dialingIndex > initialIndex)
-        assertTrue(notificationIndex > dialingIndex)
+        assertTrue(notificationIndex > initialIndex)
+        assertTrue(awaitDispatchIndex > notificationIndex)
+        assertTrue(dialingIndex > awaitDispatchIndex)
         assertFalse(service.contains("Intent.ACTION_CALL"))
         assertFalse(service.contains("Uri.fromParts(\"tel\""))
     }
@@ -92,6 +149,11 @@ class CallLaunchContractTest {
             ),
         )
         assertTrue(activity.contains("Manifest.permission.CALL_PHONE"))
+        assertTrue(
+            activity.contains(
+                "CallDispatchFencePolicy.evaluate(",
+            ),
+        )
         assertTrue(activity.contains("Settings.canDrawOverlays"))
         assertTrue(
             activity.contains(
@@ -100,6 +162,20 @@ class CallLaunchContractTest {
         )
         assertTrue(activity.contains("CALL_PERMISSION_REQUIRED"))
         assertTrue(setupPolicy.contains("NO_DIALER_HANDLER"))
+        val dispatchFenceIndex = activity.indexOf(
+            "CallDispatchFencePolicy.evaluate(",
+        )
+        val startActivityIndex = activity.indexOf(
+            "startActivity(",
+            dispatchFenceIndex,
+        )
+        val markerSaveIndex = activity.indexOf(
+            "dispatchMarkerStore.save(",
+            startActivityIndex,
+        )
+        assertTrue(dispatchFenceIndex >= 0)
+        assertTrue(startActivityIndex > dispatchFenceIndex)
+        assertTrue(markerSaveIndex > startActivityIndex)
         assertTrue(activity.contains("finish()"))
     }
 

@@ -64,6 +64,8 @@ const SESSION: DialConsoleSession = {
   unansweredCount: 3,
   connectedCount: 2,
   wechatCount: 1,
+  pauseReason: null,
+  pausedAt: null,
 };
 
 const CALL: DialConsoleCall = {
@@ -150,7 +152,12 @@ describe("电脑端自动外呼控制台", () => {
       <CallConsole
         canWrite
         devices={[DEVICE]}
-        session={{ ...SESSION, status: "PAUSED" }}
+        session={{
+          ...SESSION,
+          status: "PAUSED",
+          pauseReason: "DEVICE_CALL_SETUP_FAILED",
+          pausedAt: "2026-12-09T04:00:00.000Z",
+        }}
         call={null}
       />,
     );
@@ -171,16 +178,23 @@ describe("电脑端自动外呼控制台", () => {
     ["FULL_SCREEN_INTENT_PERMISSION_REQUIRED", "全屏通知和通知权限"],
     ["CALL_PERMISSION_REQUIRED", "电话权限"],
     ["NO_DIALER_HANDLER", "系统电话应用"],
+    ["CALL_STATE_UNAVAILABLE", "通话状态权限"],
   ])("设备电话启动失败 %s 显示安全处理指引", (failureCode, guide) => {
     render(
       <CallConsole
         canWrite
         devices={[DEVICE]}
-        session={{ ...SESSION, status: "PAUSED" }}
+        session={{
+          ...SESSION,
+          status: "PAUSED",
+          pauseReason: "DEVICE_CALL_SETUP_FAILED",
+          pausedAt: "2026-12-09T04:00:00.000Z",
+        }}
         call={null}
         setupFailure={{
           deviceId: DEVICE.id,
           failureCode,
+          completedAt: "2026-12-09T04:00:01.000Z",
         }}
       />,
     );
@@ -190,6 +204,68 @@ describe("电脑端自动外呼控制台", () => {
       screen.queryByText("示例科技有限公司"),
     ).not.toBeInTheDocument();
     expect(screen.queryByText("138****0001")).not.toBeInTheDocument();
+  });
+
+  it("告警在会话恢复、无会话或暂停时间之后无失败时消失", () => {
+    const setupFailure = {
+      deviceId: DEVICE.id,
+      failureCode: "LINE_BUSY" as const,
+      completedAt: "2026-12-09T04:00:01.000Z",
+    };
+    const pausedSession = {
+      ...SESSION,
+      status: "PAUSED" as const,
+      pauseReason: "DEVICE_CALL_SETUP_FAILED",
+      pausedAt: "2026-12-09T04:00:00.000Z",
+    };
+    const { rerender } = render(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={pausedSession}
+        call={null}
+        setupFailure={setupFailure}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "结束现有通话后再继续",
+    );
+
+    rerender(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={{ ...pausedSession, status: "ACTIVE" }}
+        call={null}
+        setupFailure={setupFailure}
+      />,
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    rerender(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={pausedSession}
+        call={null}
+        setupFailure={{
+          ...setupFailure,
+          completedAt: "2026-12-09T03:59:59.000Z",
+        }}
+      />,
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    rerender(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={null}
+        call={null}
+        setupFailure={setupFailure}
+      />,
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("服务端动作失败时不向销售暴露 React 内部错误码", async () => {
@@ -450,9 +526,7 @@ describe("电脑端自动外呼控制台", () => {
       ),
       "utf8",
     );
-    const queryStart = source.indexOf(
-      "const setupFailureRow = await prisma.crmDialCommand.findFirst",
-    );
+    const queryStart = source.indexOf("const setupFailureRow =");
     const queryEnd = source.indexOf(
       "const wechatPauseSeconds",
       queryStart,
@@ -463,6 +537,9 @@ describe("电脑端自动外呼控制台", () => {
 
     expect(query).toContain("DIAL_SETUP_FAILURE_CODES");
     expect(query).toContain("failureCode");
+    expect(query).toContain("sessionId: dialSession.id");
+    expect(query).toContain("deviceId: dialSession.deviceId");
+    expect(query).toContain("completedAt: { gte: pausedAt }");
     expect(query).toContain("deviceId: true");
     expect(query).not.toContain("clientNameSnapshot");
     expect(query).not.toContain("normalizedPhone");

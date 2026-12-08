@@ -88,6 +88,8 @@ export default async function CrmCallConsolePage() {
         id: true,
         deviceId: true,
         status: true,
+        pauseReason: true,
+        pausedAt: true,
         processedCount: true,
         connectedCount: true,
         wechatCount: true,
@@ -98,33 +100,40 @@ export default async function CrmCallConsolePage() {
       select: { wechatPauseSeconds: true },
     }),
   ]);
-  const setupFailureRow = await prisma.crmDialCommand.findFirst({
-    where: {
-      requestedById: login.user.id,
-      status: "COMPLETED",
-      failureCode: {
-        in: [...DIAL_SETUP_FAILURE_CODES],
-      },
-      ...(dialSession
-        ? { sessionId: dialSession.id }
-        : {
-            deviceId: {
-              in: deviceRows.map((device) => device.id),
+  const pausedAt = dialSession?.pausedAt ?? null;
+  const shouldQuerySetupFailure =
+    dialSession?.status === "PAUSED" &&
+    dialSession.pauseReason === "DEVICE_CALL_SETUP_FAILED" &&
+    pausedAt !== null;
+  const setupFailureRow =
+    shouldQuerySetupFailure && dialSession && pausedAt
+      ? await prisma.crmDialCommand.findFirst({
+          where: {
+            requestedById: login.user.id,
+            sessionId: dialSession.id,
+            deviceId: dialSession.deviceId,
+            status: "COMPLETED",
+            failureCode: {
+              in: [...DIAL_SETUP_FAILURE_CODES],
             },
-          }),
-    },
-    orderBy: [{ completedAt: "desc" }, { id: "desc" }],
-    select: {
-      deviceId: true,
-      failureCode: true,
-    },
-  });
+            completedAt: { gte: pausedAt },
+          },
+          orderBy: [{ completedAt: "desc" }, { id: "desc" }],
+          select: {
+            deviceId: true,
+            failureCode: true,
+            completedAt: true,
+          },
+        })
+      : null;
   const setupFailure =
     setupFailureRow &&
-    isDialSetupFailureCode(setupFailureRow.failureCode)
+    isDialSetupFailureCode(setupFailureRow.failureCode) &&
+    setupFailureRow.completedAt
       ? {
           deviceId: setupFailureRow.deviceId,
           failureCode: setupFailureRow.failureCode,
+          completedAt: setupFailureRow.completedAt.toISOString(),
         }
       : null;
   const wechatPauseSeconds = dialSettings?.wechatPauseSeconds ?? 60;
@@ -298,7 +307,13 @@ export default async function CrmCallConsolePage() {
     online: isDeviceOnline(device.lastHeartbeatAt, now),
     lastHeartbeatAt: device.lastHeartbeatAt?.toISOString() ?? null,
   }));
-  const session = dialSession ? { ...dialSession, unansweredCount } : null;
+  const session = dialSession
+    ? {
+        ...dialSession,
+        pausedAt: dialSession.pausedAt?.toISOString() ?? null,
+        unansweredCount,
+      }
+    : null;
   const activeCall = activeCommand ? toCall(activeCommand) : null;
   const pendingCall = pendingOutcome ? toCall(pendingOutcome) : null;
   const decisionMakerCall = decisionMakerCandidate

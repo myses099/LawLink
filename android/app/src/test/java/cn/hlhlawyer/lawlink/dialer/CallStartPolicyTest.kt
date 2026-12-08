@@ -24,6 +24,19 @@ class CallStartPolicyTest {
     }
 
     @Test
+    fun `初始呼叫状态 UNKNOWN 时失败关闭`() {
+        assertEquals(
+            CallStartDecision.Failed(
+                failure = CallSetupFailure(
+                    errorCode = "CALL_STATE_UNAVAILABLE",
+                    message = "无法读取电话线路状态，已暂停自动外呼",
+                ),
+            ),
+            CallStartPolicy.evaluateInitial(CallLineState.UNKNOWN),
+        )
+    }
+
+    @Test
     fun `只有初始空闲后观察到 OFFHOOK 才认定本次外呼接管`() {
         assertEquals(
             CallStartDecision.Wait,
@@ -92,6 +105,22 @@ class CallStartPolicyTest {
                 state = CallLineState.OFFHOOK,
                 elapsedMillis =
                     CallStartPolicy.IDLE_TIMEOUT_MILLIS * 3,
+            ),
+        )
+    }
+
+    @Test
+    fun `派发后电话状态 UNKNOWN 时失败关闭`() {
+        assertEquals(
+            CallStartDecision.Failed(
+                failure = CallSetupFailure(
+                    errorCode = "CALL_STATE_UNAVAILABLE",
+                    message = "无法读取电话线路状态，已暂停自动外呼",
+                ),
+            ),
+            CallStartPolicy.evaluateAfterLaunch(
+                state = CallLineState.UNKNOWN,
+                elapsedMillis = 500L,
             ),
         )
     }

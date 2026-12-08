@@ -286,6 +286,8 @@ describe("Android 外呼终端工程契约", () => {
     );
     expect(service).toContain("CallStartPolicy.evaluateInitial(");
     expect(service).toContain("stopAfterCallSetupFailure()");
+    expect(service).toContain("awaitDispatchConfirmation(");
+    expect(service).toContain("dispatchMarkerStore.load()");
     expect(outgoingCallActivity).toContain(
       "CallLaunchExceptionPolicy.classify(error)",
     );
@@ -293,6 +295,7 @@ describe("Android 外呼终端工程契约", () => {
     expect(callSetupPolicy).toContain(
       "CALL_PERMISSION_REQUIRED",
     );
+    expect(callSetupPolicy).toContain("CALL_STATE_UNAVAILABLE");
     const mobileApp = read("src/mobile/dialer/app.js");
     expect(mobileApp).toContain(
       "clearPairing",

@@ -6,6 +6,7 @@ export const DIAL_SETUP_FAILURE_CODES = [
   "FULL_SCREEN_INTENT_PERMISSION_REQUIRED",
   "CALL_PERMISSION_REQUIRED",
   "NO_DIALER_HANDLER",
+  "CALL_STATE_UNAVAILABLE",
 ] as const;
 
 export type DialSetupFailureCode =
@@ -67,7 +68,47 @@ export function dialSetupFailureGuidance(
         detail:
           "请启用或安装系统电话应用，确认可正常拨号后继续外呼。",
       };
+    case "CALL_STATE_UNAVAILABLE":
+      return {
+        title: "无法读取电话线路状态，自动外呼已暂停",
+        detail:
+          "请检查通话状态权限和系统电话的电话线路状态，确认线路空闲后继续外呼。",
+      };
     default:
       return null;
   }
+}
+
+export type DialSetupFailureVisibilityInput = {
+  sessionStatus: string | null;
+  pauseReason: string | null;
+  sessionDeviceId: string | null;
+  pausedAt: string | null;
+  selectedDeviceId: string | null;
+  failureDeviceId: string | null;
+  failureCompletedAt: string | null;
+};
+
+export function shouldShowDialSetupFailure(
+  input: DialSetupFailureVisibilityInput | null,
+): boolean {
+  if (
+    !input ||
+    input.sessionStatus !== "PAUSED" ||
+    input.pauseReason !== DEVICE_CALL_SETUP_FAILED_PAUSE_REASON ||
+    !input.sessionDeviceId ||
+    input.sessionDeviceId !== input.selectedDeviceId ||
+    input.failureDeviceId !== input.selectedDeviceId ||
+    !input.pausedAt ||
+    !input.failureCompletedAt
+  ) {
+    return false;
+  }
+  const pausedAt = Date.parse(input.pausedAt);
+  const completedAt = Date.parse(input.failureCompletedAt);
+  return (
+    Number.isFinite(pausedAt) &&
+    Number.isFinite(completedAt) &&
+    completedAt >= pausedAt
+  );
 }

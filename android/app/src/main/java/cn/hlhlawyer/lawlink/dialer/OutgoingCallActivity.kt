@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
+import android.telephony.TelephonyManager
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
@@ -26,6 +27,7 @@ internal object CallLaunchCoordinator {
     private var expectedCommandId: String? = null
     private var pending: PendingCallLaunch? = null
     private var failure: CallSetupFailure? = null
+    private var dispatched: CallDispatchMarker? = null
 
     fun prepare(
         commandId: String,
@@ -40,6 +42,7 @@ internal object CallLaunchCoordinator {
                 phoneAccountHandle = phoneAccountHandle,
             )
             failure = null
+            dispatched = null
         }
     }
 
@@ -72,12 +75,31 @@ internal object CallLaunchCoordinator {
         }
     }
 
+    fun reportDispatched(marker: CallDispatchMarker) {
+        synchronized(lock) {
+            if (expectedCommandId != marker.commandId) return
+            dispatched = marker
+        }
+    }
+
+    fun consumeDispatched(
+        commandId: String,
+    ): CallDispatchMarker? {
+        synchronized(lock) {
+            if (expectedCommandId != commandId) return null
+            val current = dispatched ?: return null
+            dispatched = null
+            return current
+        }
+    }
+
     fun clear(commandId: String) {
         synchronized(lock) {
             if (expectedCommandId != commandId) return
             expectedCommandId = null
             pending = null
             failure = null
+            dispatched = null
         }
     }
 }
@@ -121,6 +143,18 @@ class OutgoingCallActivity : AppCompatActivity() {
             return
         }
 
+        val dispatchFenceFailure =
+            CallDispatchFencePolicy.evaluate(readCallLineState())
+        if (dispatchFenceFailure != null) {
+            failAndFinish(
+                commandId = commandId,
+                errorCode = dispatchFenceFailure.errorCode,
+                message = dispatchFenceFailure.message,
+            )
+            return
+        }
+
+        val dispatchMarkerStore = CallDispatchMarkerStore(this)
         try {
             startActivity(
                 Intent(
@@ -133,6 +167,25 @@ class OutgoingCallActivity : AppCompatActivity() {
                     )
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
+            val marker = CallDispatchMarker(
+                commandId = commandId,
+                dispatchedAtMillis = System.currentTimeMillis(),
+                phone = normalizedPhone,
+            )
+            val persisted = runCatching {
+                dispatchMarkerStore.save(marker)
+            }.getOrDefault(false)
+            if (!persisted) {
+                failAndFinish(
+                    commandId = commandId,
+                    errorCode =
+                        CallSetupErrorCodes.CALL_STATE_UNAVAILABLE,
+                    message =
+                        "系统电话已受理，但无法保存派发凭据，已暂停自动外呼",
+                )
+                return
+            }
+            CallLaunchCoordinator.reportDispatched(marker)
         } catch (error: Exception) {
             val failure =
                 CallLaunchExceptionPolicy.classify(error)
@@ -144,6 +197,21 @@ class OutgoingCallActivity : AppCompatActivity() {
             return
         } finally {
             finish()
+        }
+    }
+
+    private fun readCallLineState(): CallLineState {
+        val telephonyManager =
+            getSystemService(TelephonyManager::class.java)
+                ?: return CallLineState.UNKNOWN
+        val state = runCatching {
+            telephonyManager.callState
+        }.getOrNull()
+        return when (state) {
+            TelephonyManager.CALL_STATE_IDLE -> CallLineState.IDLE
+            TelephonyManager.CALL_STATE_RINGING -> CallLineState.RINGING
+            TelephonyManager.CALL_STATE_OFFHOOK -> CallLineState.OFFHOOK
+            else -> CallLineState.UNKNOWN
         }
     }
 

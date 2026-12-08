@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { ActionError, actionErrorMessage } from "@/lib/action-error";
 import {
   dialSetupFailureGuidance,
+  shouldShowDialSetupFailure,
   type DialSetupFailureCode,
 } from "@/lib/crm/dialer/setup-failure";
 import {
@@ -44,6 +45,8 @@ export type DialConsoleSession = {
   id: string;
   deviceId: string;
   status: CrmDialSessionStatus;
+  pauseReason: string | null;
+  pausedAt: string | null;
   processedCount: number;
   unansweredCount: number;
   connectedCount: number;
@@ -70,6 +73,7 @@ export type DialConsoleCall = {
 export type DialConsoleSetupFailure = {
   deviceId: string;
   failureCode: DialSetupFailureCode;
+  completedAt: string;
 };
 
 const IN_PROGRESS_COMMAND_STATUSES = new Set<CrmDialCommandStatus>([
@@ -184,7 +188,16 @@ export function CallConsole({
       ? decisionMakerCandidate
       : null;
   const visibleSetupFailure =
-    setupFailure && setupFailure.deviceId === deviceId
+    setupFailure &&
+    shouldShowDialSetupFailure({
+      sessionStatus: session?.status ?? null,
+      pauseReason: session?.pauseReason ?? null,
+      sessionDeviceId: session?.deviceId ?? null,
+      pausedAt: session?.pausedAt ?? null,
+      selectedDeviceId: deviceId || null,
+      failureDeviceId: setupFailure.deviceId,
+      failureCompletedAt: setupFailure.completedAt,
+    })
       ? dialSetupFailureGuidance(setupFailure.failureCode)
       : null;
 

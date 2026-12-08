@@ -4,6 +4,7 @@ internal enum class CallLineState {
     IDLE,
     RINGING,
     OFFHOOK,
+    UNKNOWN,
 }
 
 internal sealed interface CallStartDecision {
@@ -23,6 +24,11 @@ internal object CallStartPolicy {
         if (state == CallLineState.IDLE) {
             return CallStartDecision.Wait
         }
+        if (state == CallLineState.UNKNOWN) {
+            return CallStartDecision.Failed(
+                callStateUnavailableFailure(),
+            )
+        }
         return CallStartDecision.Failed(lineBusyFailure())
     }
 
@@ -34,6 +40,10 @@ internal object CallStartPolicy {
             CallLineState.OFFHOOK -> CallStartDecision.Active
             CallLineState.RINGING ->
                 CallStartDecision.Failed(lineBusyFailure())
+            CallLineState.UNKNOWN ->
+                CallStartDecision.Failed(
+                    callStateUnavailableFailure(),
+                )
             CallLineState.IDLE ->
                 if (elapsedMillis >= IDLE_TIMEOUT_MILLIS) {
                     CallStartDecision.Failed(
@@ -53,4 +63,11 @@ internal object CallStartPolicy {
         errorCode = CallSetupErrorCodes.LINE_BUSY,
         message = "线路正忙，已暂停防止连拨",
     )
+
+    private fun callStateUnavailableFailure() =
+        CallSetupFailure(
+            errorCode =
+                CallSetupErrorCodes.CALL_STATE_UNAVAILABLE,
+            message = "无法读取电话线路状态，已暂停自动外呼",
+        )
 }
