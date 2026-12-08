@@ -1,9 +1,4 @@
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -30,13 +25,10 @@ vi.mock("@/server/crm/dialer/actions", () => ({
   pauseDialSessionAction: mocks.pauseDialSessionAction,
   resumeDialSessionAction: mocks.resumeDialSessionAction,
   endDialSessionAction: mocks.endDialSessionAction,
-  createDialDevicePairingCodeAction:
-    mocks.createDialDevicePairingCodeAction,
+  createDialDevicePairingCodeAction: mocks.createDialDevicePairingCodeAction,
   revokeDialDeviceAction: mocks.revokeDialDeviceAction,
-  recordDialBusinessResultAction:
-    mocks.recordDialBusinessResultAction,
-  markDialDecisionMakerAction:
-    mocks.markDialDecisionMakerAction,
+  recordDialBusinessResultAction: mocks.recordDialBusinessResultAction,
+  markDialDecisionMakerAction: mocks.markDialDecisionMakerAction,
 }));
 
 import {
@@ -107,26 +99,25 @@ describe("电脑端自动外呼控制台", () => {
 
   it("显示设备在线状态、当前客户、脱敏号码、会话计数和控制按钮", () => {
     render(
-      <CallConsole
-        canWrite
-        devices={[DEVICE]}
-        session={SESSION}
-        call={CALL}
-      />,
+      <CallConsole canWrite devices={[DEVICE]} session={SESSION} call={CALL} />,
     );
 
     expect(screen.getByText("手机在线")).toBeVisible();
-    expect(screen.getByText(/最近心跳/)).toBeVisible();
     expect(screen.getByText("示例科技有限公司")).toBeVisible();
     expect(screen.getByText("138****0001")).toBeVisible();
-    expect(screen.getByText("本次已处理")).toBeVisible();
-    expect(screen.getByText("未接")).toBeVisible();
-    expect(screen.getByText("8")).toBeVisible();
+    expect(screen.getByText(/本次统计/)).toBeVisible();
     expect(screen.getByRole("button", { name: "暂停" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "结束" })).toBeEnabled();
     expect(
       screen.queryByRole("button", { name: /拨号|拨打/ }),
     ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("设备与配对"));
+    expect(screen.getByText(/最近心跳/)).toBeVisible();
+
+    fireEvent.click(screen.getByText(/本次统计/));
+    expect(screen.getByText("未接")).toBeVisible();
+    expect(screen.getByText("微信暂停")).toBeVisible();
   });
 
   it("手机离线时禁止继续，恢复在线后允许继续", () => {
@@ -138,9 +129,7 @@ describe("电脑端自动外呼控制台", () => {
         call={null}
       />,
     );
-    expect(
-      screen.getByRole("button", { name: "继续" }),
-    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "继续" })).toBeDisabled();
 
     rerender(
       <CallConsole
@@ -150,9 +139,7 @@ describe("电脑端自动外呼控制台", () => {
         call={null}
       />,
     );
-    expect(
-      screen.getByRole("button", { name: "继续" }),
-    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
   });
 
   it("未选择在线手机时禁止开始自动外呼", () => {
@@ -164,35 +151,19 @@ describe("电脑端自动外呼控制台", () => {
         call={null}
       />,
     );
-    expect(
-      screen.getByRole("button", { name: "开始自动外呼" }),
-    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "开始自动外呼" })).toBeDisabled();
   });
 
   it("首次绑定手机并刷新后自动选中在线设备", () => {
     const { rerender } = render(
-      <CallConsole
-        canWrite
-        devices={[]}
-        session={null}
-        call={null}
-      />,
+      <CallConsole canWrite devices={[]} session={null} call={null} />,
     );
-    expect(
-      screen.getByRole("button", { name: "开始自动外呼" }),
-    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "开始自动外呼" })).toBeDisabled();
 
     rerender(
-      <CallConsole
-        canWrite
-        devices={[DEVICE]}
-        session={null}
-        call={null}
-      />,
+      <CallConsole canWrite devices={[DEVICE]} session={null} call={null} />,
     );
-    expect(
-      screen.getByRole("button", { name: "开始自动外呼" }),
-    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: "开始自动外呼" })).toBeEnabled();
   });
 
   it("开始、暂停、继续和结束都调用对应服务动作", async () => {
@@ -202,16 +173,9 @@ describe("电脑端自动外呼控制台", () => {
     mocks.endDialSessionAction.mockResolvedValue({});
 
     const { rerender } = render(
-      <CallConsole
-        canWrite
-        devices={[DEVICE]}
-        session={null}
-        call={null}
-      />,
+      <CallConsole canWrite devices={[DEVICE]} session={null} call={null} />,
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "开始自动外呼" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "开始自动外呼" }));
     await waitFor(() =>
       expect(mocks.startDialSessionAction).toHaveBeenCalledWith({
         deviceId: DEVICE.id,
@@ -219,16 +183,9 @@ describe("电脑端自动外呼控制台", () => {
     );
 
     rerender(
-      <CallConsole
-        canWrite
-        devices={[DEVICE]}
-        session={SESSION}
-        call={null}
-      />,
+      <CallConsole canWrite devices={[DEVICE]} session={SESSION} call={null} />,
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "暂停" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "暂停" }));
     await waitFor(() =>
       expect(mocks.pauseDialSessionAction).toHaveBeenCalledWith({
         sessionId: SESSION.id,
@@ -244,18 +201,14 @@ describe("电脑端自动外呼控制台", () => {
         call={null}
       />,
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "继续" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
     await waitFor(() =>
       expect(mocks.resumeDialSessionAction).toHaveBeenCalledWith({
         sessionId: SESSION.id,
       }),
     );
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "结束" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "结束" }));
     await waitFor(() =>
       expect(mocks.endDialSessionAction).toHaveBeenCalledWith({
         sessionId: SESSION.id,
@@ -280,12 +233,8 @@ describe("电脑端自动外呼控制台", () => {
     );
 
     expect(screen.getByText("手机在线")).toBeVisible();
-    expect(
-      screen.getByText(/当前账号可查看外呼状态/),
-    ).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "刷新设备状态" }),
-    ).toBeEnabled();
+    expect(screen.getByText(/当前账号可查看外呼状态/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "刷新设备状态" })).toBeEnabled();
     for (const name of [
       "开始自动外呼",
       "生成配对码",
@@ -296,21 +245,14 @@ describe("电脑端自动外呼控制台", () => {
       "投诉",
       "这是负责人",
     ]) {
-      expect(
-        screen.queryByRole("button", { name }),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     }
   });
 
   it("撤销设备先使用统一确认框，确认后再调用服务", async () => {
     mocks.revokeDialDeviceAction.mockResolvedValue({});
     render(
-      <CallConsole
-        canWrite
-        devices={[DEVICE]}
-        session={null}
-        call={null}
-      />,
+      <CallConsole canWrite devices={[DEVICE]} session={null} call={null} />,
     );
 
     fireEvent.click(
@@ -335,7 +277,7 @@ describe("电脑端自动外呼控制台", () => {
     );
   });
 
-  it("60 秒通话中显示四项微信处理并禁止提前继续", async () => {
+  it("微信处理首屏只显示常用动作，更多处理按需展开", async () => {
     render(
       <CallConsole
         canWrite
@@ -353,45 +295,30 @@ describe("电脑端自动外呼控制台", () => {
     );
 
     expect(screen.getByText("接通后快捷处理")).toBeVisible();
-    for (const label of [
-      "已加微信",
-      "暂未加成功",
-      "客户拒绝",
-      "投诉",
-    ]) {
-      expect(
-        screen.getByRole("button", { name: label }),
-      ).toBeVisible();
+    for (const label of ["已加微信", "暂未加成功", "客户拒绝"]) {
+      expect(screen.getByRole("button", { name: label })).toBeVisible();
     }
+    expect(screen.queryByRole("button", { name: "投诉" })).not.toBeVisible();
     expect(
       screen.queryByRole("button", { name: "继续跟进" }),
     ).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "继续" }),
-    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "继续" })).toBeDisabled();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "已加微信" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "已加微信" }));
     await waitFor(() =>
-      expect(
-        mocks.recordDialBusinessResultAction,
-      ).toHaveBeenCalledWith({
+      expect(mocks.recordDialBusinessResultAction).toHaveBeenCalledWith({
         commandId: CALL.commandId,
         result: "WECHAT_ADDED",
       }),
     );
+    fireEvent.click(screen.getByText("更多处理"));
     const decisionMakerButton = screen.getByRole("button", {
       name: "这是负责人",
     });
-    await waitFor(() =>
-      expect(decisionMakerButton).toBeEnabled(),
-    );
+    await waitFor(() => expect(decisionMakerButton).toBeEnabled());
     fireEvent.click(decisionMakerButton);
     await waitFor(() =>
-      expect(
-        mocks.markDialDecisionMakerAction,
-      ).toHaveBeenCalledWith({
+      expect(mocks.markDialDecisionMakerAction).toHaveBeenCalledWith({
         commandId: CALL.commandId,
       }),
     );
@@ -416,13 +343,12 @@ describe("电脑端自动外呼控制台", () => {
     expect(
       screen.getByText("通话已满 60 秒，请确认已与客户通话"),
     ).toBeVisible();
-    expect(
-      screen.getByText(/系统无法从振铃时长判断是否接通/),
-    ).toBeVisible();
+    fireEvent.click(screen.getByText("更多处理"));
+    expect(screen.getByText(/系统无法从振铃时长判断是否接通/)).toBeVisible();
     expect(screen.getByRole("button", { name: "已加微信" })).toBeVisible();
   });
 
-  it("通话结束后显示五项接通处理，先标结果仍可继续标负责人", async () => {
+  it("接通后优先显示常用动作，更多处理中保留投诉和负责人", () => {
     const { rerender } = render(
       <CallConsole
         canWrite
@@ -435,17 +361,14 @@ describe("电脑端自动外呼控制台", () => {
       />,
     );
 
-    for (const label of [
-      "已加微信",
-      "客户拒绝",
-      "投诉",
-      "这是负责人",
-      "继续跟进",
-    ]) {
-      expect(
-        screen.getByRole("button", { name: label }),
-      ).toBeVisible();
+    for (const label of ["已加微信", "客户拒绝", "继续跟进"]) {
+      expect(screen.getByRole("button", { name: label })).toBeVisible();
     }
+    expect(screen.queryByRole("button", { name: "投诉" })).not.toBeVisible();
+
+    fireEvent.click(screen.getByText("更多处理"));
+    expect(screen.getByRole("button", { name: "投诉" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "这是负责人" })).toBeVisible();
 
     rerender(
       <CallConsole
@@ -460,9 +383,7 @@ describe("电脑端自动外呼控制台", () => {
         }}
       />,
     );
-    expect(
-      screen.getByRole("button", { name: "这是负责人" }),
-    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: "这是负责人" })).toBeEnabled();
   });
 
   it("手机上报通话结束后立即切换为接通结果模式", () => {
@@ -479,9 +400,7 @@ describe("电脑端自动外呼控制台", () => {
       />,
     );
 
-    expect(
-      screen.getByRole("button", { name: "继续跟进" }),
-    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "继续跟进" })).toBeVisible();
     expect(
       screen.queryByRole("button", { name: "暂未加成功" }),
     ).not.toBeInTheDocument();
@@ -500,12 +419,8 @@ describe("电脑端自动外呼控制台", () => {
 
     expect(screen.getByText("示例科技有限公司")).toBeVisible();
     expect(screen.getByText("待处理客户有限公司")).toBeVisible();
-    expect(
-      screen.getByText("上一通待处理"),
-    ).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "继续跟进" }),
-    ).toBeVisible();
+    expect(screen.getByText("上一通待处理")).toBeVisible();
+    expect(screen.getByRole("button", { name: "继续跟进" })).toBeVisible();
   });
 
   it("切换到下一通待处理结果时重置上一通本地保存状态", async () => {
@@ -521,13 +436,9 @@ describe("电脑端自动外呼控制台", () => {
         pendingOutcome={PENDING_CALL}
       />,
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "已加微信" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "已加微信" }));
     await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "已加微信" }),
-      ).toBeDisabled(),
+      expect(screen.getByRole("button", { name: "已加微信" })).toBeDisabled(),
     );
 
     rerender(
@@ -543,9 +454,7 @@ describe("电脑端自动外呼控制台", () => {
         }}
       />,
     );
-    expect(
-      screen.getByRole("button", { name: "已加微信" }),
-    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: "已加微信" })).toBeEnabled();
   });
 
   it("永久禁呼或成交客户不显示外呼入口", () => {
@@ -562,9 +471,7 @@ describe("电脑端自动外呼控制台", () => {
       />,
     );
 
-    expect(
-      screen.getByText(/系统不展示外呼入口/),
-    ).toBeVisible();
+    expect(screen.getByText(/系统不展示外呼入口/)).toBeVisible();
     expect(
       screen.queryByRole("button", { name: /拨号|拨打/ }),
     ).not.toBeInTheDocument();

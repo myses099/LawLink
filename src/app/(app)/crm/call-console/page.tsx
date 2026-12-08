@@ -1,18 +1,12 @@
-import { PhoneOutgoing } from "lucide-react";
+import { ChevronDown, PhoneOutgoing } from "lucide-react";
 import type { Prisma } from "@prisma/client";
-import {
-  PageHeader,
-  Panel,
-} from "@/components/patterns/moan";
+import { PageHeader } from "@/components/patterns/moan";
 import { maskPhone } from "@/lib/crm/display";
 import { requireCrmSession } from "@/lib/crm/session";
 import { prisma } from "@/lib/prisma";
 import { crmScopeFor } from "@/lib/roles/catalog";
 import { isDeviceOnline } from "@/server/crm/dialer/devices";
-import {
-  CallConsole,
-  type DialConsoleCall,
-} from "./_components/call-console";
+import { CallConsole, type DialConsoleCall } from "./_components/call-console";
 
 const consoleCommandSelect = {
   id: true,
@@ -51,25 +45,17 @@ function blockKey(scope: "COMPANY" | "PHONE", scopeKey: string) {
 }
 
 export default async function CrmCallConsolePage() {
-  const { session: login } =
-    await requireCrmSession("crm.read");
-  const canWrite = Boolean(
-    crmScopeFor(login.user, "crm.write"),
-  );
+  const { session: login } = await requireCrmSession("crm.read");
+  const canWrite = Boolean(crmScopeFor(login.user, "crm.write"));
   const now = new Date();
-  const recentDecisionWindow = new Date(
-    now.getTime() - 10 * 60_000,
-  );
+  const recentDecisionWindow = new Date(now.getTime() - 10 * 60_000);
   const [deviceRows, dialSession, dialSettings] = await Promise.all([
     prisma.crmDialDevice.findMany({
       where: {
         userId: login.user.id,
         revokedAt: null,
       },
-      orderBy: [
-        { lastHeartbeatAt: "desc" },
-        { createdAt: "desc" },
-      ],
+      orderBy: [{ lastHeartbeatAt: "desc" }, { createdAt: "desc" }],
       take: 10,
       select: {
         id: true,
@@ -100,8 +86,7 @@ export default async function CrmCallConsolePage() {
       select: { wechatPauseSeconds: true },
     }),
   ]);
-  const wechatPauseSeconds =
-    dialSettings?.wechatPauseSeconds ?? 60;
+  const wechatPauseSeconds = dialSettings?.wechatPauseSeconds ?? 60;
 
   // Commands are scoped to the same displayed session so controls can never
   // pause or end a different phone session owned by the same salesperson.
@@ -117,12 +102,7 @@ export default async function CrmCallConsolePage() {
             sessionId: dialSession.id,
             requestedById: login.user.id,
             status: {
-              in: [
-                "PENDING",
-                "RECEIVED",
-                "DIALING",
-                "CALL_ENDED",
-              ],
+              in: ["PENDING", "RECEIVED", "DIALING", "CALL_ENDED"],
             },
           },
           orderBy: [{ createdAt: "desc" }, { id: "asc" }],
@@ -140,10 +120,7 @@ export default async function CrmCallConsolePage() {
               },
             },
           },
-          orderBy: [
-            { completedAt: "desc" },
-            { createdAt: "desc" },
-          ],
+          orderBy: [{ completedAt: "desc" }, { createdAt: "desc" }],
           select: consoleCommandSelect,
         }),
         prisma.crmDialCommand.findFirst({
@@ -160,10 +137,7 @@ export default async function CrmCallConsolePage() {
               },
             },
           },
-          orderBy: [
-            { completedAt: "desc" },
-            { createdAt: "desc" },
-          ],
+          orderBy: [{ completedAt: "desc" }, { createdAt: "desc" }],
           select: consoleCommandSelect,
         }),
         prisma.crmDialCommand.count({
@@ -185,10 +159,7 @@ export default async function CrmCallConsolePage() {
     activeCommand,
     pendingOutcome,
     decisionMakerCandidate,
-  ].filter(
-    (command): command is ConsoleCommand =>
-      command !== null,
-  );
+  ].filter((command): command is ConsoleCommand => command !== null);
   const permanentBlocks =
     commandRows.length > 0
       ? await prisma.crmDialBlock.findMany({
@@ -215,16 +186,12 @@ export default async function CrmCallConsolePage() {
         })
       : [];
   const blockedKeys = new Set(
-    permanentBlocks.map((block) =>
-      blockKey(block.scope, block.scopeKey),
-    ),
+    permanentBlocks.map((block) => blockKey(block.scope, block.scopeKey)),
   );
 
   function toCall(command: ConsoleCommand): DialConsoleCall {
-    const connected =
-      command.attempt?.technicalResult === "CONNECTED";
-    const sessionNotEnded =
-      command.session.status !== "ENDED";
+    const connected = command.attempt?.technicalResult === "CONNECTED";
+    const sessionNotEnded = command.session.status !== "ENDED";
     const liveDurationEndMillis =
       command.status === "CALL_ENDED"
         ? (command.callEndedAt?.getTime() ?? null)
@@ -232,14 +199,11 @@ export default async function CrmCallConsolePage() {
           ? now.getTime()
           : null;
     const liveDurationSeconds =
-      command.dialingAt &&
-      liveDurationEndMillis !== null
+      command.dialingAt && liveDurationEndMillis !== null
         ? Math.max(
             0,
             Math.floor(
-              (liveDurationEndMillis -
-                command.dialingAt.getTime()) /
-                1_000,
+              (liveDurationEndMillis - command.dialingAt.getTime()) / 1_000,
             ),
           )
         : 0;
@@ -249,49 +213,34 @@ export default async function CrmCallConsolePage() {
       sessionNotEnded &&
       (command.status === "COMPLETED" ||
         (command.session.status === "PAUSED_WECHAT" &&
-          (command.status === "DIALING" ||
-            command.status === "CALL_ENDED")));
+          (command.status === "DIALING" || command.status === "CALL_ENDED")));
     const manualWechatOutcomeAvailable =
       !command.attempt &&
       sessionNotEnded &&
-      (command.status === "DIALING" ||
-        command.status === "CALL_ENDED") &&
+      (command.status === "DIALING" || command.status === "CALL_ENDED") &&
       liveDurationSeconds >= wechatPauseSeconds;
     const outcomeAvailable =
-      verifiedOutcomeAvailable ||
-      manualWechatOutcomeAvailable;
+      verifiedOutcomeAvailable || manualWechatOutcomeAvailable;
     return {
       commandId: command.id,
       clientName: command.clientNameSnapshot,
-      phoneMasked: maskPhone(
-        command.phoneNumber.normalizedPhone,
-      ),
+      phoneMasked: maskPhone(command.phoneNumber.normalizedPhone),
       phoneLast4: command.phoneLast4,
       commandStatus: command.status,
-      technicalResult:
-        command.attempt?.technicalResult ?? null,
-      durationSeconds:
-        Math.max(
-          command.attempt?.durationSeconds ?? 0,
-          liveDurationSeconds,
-        ),
-      reachedDecisionMaker:
-        command.attempt?.reachedDecisionMaker ?? false,
-      businessResult:
-        command.attempt?.businessResult ?? null,
+      technicalResult: command.attempt?.technicalResult ?? null,
+      durationSeconds: Math.max(
+        command.attempt?.durationSeconds ?? 0,
+        liveDurationSeconds,
+      ),
+      reachedDecisionMaker: command.attempt?.reachedDecisionMaker ?? false,
+      businessResult: command.attempt?.businessResult ?? null,
       permanentlyBlocked:
-        blockedKeys.has(
-          blockKey("COMPANY", command.companyKey),
-        ) ||
-        blockedKeys.has(
-          blockKey("PHONE", command.phoneKey),
-        ) ||
+        blockedKeys.has(blockKey("COMPANY", command.companyKey)) ||
+        blockedKeys.has(blockKey("PHONE", command.phoneKey)) ||
         command.salesLead.stage === "CONVERTED",
       canMarkOutcome: outcomeAvailable,
       canMarkDecisionMaker:
-        connected &&
-        sessionNotEnded &&
-        !command.attempt?.reachedDecisionMaker,
+        connected && sessionNotEnded && !command.attempt?.reachedDecisionMaker,
     };
   }
 
@@ -301,37 +250,28 @@ export default async function CrmCallConsolePage() {
     platform: device.platform,
     appVersion: device.appVersion,
     online: isDeviceOnline(device.lastHeartbeatAt, now),
-    lastHeartbeatAt:
-      device.lastHeartbeatAt?.toISOString() ?? null,
+    lastHeartbeatAt: device.lastHeartbeatAt?.toISOString() ?? null,
   }));
-  const session = dialSession
-    ? { ...dialSession, unansweredCount }
-    : null;
-  const activeCall = activeCommand
-    ? toCall(activeCommand)
-    : null;
-  const pendingCall = pendingOutcome
-    ? toCall(pendingOutcome)
-    : null;
+  const session = dialSession ? { ...dialSession, unansweredCount } : null;
+  const activeCall = activeCommand ? toCall(activeCommand) : null;
+  const pendingCall = pendingOutcome ? toCall(pendingOutcome) : null;
   const decisionMakerCall = decisionMakerCandidate
     ? toCall(decisionMakerCandidate)
     : null;
   const call = activeCall ?? pendingCall;
-  const secondaryPending =
-    activeCall && pendingCall ? pendingCall : null;
+  const secondaryPending = activeCall && pendingCall ? pendingCall : null;
   const secondaryDecisionMaker =
     decisionMakerCall &&
     decisionMakerCall.commandId !== call?.commandId &&
-    decisionMakerCall.commandId !==
-      secondaryPending?.commandId
+    decisionMakerCall.commandId !== secondaryPending?.commandId
       ? decisionMakerCall
       : null;
 
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <PageHeader
-        title="自动外呼控制台"
-        sub="电脑端控制安卓手机自动拨打。固定电话、永久禁呼和成交客户不会进入外呼队列。"
+        title="自动外呼"
+        sub="保留当前通话与关键操作；设备、统计和规则按需展开。"
       />
       <CallConsole
         canWrite={canWrite}
@@ -341,17 +281,30 @@ export default async function CrmCallConsolePage() {
         pendingOutcome={secondaryPending}
         decisionMakerCandidate={secondaryDecisionMaker}
       />
-      <Panel
-        title="外呼规则提示"
-        icon={PhoneOutgoing}
-        className="border-dashed"
-      >
-        <p className="text-sm leading-6 text-[var(--t-muted)]">
-          系统只在工作日 09:00–12:00、14:00–18:00
-          自动拨打有效手机号。同一企业任意两个号码至少间隔 60
-          分钟；通话达到 60 秒会提示确认，确认结果后再暂停外呼。
-        </p>
-      </Panel>
+      <details className="group rounded-[12px] border border-dashed border-[var(--bd-default)] bg-card">
+        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-medium text-foreground marker:hidden [&::-webkit-details-marker]:hidden">
+          <span className="flex items-center gap-2">
+            <PhoneOutgoing
+              aria-hidden="true"
+              size={17}
+              className="text-[var(--t-muted)]"
+            />
+            外呼规则与安全说明
+          </span>
+          <ChevronDown
+            aria-hidden="true"
+            className="text-[var(--t-muted)] transition-transform group-open:rotate-180"
+            size={18}
+          />
+        </summary>
+        <div className="border-t border-[var(--bd-hair)] px-4 py-3">
+          <p className="text-sm leading-6 text-[var(--t-muted)]">
+            系统只拨有效手机号；同一企业任意两个号码至少间隔 60 分钟。通话达到
+            60
+            秒会提示确认，确认结果后再暂停外呼。固定电话、永久禁呼和成交客户不会进入队列。
+          </p>
+        </div>
+      </details>
     </div>
   );
 }

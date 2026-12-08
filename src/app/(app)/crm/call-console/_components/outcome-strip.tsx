@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   CalendarClock,
+  ChevronDown,
   MessageCircle,
   PhoneMissed,
   UserCheck,
@@ -18,10 +19,7 @@ import {
 } from "@/server/crm/dialer/actions";
 
 type BusinessResult =
-  | "WECHAT_ADDED"
-  | "EXPLICIT_REFUSAL"
-  | "COMPLAINT"
-  | "FOLLOW_UP";
+  "WECHAT_ADDED" | "EXPLICIT_REFUSAL" | "COMPLAINT" | "FOLLOW_UP";
 
 type OutcomeMode = "wechat" | "connected" | "decision-maker";
 
@@ -43,15 +41,11 @@ export function OutcomeStrip({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState("");
-  const [decisionMaker, setDecisionMaker] = useState(
-    reachedDecisionMaker,
-  );
-  const [saved, setSaved] = useState<string | null>(
-    savedResult,
-  );
+  const [decisionMaker, setDecisionMaker] = useState(reachedDecisionMaker);
+  const [saved, setSaved] = useState<string | null>(savedResult);
   const hasSavedResult = Boolean(saved || savedResult);
-  const decisionMarkerVisible =
-    canMarkDecisionMaker && !decisionMaker;
+  const decisionMarkerVisible = canMarkDecisionMaker && !decisionMaker;
+  const advancedActionAvailable = !hasSavedResult || decisionMarkerVisible;
 
   function record(result: BusinessResult, label: string) {
     setError("");
@@ -67,8 +61,7 @@ export function OutcomeStrip({
         setError(
           caught instanceof ActionError
             ? caught.message
-            : actionErrorMessage(caught) ||
-                "通话结果保存失败，请稍后重试",
+            : actionErrorMessage(caught) || "通话结果保存失败，请稍后重试",
         );
       }
     });
@@ -85,8 +78,7 @@ export function OutcomeStrip({
         setError(
           caught instanceof ActionError
             ? caught.message
-            : actionErrorMessage(caught) ||
-                "负责人标记失败，请稍后重试",
+            : actionErrorMessage(caught) || "负责人标记失败，请稍后重试",
         );
       }
     });
@@ -139,15 +131,13 @@ export function OutcomeStrip({
           </span>
         ) : null}
       </div>
-      <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mt-3 grid gap-2 sm:grid-cols-3">
         <Button
           type="button"
           variant="outline"
           className="min-h-11"
           disabled={pending || hasSavedResult}
-          onClick={() =>
-            record("WECHAT_ADDED", "已加微信")
-          }
+          onClick={() => record("WECHAT_ADDED", "已加微信")}
         >
           <MessageCircle aria-hidden="true" />
           已加微信
@@ -158,9 +148,7 @@ export function OutcomeStrip({
             variant="outline"
             className="min-h-11"
             disabled={pending || hasSavedResult}
-            onClick={() =>
-              record("FOLLOW_UP", "暂未加成功")
-            }
+            onClick={() => record("FOLLOW_UP", "暂未加成功")}
           >
             <PhoneMissed aria-hidden="true" />
             暂未加成功
@@ -171,22 +159,10 @@ export function OutcomeStrip({
           variant="danger"
           className="min-h-11"
           disabled={pending || hasSavedResult}
-          onClick={() =>
-            record("EXPLICIT_REFUSAL", "客户拒绝")
-          }
+          onClick={() => record("EXPLICIT_REFUSAL", "客户拒绝")}
         >
           <UserX aria-hidden="true" />
           客户拒绝
-        </Button>
-        <Button
-          type="button"
-          variant="danger"
-          className="min-h-11"
-          disabled={pending || hasSavedResult}
-          onClick={() => record("COMPLAINT", "投诉")}
-        >
-          <AlertTriangle aria-hidden="true" />
-          投诉
         </Button>
         {mode === "connected" ? (
           <Button
@@ -194,9 +170,7 @@ export function OutcomeStrip({
             variant="outline"
             className="min-h-11"
             disabled={pending || hasSavedResult}
-            onClick={() =>
-              record("FOLLOW_UP", "继续跟进")
-            }
+            onClick={() => record("FOLLOW_UP", "继续跟进")}
           >
             <CalendarClock aria-hidden="true" />
             继续跟进
@@ -204,26 +178,50 @@ export function OutcomeStrip({
         ) : null}
       </div>
 
-      {decisionMarkerVisible ? (
-        <div className="mt-2 flex justify-end">
-          <Button
-            type="button"
-            variant="ghost"
-            className="min-h-11"
-            disabled={pending}
-            onClick={markDecisionMaker}
-          >
-            <UserCheck aria-hidden="true" />
-            这是负责人
-          </Button>
-        </div>
+      {advancedActionAvailable ? (
+        <details className="group mt-3 rounded-[10px] border border-[var(--teal-line)] bg-card/70">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-3 text-xs font-medium text-[var(--t-secondary)] marker:hidden [&::-webkit-details-marker]:hidden">
+            更多处理
+            <ChevronDown
+              aria-hidden="true"
+              className="transition-transform group-open:rotate-180"
+              size={16}
+            />
+          </summary>
+          <div className="border-t border-[var(--bd-hair)] p-3">
+            <div className="grid gap-2 sm:grid-cols-2">
+              <Button
+                type="button"
+                variant="danger"
+                className="min-h-11"
+                disabled={pending || hasSavedResult}
+                onClick={() => record("COMPLAINT", "投诉")}
+              >
+                <AlertTriangle aria-hidden="true" />
+                投诉
+              </Button>
+              {decisionMarkerVisible ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="min-h-11"
+                  disabled={pending}
+                  onClick={markDecisionMaker}
+                >
+                  <UserCheck aria-hidden="true" />
+                  这是负责人
+                </Button>
+              ) : null}
+            </div>
+            <p className="mt-3 text-xs leading-5 text-[var(--t-muted)]">
+              {requiresManualConfirmation
+                ? "系统无法从振铃时长判断是否接通；请在你确认通话后手动标记，系统不会自动暂停或猜测接通。"
+                : "不操作：系统已创建 3 天后跟进提醒，不会自动重拨。"}
+            </p>
+          </div>
+        </details>
       ) : null}
 
-      <p className="mt-2 text-xs text-[var(--t-muted)]">
-        {requiresManualConfirmation
-          ? "系统无法从振铃时长判断是否接通；请在你确认通话后手动标记，系统不会自动暂停或猜测接通。"
-          : "不操作：系统已创建 3 天后跟进提醒，不会自动重拨。"}
-      </p>
       {saved ? (
         <p
           role="status"

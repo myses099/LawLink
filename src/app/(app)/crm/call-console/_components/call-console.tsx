@@ -3,10 +3,12 @@
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
+  ChevronDown,
   CirclePause,
   CirclePlay,
   PhoneCall,
   PhoneOff,
+  Smartphone,
   TimerReset,
   UserRound,
 } from "lucide-react";
@@ -26,10 +28,7 @@ import {
   resumeDialSessionAction,
   startDialSessionAction,
 } from "@/server/crm/dialer/actions";
-import {
-  DevicePairing,
-  type DialConsoleDevice,
-} from "./device-pairing";
+import { DevicePairing, type DialConsoleDevice } from "./device-pairing";
 import { OutcomeStrip } from "./outcome-strip";
 
 export type DialConsoleSession = {
@@ -88,16 +87,10 @@ export function CallConsole({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const firstOnline =
-    devices.find((device) => device.online)?.id ??
-    devices[0]?.id ??
-    "";
-  const [deviceId, setDeviceId] = useState(
-    session?.deviceId ?? firstOnline,
-  );
+    devices.find((device) => device.online)?.id ?? devices[0]?.id ?? "";
+  const [deviceId, setDeviceId] = useState(session?.deviceId ?? firstOnline);
   const [error, setError] = useState("");
-  const selectedDevice = devices.find(
-    (device) => device.id === deviceId,
-  );
+  const selectedDevice = devices.find((device) => device.id === deviceId);
   const deviceOnline = Boolean(selectedDevice?.online);
 
   useEffect(() => {
@@ -111,9 +104,7 @@ export function CallConsole({
       return;
     }
     setDeviceId(
-      devices.find((device) => device.online)?.id ??
-        devices[0]?.id ??
-        "",
+      devices.find((device) => device.online)?.id ?? devices[0]?.id ?? "",
     );
   }, [deviceId, devices, session?.deviceId]);
 
@@ -122,18 +113,9 @@ export function CallConsole({
       session || call || pendingOutcome || decisionMakerCandidate
         ? 2_000
         : 5_000;
-    const timer = window.setInterval(
-      () => router.refresh(),
-      refreshInterval,
-    );
+    const timer = window.setInterval(() => router.refresh(), refreshInterval);
     return () => window.clearInterval(timer);
-  }, [
-    call,
-    decisionMakerCandidate,
-    pendingOutcome,
-    router,
-    session,
-  ]);
+  }, [call, decisionMakerCandidate, pendingOutcome, router, session]);
 
   function run(action: () => Promise<unknown>, fallback: string) {
     setError("");
@@ -152,10 +134,7 @@ export function CallConsole({
       setError("请先选择一台在线的外呼手机");
       return;
     }
-    run(
-      () => startDialSessionAction({ deviceId }),
-      "外呼启动失败，请稍后重试",
-    );
+    run(() => startDialSessionAction({ deviceId }), "外呼启动失败，请稍后重试");
   }
 
   const sessionLabel = session
@@ -168,37 +147,48 @@ export function CallConsole({
     call && IN_PROGRESS_COMMAND_STATUSES.has(call.commandStatus),
   );
   const secondaryPending =
-    pendingOutcome &&
-    pendingOutcome.commandId !== call?.commandId
+    pendingOutcome && pendingOutcome.commandId !== call?.commandId
       ? pendingOutcome
       : null;
   const secondaryDecisionMaker =
     decisionMakerCandidate &&
     decisionMakerCandidate.commandId !== call?.commandId &&
-    decisionMakerCandidate.commandId !==
-      secondaryPending?.commandId
+    decisionMakerCandidate.commandId !== secondaryPending?.commandId
       ? decisionMakerCandidate
       : null;
 
   return (
     <div className="space-y-4">
-      <section className="card">
-        <div className="panel-head">
-          <div className="panel-title">
-            <PhoneCall className="ic" aria-hidden="true" />
-            <span>外呼手机</span>
+      <section className="card overflow-hidden">
+        <div className="space-y-4 p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[var(--bg-sunken)] text-[var(--t-secondary)]">
+                <Smartphone aria-hidden="true" size={19} />
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium text-foreground">
+                  {selectedDevice?.name ?? "未绑定外呼手机"}
+                </p>
+                <p className="mt-0.5 text-xs text-[var(--t-muted)]">
+                  {deviceOnline
+                    ? "设备在线，可以下发外呼指令"
+                    : "设备离线，请检查 App 和前台服务"}
+                  {session ? ` · 本次已处理 ${session.processedCount} 条` : ""}
+                </p>
+              </div>
+            </div>
+            <span
+              className={
+                deviceOnline
+                  ? "rounded-full bg-[var(--teal-soft)] px-2.5 py-1 text-xs font-medium text-[var(--teal)]"
+                  : "rounded-full bg-[var(--bg-sunken)] px-2.5 py-1 text-xs font-medium text-[var(--t-muted)]"
+              }
+            >
+              {deviceOnline ? "手机在线" : "手机离线"}
+            </span>
           </div>
-          <span
-            className={
-              deviceOnline
-                ? "rounded-full bg-[var(--teal-soft)] px-2.5 py-1 text-xs font-medium text-[var(--teal)]"
-                : "rounded-full bg-[var(--bg-sunken)] px-2.5 py-1 text-xs font-medium text-[var(--t-muted)]"
-            }
-          >
-            {deviceOnline ? "手机在线" : "手机离线"}
-          </span>
-        </div>
-        <div className="panel-body space-y-4">
+
           {devices.length > 1 ? (
             <label className="block text-xs text-[var(--t-muted)]">
               外呼手机
@@ -217,12 +207,12 @@ export function CallConsole({
             </label>
           ) : null}
 
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2 border-t border-[var(--bd-hair)] pt-4">
             {canWrite && !session ? (
               <Button
                 type="button"
                 size="lg"
-                className="min-h-11"
+                className="min-h-12 flex-1 sm:flex-none"
                 disabled={pending || !deviceOnline}
                 onClick={start}
               >
@@ -233,8 +223,8 @@ export function CallConsole({
             {canWrite && session?.status === "ACTIVE" ? (
               <Button
                 type="button"
-                variant="outline"
-                className="min-h-11"
+                size="lg"
+                className="min-h-12 flex-1 sm:flex-none"
                 disabled={pending}
                 onClick={() =>
                   run(
@@ -256,10 +246,9 @@ export function CallConsole({
               session?.status === "PAUSED_WECHAT") ? (
               <Button
                 type="button"
-                className="min-h-11"
-                disabled={
-                  pending || !deviceOnline || resumeBlocked
-                }
+                size="lg"
+                className="min-h-12 flex-1 sm:flex-none"
+                disabled={pending || !deviceOnline || resumeBlocked}
                 onClick={() =>
                   run(
                     () =>
@@ -278,7 +267,7 @@ export function CallConsole({
               <Button
                 type="button"
                 variant="danger"
-                className="min-h-11"
+                className="min-h-12"
                 disabled={pending}
                 onClick={() =>
                   run(
@@ -333,36 +322,32 @@ export function CallConsole({
           {call ? (
             <>
               <div className="rounded-[12px] border border-[var(--bd-default)] bg-[var(--bg-sunken)] p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="truncate text-lg font-semibold text-foreground">
                       {call.clientName}
                     </p>
-                    <p className="mt-1 font-mono text-sm text-[var(--t-secondary)]">
+                    <p className="mt-1 flex flex-wrap items-center gap-2 font-mono text-sm text-[var(--t-secondary)]">
                       {call.phoneMasked}
+                      {call.reachedDecisionMaker ? (
+                        <span className="rounded-full bg-[var(--teal-soft)] px-2 py-0.5 font-sans text-[11px] font-medium text-[var(--teal)]">
+                          负责人号码
+                        </span>
+                      ) : null}
                     </p>
                   </div>
                   <div className="text-right">
-                    <p className="text-sm font-medium text-foreground">
-                      {callLabel}
-                    </p>
-                    <p className="mt-1 text-xs text-[var(--t-muted)]">
+                    <span className="inline-flex rounded-full bg-card px-2.5 py-1 text-xs font-medium text-foreground">
                       {call.technicalResult
-                        ? CRM_DIAL_TECHNICAL_RESULT_LABELS[
-                            call.technicalResult
-                          ]
-                        : "等待手机回报"}
-                    </p>
-                  </div>
-                </div>
-                <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-xs text-[var(--t-muted)]">
-                  <span>手机尾号 {call.phoneLast4}</span>
-                  <span>通话 {call.durationSeconds} 秒</span>
-                  {call.reachedDecisionMaker ? (
-                    <span className="font-medium text-[var(--teal)]">
-                      负责人号码
+                        ? CRM_DIAL_TECHNICAL_RESULT_LABELS[call.technicalResult]
+                        : callLabel}
                     </span>
-                  ) : null}
+                    {call.durationSeconds > 0 ? (
+                      <p className="mt-1.5 text-xs tabular-nums text-[var(--t-muted)]">
+                        通话 {call.durationSeconds} 秒
+                      </p>
+                    ) : null}
+                  </div>
                 </div>
               </div>
               {call.permanentlyBlocked ? (
@@ -371,15 +356,12 @@ export function CallConsole({
                 </p>
               ) : null}
               {canWrite &&
-              (call.canMarkOutcome ||
-                call.canMarkDecisionMaker) ? (
+              (call.canMarkOutcome || call.canMarkDecisionMaker) ? (
                 <OutcomeStrip
                   key={call.commandId}
                   commandId={call.commandId}
                   reachedDecisionMaker={call.reachedDecisionMaker}
-                  canMarkDecisionMaker={
-                    call.canMarkDecisionMaker
-                  }
+                  canMarkDecisionMaker={call.canMarkDecisionMaker}
                   mode={
                     call.commandStatus === "COMPLETED" ||
                     call.commandStatus === "CALL_ENDED"
@@ -392,18 +374,22 @@ export function CallConsole({
               ) : null}
             </>
           ) : (
-            <div className="rounded-[10px] border border-dashed border-[var(--bd-default)] px-4 py-10 text-center">
-              <PhoneCall
-                aria-hidden="true"
-                className="mx-auto text-[var(--t-faint)]"
-                size={26}
-              />
-              <p className="mt-2 text-sm font-medium text-foreground">
-                暂无正在外呼的客户
-              </p>
-              <p className="mt-1 text-xs text-[var(--t-muted)]">
-                启动后，系统会从符合规则的公海客户中自动选择手机号。
-              </p>
+            <div className="rounded-[10px] border border-dashed border-[var(--bd-default)] px-4 py-5">
+              <div className="flex items-center gap-3">
+                <PhoneCall
+                  aria-hidden="true"
+                  className="shrink-0 text-[var(--t-faint)]"
+                  size={20}
+                />
+                <div>
+                  <p className="text-sm font-medium text-foreground">
+                    暂无正在外呼的客户
+                  </p>
+                  <p className="mt-1 text-xs text-[var(--t-muted)]">
+                    开始后，系统会按规则从公海选择手机号。
+                  </p>
+                </div>
+              </div>
             </div>
           )}
         </div>
@@ -418,48 +404,82 @@ export function CallConsole({
         />
       ) : null}
 
-      {secondaryDecisionMaker ? (
-        <OutcomeCard
-          title="最近接通"
-          call={secondaryDecisionMaker}
-          canWrite={canWrite}
-          mode="decision-maker"
-        />
+      {session || secondaryDecisionMaker ? (
+        <details className="group rounded-[12px] border border-[var(--bd-default)] bg-card">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-medium text-foreground marker:hidden [&::-webkit-details-marker]:hidden">
+            <span>
+              本次统计
+              {session ? (
+                <span className="ml-2 font-normal text-[var(--t-muted)]">
+                  处理 {session.processedCount} · 接通 {session.connectedCount}
+                </span>
+              ) : null}
+            </span>
+            <ChevronDown
+              aria-hidden="true"
+              className="shrink-0 text-[var(--t-muted)] transition-transform group-open:rotate-180"
+              size={18}
+            />
+          </summary>
+          <div className="space-y-3 border-t border-[var(--bd-hair)] p-4">
+            {session ? (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {[
+                  ["已处理", session.processedCount],
+                  ["未接", session.unansweredCount],
+                  ["接通", session.connectedCount],
+                  ["微信暂停", session.wechatCount],
+                ].map(([label, value]) => (
+                  <div
+                    key={String(label)}
+                    className="rounded-[10px] bg-[var(--bg-sunken)] p-3"
+                  >
+                    <p className="text-xs text-[var(--t-muted)]">{label}</p>
+                    <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
+                      {value}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {secondaryDecisionMaker ? (
+              <OutcomeCard
+                title="最近接通待标记"
+                call={secondaryDecisionMaker}
+                canWrite={canWrite}
+                mode="decision-maker"
+              />
+            ) : null}
+          </div>
+        </details>
       ) : null}
 
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {[
-          ["本次已处理", session?.processedCount ?? 0],
-          ["未接", session?.unansweredCount ?? 0],
-          ["接通", session?.connectedCount ?? 0],
-          ["微信暂停", session?.wechatCount ?? 0],
-        ].map(([label, value]) => (
-          <div
-            key={String(label)}
-            className="rounded-[11px] border border-[var(--bd-default)] bg-card p-3"
-          >
-            <p className="text-xs text-[var(--t-muted)]">{label}</p>
-            <p className="mt-1 text-2xl font-semibold text-foreground">
-              {value}
-            </p>
-          </div>
-        ))}
-      </section>
-
-      <section className="card">
-        <div className="panel-head">
-          <div className="panel-title">
-            <PhoneCall className="ic" aria-hidden="true" />
-            <span>设备配对与状态</span>
-          </div>
+      <details
+        className="group rounded-[12px] border border-[var(--bd-default)] bg-card"
+        open={devices.length === 0}
+      >
+        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-medium text-foreground marker:hidden [&::-webkit-details-marker]:hidden">
+          <span className="flex items-center gap-2">
+            <Smartphone
+              aria-hidden="true"
+              size={17}
+              className="text-[var(--t-muted)]"
+            />
+            设备与配对
+          </span>
+          <span className="flex items-center gap-2 text-xs font-normal text-[var(--t-muted)]">
+            {devices.length > 0 ? `${devices.length} 台设备` : "尚未绑定"}
+            <ChevronDown
+              aria-hidden="true"
+              className="transition-transform group-open:rotate-180"
+              size={18}
+            />
+          </span>
+        </summary>
+        <div className="border-t border-[var(--bd-hair)] p-4">
+          <DevicePairing devices={devices} canWrite={canWrite} />
         </div>
-        <div className="panel-body">
-          <DevicePairing
-            devices={devices}
-            canWrite={canWrite}
-          />
-        </div>
-      </section>
+      </details>
     </div>
   );
 }
@@ -475,8 +495,7 @@ function OutcomeCard({
   canWrite: boolean;
   mode: "connected" | "decision-maker";
 }) {
-  const callLabel =
-    CRM_DIAL_COMMAND_STATUS_LABELS[call.commandStatus];
+  const callLabel = CRM_DIAL_COMMAND_STATUS_LABELS[call.commandStatus];
   return (
     <section className="card" aria-label={title}>
       <div className="panel-head">
@@ -484,9 +503,7 @@ function OutcomeCard({
           <PhoneCall className="ic" aria-hidden="true" />
           <span>{title}</span>
         </div>
-        <span className="text-xs text-[var(--t-muted)]">
-          {callLabel}
-        </span>
+        <span className="text-xs text-[var(--t-muted)]">{callLabel}</span>
       </div>
       <div className="panel-body space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -509,8 +526,7 @@ function OutcomeCard({
             该客户已成交、已有案件/收案或永久禁呼，不再进入外呼队列。
           </p>
         ) : null}
-        {canWrite &&
-        (call.canMarkOutcome || call.canMarkDecisionMaker) ? (
+        {canWrite && (call.canMarkOutcome || call.canMarkDecisionMaker) ? (
           <OutcomeStrip
             key={call.commandId}
             commandId={call.commandId}
