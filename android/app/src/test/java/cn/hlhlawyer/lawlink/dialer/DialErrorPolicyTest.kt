@@ -67,4 +67,56 @@ class DialErrorPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun `只有显式 INVALID_DEVICE 才判定设备失效`() {
+        assertEquals(
+            DialerAuthFailureAction.INVALID_DEVICE,
+            DialErrorPolicy.authenticationFailureAction(
+                DialerApiException(
+                    message = "设备已撤销",
+                    statusCode = 401,
+                    errorCode = "INVALID_DEVICE",
+                ),
+            ),
+        )
+        assertEquals(
+            DialerAuthFailureAction.AUTH_CONFIGURATION_ERROR,
+            DialErrorPolicy.authenticationFailureAction(
+                DialerApiException(
+                    message = "未授权",
+                    statusCode = 401,
+                ),
+            ),
+        )
+        assertEquals(
+            DialerAuthFailureAction.AUTH_CONFIGURATION_ERROR,
+            DialErrorPolicy.authenticationFailureAction(
+                DialerApiException(
+                    message = "禁止访问",
+                    statusCode = 403,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `裸 401 和 403 归一为稳定的认证配置错误`() {
+        for (status in listOf(401, 403)) {
+            val normalized = DialErrorPolicy.normalizedAuthenticationError(
+                DialerApiException(
+                    message = "服务端认证配置异常",
+                    statusCode = status,
+                    errorCode = "UNAUTHORIZED",
+                ),
+            )
+
+            assertEquals(
+                DialErrorPolicy.AUTH_CONFIGURATION_ERROR,
+                normalized.errorCode,
+            )
+            assertEquals(status, normalized.statusCode)
+            assertFalse(normalized.retryable)
+        }
+    }
 }

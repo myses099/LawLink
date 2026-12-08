@@ -383,6 +383,77 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
     ).resolves.toEqual([]);
   });
 
+  it("账号停用或 CRM 权限收回后，原设备 token 仍可自助撤销", async () => {
+    const inactive = await createActor("revoke-inactive");
+    const inactiveDevice = await createDevice({
+      userId: inactive.id,
+      fingerprintHash: fingerprint("0"),
+      token: `inactive-${randomUUID()}-${randomUUID()}`,
+    });
+    await prisma.user.update({
+      where: { id: inactive.id },
+      data: { active: false },
+    });
+
+    const roleMarker = randomUUID();
+    const role = await prisma.roleDefinition.create({
+      data: {
+        name: `外呼撤销无权限角色-${roleMarker}`,
+        normalizedName: `外呼撤销无权限角色-${roleMarker}`,
+      },
+      select: { id: true },
+    });
+    const revokedPermissions =
+      await createActor("revoke-no-crm-permission");
+    const permissionDevice = await createDevice({
+      userId: revokedPermissions.id,
+      fingerprintHash: fingerprint("3"),
+      token: `permission-${randomUUID()}-${randomUUID()}`,
+    });
+    await prisma.user.update({
+      where: { id: revokedPermissions.id },
+      data: {
+        role: "CUSTOM",
+        roleDefinitionId: role.id,
+      },
+    });
+
+    const revokedAt = new Date(NOW.getTime() + 2_000);
+    await revokeDialDeviceByToken(prisma, {
+      token: inactiveDevice.token,
+      now: revokedAt,
+    });
+    await revokeDialDeviceByToken(prisma, {
+      token: permissionDevice.token,
+      now: revokedAt,
+    });
+
+    for (const device of [inactiveDevice, permissionDevice]) {
+      await expect(
+        prisma.crmDialDevice.findUniqueOrThrow({
+          where: { id: device.id },
+          select: {
+            revokedAt: true,
+            revocationReason: true,
+          },
+        }),
+      ).resolves.toEqual({
+        revokedAt,
+        revocationReason: "USER_UNBIND",
+      });
+      await expect(
+        recordDialDeviceHeartbeat(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          now: revokedAt,
+        }),
+      ).rejects.toMatchObject({
+        code: "INVALID_DEVICE",
+        status: 401,
+      });
+    }
+  });
+
   it("两个独立连接并发兑换同指纹时仅一个成功且失败 receipt 可重试", async () => {
     const first = await createActor("concurrent-fingerprint-a");
     const second = await createActor("concurrent-fingerprint-b");

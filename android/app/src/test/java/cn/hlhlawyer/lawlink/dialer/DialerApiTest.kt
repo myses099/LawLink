@@ -143,28 +143,6 @@ class DialerApiTest {
     }
 
     @Test
-    fun `解绑成功时先撤销服务器再清理本地并停止服务`() {
-        val calls = mutableListOf<String>()
-
-        val failure = revokeThenClearPairing(
-            credentials = DeviceCredentials(
-                "https://crm.example.com",
-                "device-a",
-                "device-secret-token",
-            ),
-            revoke = { calls += "revoke" },
-            clearLocal = { calls += "clear" },
-            stopService = { calls += "stop" },
-        )
-
-        assertNull(failure)
-        assertEquals(
-            listOf("revoke", "clear", "stop"),
-            calls,
-        )
-    }
-
-    @Test
     fun `解绑网络失败和五百错误保留本地凭证并返回可重试`() {
         for (error in listOf(
             DialerApiException(
@@ -188,13 +166,17 @@ class DialerApiTest {
                     calls += "revoke"
                     throw error
                 },
+                stopServiceAndWait = {
+                    calls += "stop"
+                    true
+                },
                 clearLocal = { calls += "clear" },
-                stopService = { calls += "stop" },
+                releasePairing = { calls += "release" },
             )
 
             assertNotNull(failure)
             assertTrue(failure!!.retryable)
-            assertEquals(listOf("revoke"), calls)
+            assertEquals(listOf("revoke", "release"), calls)
         }
     }
 
@@ -215,14 +197,246 @@ class DialerApiTest {
                     errorCode = "INVALID_DEVICE",
                 )
             },
+            stopServiceAndWait = {
+                calls += "stop"
+                true
+            },
             clearLocal = { calls += "clear" },
-            stopService = { calls += "stop" },
+            releasePairing = { calls += "release" },
         )
 
         assertNull(failure)
         assertEquals(
-            listOf("revoke", "clear", "stop"),
+            listOf("revoke", "stop", "clear", "release"),
             calls,
         )
+    }
+
+    @Test
+    fun `解绑成功时服务确认停止后才清理并释放配对门`() {
+        val calls = mutableListOf<String>()
+        val failure = revokeThenClearPairing(
+            credentials = DeviceCredentials(
+                "https://crm.example.com",
+                "device-a",
+                "device-secret-token",
+            ),
+            revoke = { calls += "revoke" },
+            stopServiceAndWait = {
+                calls += "stop"
+                true
+            },
+            clearLocal = { calls += "clear" },
+            releasePairing = { calls += "release" },
+        )
+
+        assertNull(failure)
+        assertEquals(
+            listOf("revoke", "stop", "clear", "release"),
+            calls,
+        )
+    }
+
+    @Test
+    fun `裸 401 和 403 返回认证配置错误且保留凭证和运行服务`() {
+        for (status in listOf(401, 403)) {
+            val calls = mutableListOf<String>()
+            val failure = revokeThenClearPairing(
+                credentials = DeviceCredentials(
+                    "https://crm.example.com",
+                    "device-a",
+                    "device-secret-token",
+                ),
+                revoke = {
+                    calls += "revoke"
+                    throw DialerApiException(
+                        message = "服务端认证配置异常",
+                        statusCode = status,
+                    )
+                },
+                stopServiceAndWait = {
+                    calls += "stop"
+                    true
+                },
+                clearLocal = { calls += "clear" },
+                releasePairing = { calls += "release" },
+            )
+
+            assertNotNull(failure)
+            assertEquals(
+                DialErrorPolicy.AUTH_CONFIGURATION_ERROR,
+                failure!!.errorCode,
+            )
+            assertFalse(failure.retryable)
+            assertEquals(listOf("revoke", "release"), calls)
+        }
+    }
+
+    @Test
+    fun `服务未在时限内停止时不清理凭证且不释放配对门`() {
+        val calls = mutableListOf<String>()
+        val failure = revokeThenClearPairing(
+            credentials = DeviceCredentials(
+                "https://crm.example.com",
+                "device-a",
+                "device-secret-token",
+            ),
+            revoke = { calls += "revoke" },
+            stopServiceAndWait = {
+                calls += "stop"
+                false
+            },
+            clearLocal = { calls += "clear" },
+            releasePairing = { calls += "release" },
+        )
+
+        assertNotNull(failure)
+        assertEquals(
+            DialErrorPolicy.REVOKE_SERVICE_STOP_TIMEOUT,
+            failure!!.errorCode,
+        )
+        assertEquals(listOf("revoke", "stop"), calls)
+    }
+
+    @Test
+    fun `清理提交失败返回本地状态不可用且不释放配对门`() {
+        val calls = mutableListOf<String>()
+        val failure = revokeThenClearPairing(
+            credentials = DeviceCredentials(
+                "https://crm.example.com",
+                "device-a",
+                "device-secret-token",
+            ),
+            revoke = { calls += "revoke" },
+            stopServiceAndWait = {
+                calls += "stop"
+                true
+            },
+            clearLocal = {
+                calls += "clear"
+                throw DialerSecureStoreException(
+                    DialErrorPolicy.LOCAL_STATE_UNAVAILABLE,
+                    "clear failed",
+                )
+            },
+            releasePairing = { calls += "release" },
+        )
+
+        assertNotNull(failure)
+        assertEquals(
+            DialErrorPolicy.REVOKE_LOCAL_STATE_UNAVAILABLE,
+            failure!!.errorCode,
+        )
+        assertEquals(listOf("revoke", "stop", "clear"), calls)
+    }
+
+    @Test
+    fun `旧请求的 401 不能清除新配对 token`() {
+        val backend = InMemoryDialerSecureStoreBackend()
+        val store = DialerSecureStore(backend)
+        val oldCredentials = DeviceCredentials(
+            "https://crm.example.com",
+            "device-old",
+            "old-token",
+        )
+        store.save(oldCredentials)
+        val gate = DialerPairingGate()
+        gate.blockForUnbind()
+        assertNull(
+            revokeThenClearPairing(
+                credentials = oldCredentials,
+                revoke = {},
+                stopServiceAndWait = { true },
+                clearLocal = { store.clear() },
+                releasePairing = { gate.releaseAfterUnbind() },
+            ),
+        )
+        store.save(
+            oldCredentials.copy(
+                deviceId = "device-new",
+                token = "new-token",
+            ),
+        )
+
+        assertEquals(
+            ClearIfTokenMatchesResult.TOKEN_MISMATCH,
+            store.clearIfTokenMatches(oldCredentials.token),
+        )
+        assertEquals("new-token", store.load()?.token)
+        assertFalse(gate.isBlocked())
+    }
+
+    @Test
+    fun `服务停止等待有界且停止后立即返回`() {
+        var now = 0L
+        assertTrue(
+            awaitServiceStopped(
+                timeoutMillis = 2_500L,
+                pollMillis = 50L,
+                nowMillis = { now },
+                sleep = { now += it },
+                isServiceActive = { now < 1_500L },
+            ),
+        )
+
+        now = 0L
+        assertFalse(
+            awaitServiceStopped(
+                timeoutMillis = 2_500L,
+                pollMillis = 50L,
+                nowMillis = { now },
+                sleep = { now += it },
+                isServiceActive = { true },
+            ),
+        )
+        assertTrue(now >= 2_500L)
+    }
+
+    @Test
+    fun `解绑门或旧服务仍活动时拒绝新配对`() {
+        val gate = DialerPairingGate()
+        assertNull(pairingStartFailure(gate, serviceActive = false))
+
+        gate.blockForUnbind()
+        assertEquals(
+            DialErrorPolicy.PAIRING_BLOCKED_UNTIL_SERVICE_STOPPED,
+            pairingStartFailure(gate, serviceActive = false)
+                ?.errorCode,
+        )
+
+        gate.releaseAfterUnbind()
+        assertEquals(
+            DialErrorPolicy.PAIRING_BLOCKED_UNTIL_SERVICE_STOPPED,
+            pairingStartFailure(gate, serviceActive = true)
+                ?.errorCode,
+        )
+    }
+
+    @Test
+    fun `设备凭证日志不泄露 token`() {
+        val rendered = DeviceCredentials(
+            serverUrl = "https://crm.example.com",
+            deviceId = "device-a",
+            token = "secret-token",
+        ).toString()
+
+        assertFalse(rendered.contains("secret-token"))
+        assertTrue(rendered.contains("token=***"))
+    }
+
+    @Test
+    fun `解绑读取本地状态异常映射为稳定错误码`() {
+        val failure = clearPairingFailureFrom(
+            DialerSecureStoreException(
+                DialErrorPolicy.LOCAL_STATE_UNAVAILABLE,
+                "keystore unavailable",
+            ),
+        )
+
+        assertEquals(
+            DialErrorPolicy.REVOKE_LOCAL_STATE_UNAVAILABLE,
+            failure.errorCode,
+        )
+        assertFalse(failure.retryable)
     }
 }

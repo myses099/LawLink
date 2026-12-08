@@ -17,6 +17,7 @@ import android.provider.CallLog
 import android.provider.Settings
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -45,6 +46,7 @@ class OutboundDialService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        serviceActive.set(true)
         secureStore = DialerSecureStore(this)
         telephonyManager =
             getSystemService(TELEPHONY_SERVICE) as TelephonyManager
@@ -85,6 +87,7 @@ class OutboundDialService : Service() {
         stopCallHeartbeat()
         heartbeatExecutor.shutdownNow()
         stopForeground(true)
+        serviceActive.set(false)
         super.onDestroy()
     }
 
@@ -93,7 +96,14 @@ class OutboundDialService : Service() {
         var lastHeartbeatAt = 0L
         try {
             while (running.get()) {
-                val credentials = secureStore.load()
+                val credentials = try {
+                    secureStore.load()
+                } catch (_: Exception) {
+                    updateNotification(
+                        "本地设备凭证不可用，外呼服务已停止",
+                    )
+                    break
+                }
                 if (credentials == null) {
                     updateNotification("设备尚未配对")
                     break
@@ -124,13 +134,17 @@ class OutboundDialService : Service() {
                 } catch (_: ServiceStoppedException) {
                     break
                 } catch (error: DialerApiException) {
-                    if (
-                        error.statusCode == 401 ||
-                        error.statusCode == 403
+                    when (
+                        handleAuthenticationFailure(
+                            error,
+                            credentials,
+                        )
                     ) {
-                        secureStore.clear()
-                        updateNotification("设备已失效，请重新配对")
-                        break
+                        AuthenticationFailureOutcome
+                            .IGNORE_STALE_REQUEST -> continue
+                        AuthenticationFailureOutcome
+                            .NOT_AUTHENTICATION -> Unit
+                        else -> break
                     }
                     if (!DialErrorPolicy.isRetryable(error)) {
                         updateNotification(
@@ -570,11 +584,13 @@ class OutboundDialService : Service() {
                     return
                 }
                 if (
-                    error.statusCode == 401 ||
-                    error.statusCode == 403 ||
+                    DialErrorPolicy.authenticationFailureAction(
+                        error,
+                    ) != DialerAuthFailureAction.NONE ||
                     !DialErrorPolicy.isRetryable(error)
                 ) {
-                    throw error
+                    throw DialErrorPolicy
+                        .normalizedAuthenticationError(error)
                 }
                 sleepInterruptibly(
                     DialErrorPolicy.retryDelayMillis(
@@ -615,11 +631,13 @@ class OutboundDialService : Service() {
                 return
             } catch (error: DialerApiException) {
                 if (
-                    error.statusCode == 401 ||
-                    error.statusCode == 403 ||
+                    DialErrorPolicy.authenticationFailureAction(
+                        error,
+                    ) != DialerAuthFailureAction.NONE ||
                     !DialErrorPolicy.isRetryable(error)
                 ) {
-                    throw error
+                    throw DialErrorPolicy
+                        .normalizedAuthenticationError(error)
                 }
                 sleepInterruptibly(
                     DialErrorPolicy.retryDelayMillis(
@@ -662,20 +680,19 @@ class OutboundDialService : Service() {
                                 activeCommandId.get(),
                             )
                         }.onFailure { error ->
-                            if (
-                                error is DialerApiException &&
-                                (
-                                    error.statusCode == 401 ||
-                                        error.statusCode == 403
+                            if (error is DialerApiException) {
+                                when (
+                                    handleAuthenticationFailure(
+                                        error,
+                                        credentials,
                                     )
-                            ) {
-                                secureStore.clear()
-                                updateNotification(
-                                    "设备已失效，请重新配对",
-                                )
-                                running.set(false)
-                                serviceRunning.set(false)
-                                stopSelf()
+                                ) {
+                                    AuthenticationFailureOutcome
+                                        .IGNORE_STALE_REQUEST -> Unit
+                                    AuthenticationFailureOutcome
+                                        .NOT_AUTHENTICATION -> Unit
+                                    else -> stopAfterFailure()
+                                }
                             }
                         }
                     },
@@ -691,6 +708,69 @@ class OutboundDialService : Service() {
             callHeartbeatFuture?.cancel(false)
             callHeartbeatFuture = null
         }
+    }
+
+    private fun handleAuthenticationFailure(
+        error: DialerApiException,
+        credentials: DeviceCredentials,
+    ): AuthenticationFailureOutcome {
+        return when (
+            DialErrorPolicy.authenticationFailureAction(error)
+        ) {
+            DialerAuthFailureAction.INVALID_DEVICE -> {
+                try {
+                    when (
+                        secureStore.clearIfTokenMatches(
+                            credentials.token,
+                        )
+                    ) {
+                        ClearIfTokenMatchesResult.CLEARED,
+                        ClearIfTokenMatchesResult.ABSENT -> {
+                            updateNotification(
+                                "设备已失效，请重新配对",
+                            )
+                            AuthenticationFailureOutcome
+                                .DEVICE_INVALIDATED
+                        }
+                        ClearIfTokenMatchesResult.TOKEN_MISMATCH ->
+                            AuthenticationFailureOutcome
+                                .IGNORE_STALE_REQUEST
+                    }
+                } catch (_: Exception) {
+                    Log.e(
+                        LOG_TAG,
+                        DialErrorPolicy
+                            .REVOKE_LOCAL_STATE_UNAVAILABLE,
+                    )
+                    updateNotification(
+                        "设备已失效，但本地凭证清理失败",
+                    )
+                    AuthenticationFailureOutcome
+                        .LOCAL_STATE_UNAVAILABLE
+                }
+            }
+            DialerAuthFailureAction.AUTH_CONFIGURATION_ERROR -> {
+                val errorCode =
+                    DialErrorPolicy.AUTH_CONFIGURATION_ERROR
+                Log.e(
+                    LOG_TAG,
+                    errorCode,
+                )
+                updateNotification(
+                    "认证配置异常（$errorCode），设备凭证已保留",
+                )
+                AuthenticationFailureOutcome
+                    .AUTH_CONFIGURATION_ERROR
+            }
+            DialerAuthFailureAction.NONE ->
+                AuthenticationFailureOutcome.NOT_AUTHENTICATION
+        }
+    }
+
+    private fun stopAfterFailure() {
+        running.set(false)
+        serviceRunning.set(false)
+        stopSelf()
     }
 
     private fun ensurePhonePermissions() {
@@ -808,6 +888,14 @@ class OutboundDialService : Service() {
     private class PermissionLostException : Exception()
     private class ServiceStoppedException : Exception()
 
+    private enum class AuthenticationFailureOutcome {
+        NOT_AUTHENTICATION,
+        IGNORE_STALE_REQUEST,
+        DEVICE_INVALIDATED,
+        AUTH_CONFIGURATION_ERROR,
+        LOCAL_STATE_UNAVAILABLE,
+    }
+
     companion object {
         const val ACTION_START = "cn.hlhlawyer.lawlink.dialer.START"
         const val ACTION_STOP = "cn.hlhlawyer.lawlink.dialer.STOP"
@@ -818,8 +906,11 @@ class OutboundDialService : Service() {
         private const val CALL_LOG_LOOKUP_ATTEMPTS = 6
         private val CHINA_MOBILE_PATTERN =
             Regex("^1[3-9]\\d{9}$")
+        private const val LOG_TAG = "LawLinkDialer"
         private val serviceRunning = AtomicBoolean(false)
+        private val serviceActive = AtomicBoolean(false)
 
         fun isRunning(): Boolean = serviceRunning.get()
+        fun isServiceActive(): Boolean = serviceActive.get()
     }
 }

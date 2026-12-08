@@ -16,6 +16,7 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal fun pairWithDeviceIdentity(
     fingerprintProvider: () -> String,
@@ -55,6 +56,13 @@ internal fun pairingFailureFrom(
             errorCode = error.code,
             retryable = false,
         )
+        is DialerSecureStoreException -> DialerPairingFailure(
+            message = error.message
+                ?.takeIf(String::isNotBlank)
+                ?: "本地设备凭证不可用",
+            errorCode = error.code,
+            retryable = false,
+        )
         else -> DialerPairingFailure(
             message = error.message
                 ?.takeIf(String::isNotBlank)
@@ -83,12 +91,34 @@ internal fun shouldClearPairingAfterRevokeFailure(
     error: Exception,
 ): Boolean {
     return error is DialerApiException &&
-        (error.statusCode == 401 || error.errorCode == "INVALID_DEVICE")
+        error.errorCode == "INVALID_DEVICE"
 }
 
 internal fun clearPairingFailureFrom(
     error: Exception,
 ): DialerPairingFailure {
+    if (error is DialerSecureStoreException) {
+        return DialerPairingFailure(
+            message = "本地设备凭证不可用，无法完成解绑",
+            errorCode = DialErrorPolicy.REVOKE_LOCAL_STATE_UNAVAILABLE,
+            retryable = false,
+        )
+    }
+    if (error is DialerApiException) {
+        val authAction =
+            DialErrorPolicy.authenticationFailureAction(error)
+        if (
+            authAction ==
+            DialerAuthFailureAction.AUTH_CONFIGURATION_ERROR
+        ) {
+            return DialerPairingFailure(
+                message = "服务端认证配置异常，设备凭证已保留",
+                errorCode = DialErrorPolicy.AUTH_CONFIGURATION_ERROR,
+                retryable = false,
+                statusCode = error.statusCode,
+            )
+        }
+    }
     val failure = pairingFailureFrom(error)
     val retryable =
         error !is DialerApiException ||
@@ -110,23 +140,89 @@ internal fun clearPairingFailureFrom(
     )
 }
 
+internal class DialerPairingGate {
+    private val blocked = AtomicBoolean(false)
+
+    fun blockForUnbind() {
+        blocked.set(true)
+    }
+
+    fun releaseAfterUnbind() {
+        blocked.set(false)
+    }
+
+    fun isBlocked(): Boolean = blocked.get()
+}
+
+internal val dialerPairingGate = DialerPairingGate()
+
+internal fun pairingStartFailure(
+    gate: DialerPairingGate,
+    serviceActive: Boolean,
+): DialerPairingFailure? {
+    if (!gate.isBlocked() && !serviceActive) return null
+    return DialerPairingFailure(
+        message = "外呼后台服务尚未完全停止，暂不能重新配对",
+        errorCode =
+            DialErrorPolicy.PAIRING_BLOCKED_UNTIL_SERVICE_STOPPED,
+        retryable = true,
+    )
+}
+
+internal fun awaitServiceStopped(
+    timeoutMillis: Long = 2_500L,
+    pollMillis: Long = 50L,
+    nowMillis: () -> Long = {
+        System.nanoTime() / 1_000_000L
+    },
+    sleep: (Long) -> Unit = { Thread.sleep(it) },
+    isServiceActive: () -> Boolean,
+): Boolean {
+    val deadline = nowMillis() + timeoutMillis.coerceAtLeast(0L)
+    while (isServiceActive()) {
+        val remaining = deadline - nowMillis()
+        if (remaining <= 0L) return false
+        sleep(pollMillis.coerceIn(1L, remaining))
+    }
+    return true
+}
+
 internal fun revokeThenClearPairing(
     credentials: DeviceCredentials?,
     revoke: (DeviceCredentials) -> Unit,
+    stopServiceAndWait: () -> Boolean,
     clearLocal: () -> Unit,
-    stopService: () -> Unit,
+    releasePairing: () -> Unit,
 ): DialerPairingFailure? {
     if (credentials != null) {
         try {
             revoke(credentials)
         } catch (error: Exception) {
             if (!shouldClearPairingAfterRevokeFailure(error)) {
+                releasePairing()
                 return clearPairingFailureFrom(error)
             }
         }
     }
-    clearLocal()
-    stopService()
+    if (!stopServiceAndWait()) {
+        return DialerPairingFailure(
+            message = "外呼后台服务未在时限内停止，设备状态尚未完成清理",
+            errorCode =
+                DialErrorPolicy.REVOKE_SERVICE_STOP_TIMEOUT,
+            retryable = true,
+        )
+    }
+    try {
+        clearLocal()
+    } catch (error: Exception) {
+        return DialerPairingFailure(
+            message = "本地设备凭证不可用，无法完成解绑",
+            errorCode =
+                DialErrorPolicy.REVOKE_LOCAL_STATE_UNAVAILABLE,
+            retryable = false,
+        )
+    }
+    releasePairing()
     return null
 }
 
@@ -166,6 +262,18 @@ class DialerPlugin : Plugin() {
             return
         }
         executor.execute {
+            val startFailure = pairingStartFailure(
+                gate = dialerPairingGate,
+                serviceActive = OutboundDialService.isServiceActive(),
+            )
+            if (startFailure != null) {
+                call.reject(
+                    startFailure.message,
+                    startFailure.errorCode,
+                    pairingFailureData(startFailure),
+                )
+                return@execute
+            }
             try {
                 val result = pairWithDeviceIdentity(
                     fingerprintProvider = {
@@ -198,8 +306,19 @@ class DialerPlugin : Plugin() {
 
     @PluginMethod
     fun status(call: PluginCall) {
-        val credentials = DialerSecureStore(context).load()
+        val loadResult = runCatching {
+            DialerSecureStore(context).load()
+        }
+        val credentials = loadResult.getOrNull()
         val payload = JSObject()
+        payload.put("localStateAvailable", loadResult.isSuccess)
+        loadResult.exceptionOrNull()?.let { error ->
+            payload.put(
+                "localStateErrorCode",
+                (error as? DialerSecureStoreException)?.code
+                    ?: DialErrorPolicy.LOCAL_STATE_UNAVAILABLE,
+            )
+        }
         payload.put("paired", credentials != null)
         payload.put("deviceId", credentials?.deviceId)
         payload.put("serverUrl", credentials?.serverUrl)
@@ -320,7 +439,24 @@ class DialerPlugin : Plugin() {
 
     @PluginMethod
     fun start(call: PluginCall) {
-        if (DialerSecureStore(context).load() == null) {
+        if (dialerPairingGate.isBlocked()) {
+            call.reject(
+                "设备解绑尚未完成，暂不能启动外呼服务",
+                DialErrorPolicy
+                    .PAIRING_BLOCKED_UNTIL_SERVICE_STOPPED,
+            )
+            return
+        }
+        val credentials = try {
+            DialerSecureStore(context).load()
+        } catch (_: Exception) {
+            call.reject(
+                "本地设备凭证不可用，请稍后重试",
+                DialErrorPolicy.LOCAL_STATE_UNAVAILABLE,
+            )
+            return
+        }
+        if (credentials == null) {
             call.reject("请先完成设备配对", "NOT_PAIRED")
             return
         }
@@ -366,22 +502,41 @@ class DialerPlugin : Plugin() {
     @PluginMethod
     fun clearPairing(call: PluginCall) {
         executor.execute {
+            dialerPairingGate.blockForUnbind()
             val secureStore = DialerSecureStore(context)
+            val credentials = try {
+                secureStore.load()
+            } catch (_: Exception) {
+                call.reject(
+                    "本地设备凭证不可用，无法完成解绑",
+                    DialErrorPolicy
+                        .REVOKE_LOCAL_STATE_UNAVAILABLE,
+                )
+                return@execute
+            }
             val failure = try {
                 revokeThenClearPairing(
-                    credentials = secureStore.load(),
+                    credentials = credentials,
                     revoke = { credentials ->
                         DialerApi(credentials.serverUrl)
                             .revoke(credentials)
                     },
+                    stopServiceAndWait = {
+                        runCatching {
+                            context.stopService(
+                                Intent(
+                                    context,
+                                    OutboundDialService::class.java,
+                                ),
+                            )
+                            awaitServiceStopped {
+                                OutboundDialService.isServiceActive()
+                            }
+                        }.getOrDefault(false)
+                    },
                     clearLocal = { secureStore.clear() },
-                    stopService = {
-                        context.stopService(
-                            Intent(
-                                context,
-                                OutboundDialService::class.java,
-                            ),
-                        )
+                    releasePairing = {
+                        dialerPairingGate.releaseAfterUnbind()
                     },
                 )
             } catch (error: Exception) {

@@ -10,7 +10,14 @@ data class DeviceCredentials(
     val serverUrl: String,
     val deviceId: String,
     val token: String,
-)
+) {
+    override fun toString(): String {
+        return "DeviceCredentials(" +
+            "serverUrl=$serverUrl, " +
+            "deviceId=$deviceId, " +
+            "token=***)"
+    }
+}
 
 internal data class DialerRequestSpec(
     val method: String,
@@ -20,6 +27,11 @@ internal data class DialerRequestSpec(
 ) {
     val authorizationHeader: String?
         get() = token?.let { "Bearer $it" }
+
+    override fun toString(): String {
+        return "DialerRequestSpec(" +
+            "method=$method, path=$path, token=***, body=$body)"
+    }
 }
 
 data class PairResult(

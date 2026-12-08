@@ -1188,11 +1188,18 @@ describe("外呼设备配对与鉴权", () => {
     ).resolves.toMatchObject({ id: "device-a" });
   });
 
-  it("设备 token 自助撤销复用全局锁并写入 USER_UNBIND", async () => {
+  it("停用账号仍可凭原设备 token 自助撤销并写入 USER_UNBIND", async () => {
     database.crmDialDevice.findUnique.mockImplementation(
       async ({ where }: { where: Record<string, unknown> }) => {
         if ("tokenHash" in where) {
-          return deviceRow();
+          return deviceRow({
+            user: {
+              active: false,
+              role: "CLIENT_ADVISOR",
+              managerAuthorized: false,
+              roleDefinition: null,
+            },
+          });
         }
         return {
           id: "device-a",
@@ -1249,6 +1256,53 @@ describe("外呼设备配对与鉴权", () => {
       code: "INVALID_DEVICE",
       status: 401,
     });
+  });
+
+  it("CRM 权限收回后仍可凭原设备 token 自助撤销", async () => {
+    database.crmDialDevice.findUnique.mockImplementation(
+      async ({ where }: { where: Record<string, unknown> }) => {
+        if ("tokenHash" in where) {
+          return deviceRow({
+            user: {
+              active: true,
+              role: "CUSTOM",
+              managerAuthorized: false,
+              roleDefinition: {
+                active: true,
+                permissions: [],
+              },
+            },
+          });
+        }
+        return {
+          id: "device-a",
+          userId: "user-a",
+          revokedAt: null,
+        };
+      },
+    );
+    database.crmDialCommand.findMany.mockResolvedValue([]);
+    database.crmDialSession.updateMany.mockResolvedValue({ count: 0 });
+    database.crmDialDevice.update.mockResolvedValue(
+      deviceRow({ revokedAt: NOW }),
+    );
+
+    await expect(
+      revokeDialDeviceByToken(database as never, {
+        token: TOKEN,
+        now: NOW,
+      }),
+    ).resolves.toMatchObject({
+      device: { id: "device-a" },
+    });
+    expect(database.crmDialDevice.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "device-a" },
+        data: expect.objectContaining({
+          revocationReason: "USER_UNBIND",
+        }),
+      }),
+    );
   });
 
   it("配对兑换必须同时实时拥有 crm.read 和 crm.write", async () => {

@@ -845,11 +845,15 @@ export async function revokeDialDeviceByToken(
   if (!token) throw invalidDeviceError();
   const device = await prisma.crmDialDevice.findUnique({
     where: { tokenHash: hashDialDeviceToken(token) },
-    select: authDeviceSelect,
+    select: {
+      id: true,
+      userId: true,
+      revokedAt: true,
+      tokenHash: true,
+    },
   });
   if (
     !device ||
-    !hasCurrentCrmAccess(device.user) ||
     device.revokedAt !== null ||
     !safeTokenHashMatch(token, device.tokenHash)
   ) {
