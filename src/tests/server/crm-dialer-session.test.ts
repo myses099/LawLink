@@ -1117,6 +1117,30 @@ describe("外呼会话状态机", () => {
     expect(transaction).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    "postal Code: 40001 is invalid",
+    "Raw query failed. Code: `40001ABC`. Message: invalid",
+  ])(
+    "普通错误消息不触发 session 重试：%s",
+    async (message) => {
+      const ordinaryError = new Error(message);
+      const transaction = vi.fn(async () => {
+        throw ordinaryError;
+      });
+
+      await expect(
+        controlDeviceDialSession(
+          { $transaction: transaction } as never,
+          {
+            token: DEVICE_TOKEN,
+            action: "pause",
+          },
+        ),
+      ).rejects.toBe(ordinaryError);
+      expect(transaction).toHaveBeenCalledOnce();
+    },
+  );
+
   it("设备离线继续返回明确 retryable DEVICE_OFFLINE", async () => {
     const now = new Date("2026-12-07T03:01:05.000Z");
     const paused = sessionRow({

@@ -12,19 +12,28 @@ const NESTED_KEYS = [
   "error",
   "innerError",
 ] as const;
-const LABELED_CODE_PATTERN =
-  /(?:SQLSTATE|SQL\s*state|Code)\s*[:=]?\s*[`'"]?([0-9A-Z]{5})[`'"]?/gi;
-const EXACT_CODE_PATTERN = /^[0-9A-Z]{5}$/i;
+const SQL_STATE_PATTERN =
+  /\bSQLSTATE(?:\s*[:=]\s*|\s+)([0-9A-Z]{5})(?![0-9A-Z])/gi;
+const RAW_QUERY_SQL_STATE_PATTERN =
+  /\bCode:\s*`([0-9A-Z]{5})`(?![0-9A-Z])/gi;
 
 function messageCodes(message: string) {
   const codes: string[] = [];
-  const exact = message.trim();
-  if (EXACT_CODE_PATTERN.test(exact)) {
-    codes.push(exact.toUpperCase());
-  }
-  LABELED_CODE_PATTERN.lastIndex = 0;
-  for (const match of message.matchAll(LABELED_CODE_PATTERN)) {
+  SQL_STATE_PATTERN.lastIndex = 0;
+  for (const match of message.matchAll(SQL_STATE_PATTERN)) {
     if (match[1]) codes.push(match[1].toUpperCase());
+  }
+
+  const rawQueryStart = message.search(
+    /\bRaw query failed\b/i,
+  );
+  if (rawQueryStart >= 0) {
+    RAW_QUERY_SQL_STATE_PATTERN.lastIndex = 0;
+    for (const match of message
+      .slice(rawQueryStart)
+      .matchAll(RAW_QUERY_SQL_STATE_PATTERN)) {
+      if (match[1]) codes.push(match[1].toUpperCase());
+    }
   }
   return codes;
 }
