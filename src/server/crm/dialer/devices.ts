@@ -19,12 +19,132 @@ import {
 export const PAIRING_CODE_TTL_MS = 5 * 60_000;
 export const DIAL_DEVICE_ONLINE_TTL_MS = 90_000;
 export const DIAL_DEVICE_PAIR_ACTION = "CRM_DIAL_DEVICE_PAIR";
+export const DIAL_DEVICE_FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/;
 
 const PAIRING_CODE_DOMAIN =
   "lawlink:crm-dialer:pairing-code:v1:";
 const DEVICE_TOKEN_DOMAIN =
   "lawlink:crm-dialer:device-token:v1:";
 const PAIRING_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const FINGERPRINT_ACTIVE_INDEX =
+  "crmdialdevice_fingerprint_active_key";
+const USER_ACTIVE_INDEX = "crmdialdevice_user_active_key";
+const FINGERPRINT_ACTIVE_TARGETS = new Set([
+  FINGERPRINT_ACTIVE_INDEX,
+  "fingerprinthash",
+  "fingerprint_hash",
+]);
+const USER_ACTIVE_TARGETS = new Set([
+  USER_ACTIVE_INDEX,
+  "userid",
+  "user_id",
+]);
+
+type DeviceBindingErrorCode =
+  | "DEVICE_BOUND_TO_ANOTHER_USER"
+  | "DEVICE_ALREADY_BOUND"
+  | "USER_ALREADY_HAS_DEVICE";
+
+function deviceBindingError(
+  code: DeviceBindingErrorCode,
+): DialerApiError {
+  const messages: Record<DeviceBindingErrorCode, string> = {
+    DEVICE_BOUND_TO_ANOTHER_USER:
+      "该手机已绑定其他账号，请先由原账号解绑",
+    DEVICE_ALREADY_BOUND:
+      "该手机已绑定当前账号，请先解绑原设备",
+    USER_ALREADY_HAS_DEVICE:
+      "当前账号已绑定其他外呼设备，请先解绑已有手机",
+  };
+  return new DialerApiError(
+    code as DialerApiError["code"],
+    409,
+    messages[code],
+  );
+}
+
+function assertDialDeviceFingerprint(
+  fingerprintHash: string | null | undefined,
+): asserts fingerprintHash is string {
+  if (
+    typeof fingerprintHash !== "string" ||
+    !DIAL_DEVICE_FINGERPRINT_PATTERN.test(fingerprintHash)
+  ) {
+    throw new DialerApiError(
+      "INVALID_INPUT",
+      400,
+      "设备指纹格式无效",
+    );
+  }
+}
+
+function normalizePrismaTarget(error: unknown) {
+  if (
+    !(error instanceof Prisma.PrismaClientKnownRequestError) ||
+    error.code !== "P2002"
+  ) {
+    return null;
+  }
+  const target = error.meta?.target;
+  if (Array.isArray(target)) {
+    return target.map(String).join(",").toLowerCase();
+  }
+  return typeof target === "string" ? target.toLowerCase() : null;
+}
+
+function isPairingBindingTarget(target: string | null) {
+  return Boolean(
+    target &&
+      (FINGERPRINT_ACTIVE_TARGETS.has(target) ||
+        USER_ACTIVE_TARGETS.has(target)),
+  );
+}
+
+async function mapPairingBindingConflict(
+  prisma: PrismaClient,
+  error: unknown,
+  input: {
+    actorId: string;
+    fingerprintHash: string;
+  },
+) {
+  const target = normalizePrismaTarget(error);
+  if (!isPairingBindingTarget(target)) throw error;
+
+  const conflicts = await prisma.crmDialDevice.findMany({
+    where: {
+      revokedAt: null,
+      OR: [
+        { fingerprintHash: input.fingerprintHash },
+        { userId: input.actorId },
+      ],
+    },
+    select: {
+      id: true,
+      userId: true,
+      fingerprintHash: true,
+    },
+  });
+  const fingerprintConflict = conflicts.find(
+    (device) =>
+      device.fingerprintHash === input.fingerprintHash,
+  );
+  if (fingerprintConflict) {
+    throw deviceBindingError(
+      fingerprintConflict.userId === input.actorId
+        ? "DEVICE_ALREADY_BOUND"
+        : "DEVICE_BOUND_TO_ANOTHER_USER",
+    );
+  }
+  if (
+    USER_ACTIVE_TARGETS.has(target ?? "") ||
+    conflicts.some((device) => device.userId === input.actorId)
+  ) {
+    throw deviceBindingError("USER_ALREADY_HAS_DEVICE");
+  }
+
+  throw error;
+}
 
 export function normalizeDialPairingCode(value: string) {
   return value
@@ -182,6 +302,7 @@ export async function exchangeDialDevicePairingCode(
   input: {
     code: string;
     deviceName: string;
+    fingerprintHash: string;
     platform?: string;
     appVersion?: string | null;
     now?: Date;
@@ -190,6 +311,8 @@ export async function exchangeDialDevicePairingCode(
 ) {
   const now = input.now ?? new Date();
   const normalizedCode = normalizeDialPairingCode(input.code);
+  const fingerprintHash = input.fingerprintHash;
+  assertDialDeviceFingerprint(fingerprintHash);
   const platform = (input.platform ?? "ANDROID").toUpperCase();
   if (platform !== "ANDROID") {
     throw new DialerApiError(
@@ -199,92 +322,137 @@ export async function exchangeDialDevicePairingCode(
     );
   }
 
-  return prisma.$transaction(async (tx) => {
-    const pairing = await tx.crmOperationReceipt.findFirst({
-      where: {
-        action: DIAL_DEVICE_PAIR_ACTION,
-        operationId: hashDialDevicePairingCode(normalizedCode),
-        status: "PENDING",
-        expiresAt: { gt: now },
-        actor: { active: true },
-      },
-      select: {
-        id: true,
-        actorId: true,
-        actor: {
-          select: {
-            active: true,
-            role: true,
-            managerAuthorized: true,
-            roleDefinition: {
-              select: {
-                active: true,
-                permissions: {
-                  select: {
-                    permissionKey: true,
-                    scope: true,
+  let actorId: string | null = null;
+  try {
+    return await prisma.$transaction(async (tx) => {
+      await lockDialerStateTx(tx);
+      const pairing = await tx.crmOperationReceipt.findFirst({
+        where: {
+          action: DIAL_DEVICE_PAIR_ACTION,
+          operationId: hashDialDevicePairingCode(normalizedCode),
+          status: "PENDING",
+          expiresAt: { gt: now },
+          actor: { active: true },
+        },
+        select: {
+          id: true,
+          actorId: true,
+          actor: {
+            select: {
+              active: true,
+              role: true,
+              managerAuthorized: true,
+              roleDefinition: {
+                select: {
+                  active: true,
+                  permissions: {
+                    select: {
+                      permissionKey: true,
+                      scope: true,
+                    },
                   },
                 },
               },
             },
           },
         },
-      },
-    });
-    if (
-      !pairing ||
-      !hasCurrentCrmAccess(pairing.actor)
-    ) {
-      throw new DialerApiError(
-        "INVALID_PAIRING_CODE",
-        400,
-        "配对码无效、已使用或已过期",
+      });
+      if (
+        !pairing ||
+        !hasCurrentCrmAccess(pairing.actor)
+      ) {
+        throw new DialerApiError(
+          "INVALID_PAIRING_CODE",
+          400,
+          "配对码无效、已使用或已过期",
+        );
+      }
+      actorId = pairing.actorId;
+
+      const activeDevices = await tx.crmDialDevice.findMany({
+        where: {
+          revokedAt: null,
+          OR: [
+            { fingerprintHash },
+            { userId: pairing.actorId },
+          ],
+        },
+        select: {
+          id: true,
+          userId: true,
+          fingerprintHash: true,
+        },
+      });
+      const fingerprintDevice = activeDevices.find(
+        (device) => device.fingerprintHash === fingerprintHash,
       );
-    }
+      if (fingerprintDevice) {
+        throw deviceBindingError(
+          fingerprintDevice.userId === pairing.actorId
+            ? "DEVICE_ALREADY_BOUND"
+            : "DEVICE_BOUND_TO_ANOTHER_USER",
+        );
+      }
+      if (
+        activeDevices.some(
+          (device) => device.userId === pairing.actorId,
+        )
+      ) {
+        throw deviceBindingError("USER_ALREADY_HAS_DEVICE");
+      }
 
-    const claimed = await tx.crmOperationReceipt.updateMany({
-      where: {
-        id: pairing.id,
-        status: "PENDING",
-        expiresAt: { gt: now },
-      },
-      data: { status: "RUNNING" },
-    });
-    if (claimed.count !== 1) {
-      throw new DialerApiError(
-        "INVALID_PAIRING_CODE",
-        400,
-        "配对码无效、已使用或已过期",
-      );
-    }
+      const claimed = await tx.crmOperationReceipt.updateMany({
+        where: {
+          id: pairing.id,
+          status: "PENDING",
+          expiresAt: { gt: now },
+        },
+        data: { status: "RUNNING" },
+      });
+      if (claimed.count !== 1) {
+        throw new DialerApiError(
+          "INVALID_PAIRING_CODE",
+          400,
+          "配对码无效、已使用或已过期",
+        );
+      }
 
-    const token =
-      input.generateToken?.() ??
-      randomBytes(32).toString("base64url");
-    if (!token || token.length < 24) {
-      throw new Error("设备令牌生成失败");
-    }
-    const device = await tx.crmDialDevice.create({
-      data: {
-        userId: pairing.actorId,
-        name: input.deviceName.trim(),
-        platform,
-        appVersion: input.appVersion?.trim() || null,
-        tokenHash: hashDialDeviceToken(token),
-        online: false,
-      },
-      select: publicDeviceSelect,
-    });
-    await tx.crmOperationReceipt.update({
-      where: { id: pairing.id },
-      data: {
-        status: "SUCCESS",
-        resultJson: { deviceId: device.id },
-      },
-    });
+      const token =
+        input.generateToken?.() ??
+        randomBytes(32).toString("base64url");
+      if (!token || token.length < 24) {
+        throw new Error("设备令牌生成失败");
+      }
+      const device = await tx.crmDialDevice.create({
+        data: {
+          userId: pairing.actorId,
+          name: input.deviceName.trim(),
+          platform,
+          appVersion: input.appVersion?.trim() || null,
+          fingerprintHash,
+          tokenHash: hashDialDeviceToken(token),
+          online: false,
+        },
+        select: publicDeviceSelect,
+      });
+      await tx.crmOperationReceipt.update({
+        where: { id: pairing.id },
+        data: {
+          status: "SUCCESS",
+          resultJson: { deviceId: device.id },
+        },
+      });
 
-    return { token, device: toPublicDevice(device, now) };
-  });
+      return { token, device: toPublicDevice(device, now) };
+    });
+  } catch (error) {
+    if (!actorId) throw error;
+    await mapPairingBindingConflict(prisma, error, {
+      actorId,
+      fingerprintHash,
+    });
+    throw error;
+  }
 }
 
 const authDeviceSelect = {

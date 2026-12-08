@@ -11,9 +11,11 @@ const database = vi.hoisted(() => ({
   },
   crmDialDevice: {
     create: vi.fn(),
+    findMany: vi.fn(),
     findUnique: vi.fn(),
     update: vi.fn(),
   },
+  $executeRaw: vi.fn(),
   $transaction: vi.fn(),
 }));
 
@@ -40,6 +42,50 @@ import {
 
 const NOW = new Date("2026-12-05T10:00:00+08:00");
 const TOKEN = "test-device-token-with-at-least-32-bytes";
+const FINGERPRINT_A = "a".repeat(64);
+const FINGERPRINT_B = "b".repeat(64);
+
+type PairingExchangeInput = {
+  code: string;
+  deviceName: string;
+  platform?: string;
+  appVersion?: string | null;
+  fingerprintHash?: string;
+  now?: Date;
+  generateToken?: () => string;
+};
+
+function exchangePairing(input: PairingExchangeInput) {
+  return exchangeDialDevicePairingCode(database as never, input as never);
+}
+
+function pendingPairing(actorId = "user-a") {
+  return {
+    id: "pair-1",
+    actorId,
+    action: "CRM_DIAL_DEVICE_PAIR",
+    operationId: hashDialDevicePairingCode("ABCD2345EFGH"),
+    status: "PENDING",
+    expiresAt: new Date(NOW.getTime() + 60_000),
+    actor: {
+      active: true,
+      role: "CLIENT_ADVISOR",
+      managerAuthorized: false,
+      roleDefinition: null,
+    },
+  };
+}
+
+function p2002(target: string | string[]) {
+  return new Prisma.PrismaClientKnownRequestError(
+    "Unique constraint failed",
+    {
+      code: "P2002",
+      clientVersion: "5.22.0",
+      meta: { target },
+    },
+  );
+}
 
 function deviceRow(overrides: Record<string, unknown> = {}) {
   return {
@@ -65,6 +111,8 @@ function deviceRow(overrides: Record<string, unknown> = {}) {
 describe("外呼设备配对与鉴权", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    database.$executeRaw.mockResolvedValue(undefined);
+    database.crmDialDevice.findMany.mockResolvedValue([]);
     database.$transaction.mockImplementation(async (callback) =>
       callback(database),
     );
@@ -100,20 +148,9 @@ describe("外呼设备配对与鉴权", () => {
   });
 
   it("兑换时只存设备令牌哈希，明文令牌仅在返回值出现一次", async () => {
-    database.crmOperationReceipt.findFirst.mockResolvedValue({
-      id: "pair-1",
-      actorId: "user-a",
-      action: "CRM_DIAL_DEVICE_PAIR",
-      operationId: hashDialDevicePairingCode("ABCD2345EFGH"),
-      status: "PENDING",
-      expiresAt: new Date(NOW.getTime() + 60_000),
-      actor: {
-        active: true,
-        role: "CLIENT_ADVISOR",
-        managerAuthorized: false,
-        roleDefinition: null,
-      },
-    });
+    database.crmOperationReceipt.findFirst.mockResolvedValue(
+      pendingPairing(),
+    );
     database.crmOperationReceipt.updateMany.mockResolvedValue({ count: 1 });
     database.crmDialDevice.create.mockResolvedValue(
       deviceRow({
@@ -123,11 +160,12 @@ describe("外呼设备配对与鉴权", () => {
     );
     database.crmOperationReceipt.update.mockResolvedValue({ id: "pair-1" });
 
-    const result = await exchangeDialDevicePairingCode(database as never, {
+    const result = await exchangePairing({
       code: "abcd 2345 efgh",
       deviceName: "销售手机",
       platform: "ANDROID",
       appVersion: "1.2.3",
+      fingerprintHash: FINGERPRINT_A,
       now: NOW,
       generateToken: () => TOKEN,
     });
@@ -140,6 +178,7 @@ describe("外呼设备配对与鉴权", () => {
         name: "销售手机",
         platform: "ANDROID",
         appVersion: "1.2.3",
+        fingerprintHash: FINGERPRINT_A,
         tokenHash: hashDialDeviceToken(TOKEN),
       }),
       select: expect.any(Object),
@@ -150,29 +189,209 @@ describe("外呼设备配对与鉴权", () => {
         ...database.crmOperationReceipt.update.mock.calls,
       ]),
     ).not.toContain(TOKEN);
+    expect(
+      database.$executeRaw.mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      database.crmOperationReceipt.findFirst.mock
+        .invocationCallOrder[0],
+    );
   });
 
-  it("一次性配对码已被领取后再次兑换立即失败", async () => {
-    database.crmOperationReceipt.findFirst.mockResolvedValue({
-      id: "pair-1",
-      actorId: "user-a",
-      action: "CRM_DIAL_DEVICE_PAIR",
-      status: "PENDING",
-      expiresAt: new Date(NOW.getTime() + 60_000),
-      actor: {
-        active: true,
-        role: "CLIENT_ADVISOR",
-        managerAuthorized: false,
-        roleDefinition: null,
+  it("同指纹已绑定其他账号时返回跨账号稳定错误且不创建设备", async () => {
+    database.crmOperationReceipt.findFirst.mockResolvedValue(
+      pendingPairing(),
+    );
+    database.crmDialDevice.findMany.mockResolvedValue([
+      {
+        id: "device-b",
+        userId: "user-b",
+        fingerprintHash: FINGERPRINT_A,
       },
+    ]);
+
+    await expect(
+      exchangePairing({
+        code: "ABCD2345EFGH",
+        deviceName: "跨账号手机",
+        fingerprintHash: FINGERPRINT_A,
+        now: NOW,
+        generateToken: () => TOKEN,
+      }),
+    ).rejects.toMatchObject({
+      code: "DEVICE_BOUND_TO_ANOTHER_USER",
+      status: 409,
     });
+    expect(database.crmOperationReceipt.updateMany).not.toHaveBeenCalled();
+    expect(database.crmDialDevice.create).not.toHaveBeenCalled();
+    expect(
+      database.crmOperationReceipt.update,
+    ).not.toHaveBeenCalled();
+  });
+
+  it("同指纹已绑定当前账号时返回重复设备稳定错误", async () => {
+    database.crmOperationReceipt.findFirst.mockResolvedValue(
+      pendingPairing(),
+    );
+    database.crmDialDevice.findMany.mockResolvedValue([
+      {
+        id: "device-a",
+        userId: "user-a",
+        fingerprintHash: FINGERPRINT_A,
+      },
+    ]);
+
+    await expect(
+      exchangePairing({
+        code: "ABCD2345EFGH",
+        deviceName: "重复手机",
+        fingerprintHash: FINGERPRINT_A,
+        now: NOW,
+        generateToken: () => TOKEN,
+      }),
+    ).rejects.toMatchObject({
+      code: "DEVICE_ALREADY_BOUND",
+      status: 409,
+    });
+    expect(database.crmOperationReceipt.updateMany).not.toHaveBeenCalled();
+    expect(database.crmDialDevice.create).not.toHaveBeenCalled();
+  });
+
+  it("当前账号已有另一活动设备时返回每用户仅一机错误", async () => {
+    database.crmOperationReceipt.findFirst.mockResolvedValue(
+      pendingPairing(),
+    );
+    database.crmDialDevice.findMany.mockResolvedValue([
+      {
+        id: "device-a",
+        userId: "user-a",
+        fingerprintHash: FINGERPRINT_B,
+      },
+    ]);
+
+    await expect(
+      exchangePairing({
+        code: "ABCD2345EFGH",
+        deviceName: "第二台手机",
+        fingerprintHash: FINGERPRINT_A,
+        now: NOW,
+        generateToken: () => TOKEN,
+      }),
+    ).rejects.toMatchObject({
+      code: "USER_ALREADY_HAS_DEVICE",
+      status: 409,
+    });
+    expect(database.crmOperationReceipt.updateMany).not.toHaveBeenCalled();
+    expect(database.crmDialDevice.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["缺失", undefined],
+    ["大写", "A".repeat(64)],
+    ["过短", "a".repeat(63)],
+    ["过长", "a".repeat(65)],
+    ["非十六进制", `${"a".repeat(63)}g`],
+  ])(
+    "指纹%s时返回 400 且不读取或消耗配对码",
+    async (_label, fingerprintHash) => {
+      await expect(
+        exchangePairing({
+          code: "ABCD2345EFGH",
+          deviceName: "非法指纹手机",
+          fingerprintHash,
+          now: NOW,
+          generateToken: () => TOKEN,
+        }),
+      ).rejects.toMatchObject({
+        code: "INVALID_INPUT",
+        status: 400,
+      });
+
+      expect(database.$transaction).not.toHaveBeenCalled();
+      expect(
+        database.crmOperationReceipt.findFirst,
+      ).not.toHaveBeenCalled();
+      expect(
+        database.crmOperationReceipt.updateMany,
+      ).not.toHaveBeenCalled();
+      expect(database.crmDialDevice.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      name: "同手机被其他账号抢先绑定",
+      target: "CrmDialDevice_fingerprint_active_key",
+      conflict: {
+        id: "device-b",
+        userId: "user-b",
+        fingerprintHash: FINGERPRINT_A,
+      },
+      code: "DEVICE_BOUND_TO_ANOTHER_USER",
+    },
+    {
+      name: "同账号抢先绑定同手机",
+      target: ["fingerprintHash"],
+      conflict: {
+        id: "device-a",
+        userId: "user-a",
+        fingerprintHash: FINGERPRINT_A,
+      },
+      code: "DEVICE_ALREADY_BOUND",
+    },
+    {
+      name: "同账号抢先绑定另一台手机",
+      target: "CrmDialDevice_user_active_key",
+      conflict: {
+        id: "device-a2",
+        userId: "user-a",
+        fingerprintHash: FINGERPRINT_B,
+      },
+      code: "USER_ALREADY_HAS_DEVICE",
+    },
+  ])(
+    "P2002 并发冲突映射为 $code：$name",
+    async ({ target, conflict, code }) => {
+      database.crmOperationReceipt.findFirst.mockResolvedValue(
+        pendingPairing(),
+      );
+      database.crmOperationReceipt.updateMany.mockResolvedValue({
+        count: 1,
+      });
+      database.crmDialDevice.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([conflict]);
+      database.crmDialDevice.create.mockRejectedValue(p2002(target));
+
+      await expect(
+        exchangePairing({
+          code: "ABCD2345EFGH",
+          deviceName: "并发手机",
+          fingerprintHash: FINGERPRINT_A,
+          now: NOW,
+          generateToken: () => TOKEN,
+        }),
+      ).rejects.toMatchObject({
+        code,
+        status: 409,
+      });
+      expect(
+        database.crmOperationReceipt.update,
+      ).not.toHaveBeenCalled();
+    },
+  );
+
+  it("一次性配对码已被领取后再次兑换立即失败", async () => {
+    database.crmOperationReceipt.findFirst.mockResolvedValue(
+      pendingPairing(),
+    );
     database.crmOperationReceipt.updateMany.mockResolvedValue({ count: 0 });
 
     await expect(
-      exchangeDialDevicePairingCode(database as never, {
+      exchangePairing({
         code: "ABCD2345EFGH",
         deviceName: "第二台手机",
         platform: "ANDROID",
+        fingerprintHash: FINGERPRINT_A,
         now: NOW,
         generateToken: () => TOKEN,
       }),
@@ -345,10 +564,11 @@ describe("外呼设备配对与鉴权", () => {
     });
 
     await expect(
-      exchangeDialDevicePairingCode(database as never, {
+      exchangePairing({
         code: "ABCD2345EFGH",
         deviceName: "写权限手机",
         platform: "ANDROID",
+        fingerprintHash: FINGERPRINT_A,
         now: NOW,
         generateToken: () => TOKEN,
       }),

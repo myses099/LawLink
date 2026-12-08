@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/prisma", () => ({ prisma: mocks.prisma }));
 vi.mock("@/server/crm/dialer/devices", () => ({
+  DIAL_DEVICE_FINGERPRINT_PATTERN: /^[0-9a-f]{64}$/,
   exchangeDialDevicePairingCode:
     mocks.exchangeDialDevicePairingCode,
   recordDialDeviceHeartbeat: mocks.recordDialDeviceHeartbeat,
@@ -52,6 +53,7 @@ import {
 
 const TOKEN = "device-secret-token";
 const DEVICE_ID = "device-a";
+const FINGERPRINT_HASH = "a".repeat(64);
 const REQUEST_ID = "018f6b8e-7cde-7abc-8def-0123456789ab";
 const SESSION_CUID = "cmxalv4qz000330pd1tmgka3g";
 const UUID_PATTERN =
@@ -118,6 +120,7 @@ describe("外呼设备与指令 API", () => {
       jsonRequest("https://firm.test/api/dialer/device/pair", {
         code: "ABCD2345EFGH",
         deviceName: "销售手机",
+        fingerprintHash: FINGERPRINT_HASH,
         platform: "ANDROID",
         appVersion: "1.0.0",
       }),
@@ -141,8 +144,41 @@ describe("外呼设备与指令 API", () => {
       expect.objectContaining({
         code: "ABCD2345EFGH",
         deviceName: "销售手机",
+        fingerprintHash: FINGERPRINT_HASH,
       }),
     );
+  });
+
+  it("配对接口拒绝缺失或非法设备指纹且不调用兑换服务", async () => {
+    for (const fingerprintHash of [
+      undefined,
+      "A".repeat(64),
+      "a".repeat(63),
+      `${"a".repeat(63)}g`,
+    ]) {
+      const response = await pairDevice(
+        jsonRequest(
+          "https://firm.test/api/dialer/device/pair",
+          {
+            code: "ABCD2345EFGH",
+            deviceName: "非法指纹手机",
+            ...(fingerprintHash === undefined
+              ? {}
+              : { fingerprintHash }),
+            platform: "ANDROID",
+          },
+        ),
+      );
+
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({
+        error: "INVALID_INPUT",
+        message: "配对信息不完整",
+      });
+    }
+    expect(
+      mocks.exchangeDialDevicePairingCode,
+    ).not.toHaveBeenCalled();
   });
 
   it("心跳必须同时提供 bearer 和 deviceId，错误令牌不回显", async () => {

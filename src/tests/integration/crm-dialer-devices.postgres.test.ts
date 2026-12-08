@@ -1,0 +1,286 @@
+// @vitest-environment node
+import { randomUUID } from "node:crypto";
+import { PrismaClient } from "@prisma/client";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+} from "vitest";
+import {
+  createDialDevicePairingCode,
+  exchangeDialDevicePairingCode,
+  hashDialDevicePairingCode,
+  hashDialDeviceToken,
+} from "@/server/crm/dialer/devices";
+
+const configuredUrl =
+  process.env.CRM_DIALER_TEST_DATABASE_URL?.trim() ?? "";
+const productionMarker =
+  /(^|[-_.])(production|prod|live|shared)([-_.]|$)/i;
+
+function databaseUrlFailure(value: string) {
+  if (!value) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return "CRM_DIALER_TEST_DATABASE_URL 无效";
+  }
+  if (!["postgres:", "postgresql:"].includes(parsed.protocol)) {
+    return "外呼设备绑定测试必须使用 PostgreSQL URL";
+  }
+  if (!["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)) {
+    return "外呼设备绑定测试只允许本地 PostgreSQL";
+  }
+  const schema = parsed.searchParams.get("schema") ?? "";
+  if (!/^crm_dialer_test_[a-z0-9_]+$/.test(schema)) {
+    return "外呼设备绑定测试必须使用 crm_dialer_test_ 前缀的隔离 schema";
+  }
+  if (productionMarker.test(schema)) {
+    return "外呼设备绑定测试 schema 含生产标记";
+  }
+  return null;
+}
+
+const configFailure = databaseUrlFailure(configuredUrl);
+if (configuredUrl && configFailure) {
+  throw new Error(configFailure);
+}
+
+const NOW = new Date("2099-12-08T10:00:00+08:00");
+function fingerprint(seed: string) {
+  return seed.repeat(64).slice(0, 64);
+}
+
+let prisma: PrismaClient;
+
+async function createActor(label: string) {
+  const marker = randomUUID();
+  return prisma.user.create({
+    data: {
+      name: `外呼设备绑定测试${label}-${marker}`,
+      email: `dialer-device-${label}-${marker}@example.invalid`,
+      passwordHash: "TEST_ONLY",
+      role: "CLIENT_ADVISOR",
+    },
+    select: { id: true },
+  });
+}
+
+async function pairingCode(
+  userId: string,
+  suffix: string,
+) {
+  return createDialDevicePairingCode(prisma, {
+    userId,
+    now: NOW,
+    generateCode: () => `bind${suffix}${randomUUID().slice(0, 8)}`,
+  });
+}
+
+async function createDevice(input: {
+  userId: string;
+  fingerprintHash: string;
+  revoked?: boolean;
+}) {
+  return prisma.crmDialDevice.create({
+    data: {
+      userId: input.userId,
+      name: `既有设备-${randomUUID()}`,
+      tokenHash: hashDialDeviceToken(`token-${randomUUID()}`),
+      fingerprintHash: input.fingerprintHash,
+      revokedAt: input.revoked ? new Date(NOW.getTime() - 1_000) : null,
+      revocationReason: input.revoked ? "TEST_REVOKED" : null,
+    },
+  });
+}
+
+async function receiptStatus(code: string) {
+  return prisma.crmOperationReceipt.findFirstOrThrow({
+    where: {
+      action: "CRM_DIAL_DEVICE_PAIR",
+      operationId: hashDialDevicePairingCode(code),
+    },
+    select: { status: true, resultJson: true },
+  });
+}
+
+function exchange(input: {
+  code: string;
+  deviceName: string;
+  fingerprintHash?: string;
+}) {
+  return exchangeDialDevicePairingCode(prisma, {
+    code: input.code,
+    deviceName: input.deviceName,
+    platform: "ANDROID",
+    fingerprintHash: input.fingerprintHash,
+    now: NOW,
+    generateToken: () => `token-${randomUUID()}-${randomUUID()}`,
+  } as never);
+}
+
+describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
+  beforeAll(() => {
+    prisma = new PrismaClient({
+      datasources: { db: { url: configuredUrl } },
+    });
+  });
+
+  afterAll(async () => {
+    await prisma?.$disconnect();
+  });
+
+  it("非法指纹不创建设备且配对码保持可重试", async () => {
+    const actor = await createActor("invalid");
+    const pairing = await pairingCode(actor.id, "invalid");
+
+    await expect(
+      exchange({
+        code: pairing.code,
+        deviceName: "非法指纹手机",
+        fingerprintHash: "A".repeat(64),
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      status: 400,
+    });
+
+    await expect(receiptStatus(pairing.code)).resolves.toMatchObject({
+      status: "PENDING",
+      resultJson: null,
+    });
+    expect(
+      await prisma.crmDialDevice.count({
+        where: { userId: actor.id },
+      }),
+    ).toBe(0);
+  });
+
+  it("同指纹绑定其他账号时拒绝且不消耗配对码", async () => {
+    const owner = await createActor("owner");
+    const other = await createActor("other");
+    const fingerprintHash = fingerprint("a");
+    const existing = await createDevice({
+      userId: owner.id,
+      fingerprintHash,
+    });
+    const pairing = await pairingCode(other.id, "cross");
+    await expect(receiptStatus(pairing.code)).resolves.toMatchObject({
+      status: "PENDING",
+      resultJson: null,
+    });
+
+    await expect(
+      exchange({
+        code: pairing.code,
+        deviceName: "跨账号手机",
+        fingerprintHash,
+      }),
+    ).rejects.toMatchObject({
+      code: "DEVICE_BOUND_TO_ANOTHER_USER",
+      status: 409,
+    });
+
+    await expect(receiptStatus(pairing.code)).resolves.toMatchObject({
+      status: "PENDING",
+      resultJson: null,
+    });
+    expect(
+      await prisma.crmDialDevice.count({
+        where: { userId: other.id },
+      }),
+    ).toBe(0);
+    expect(
+      await prisma.crmDialDevice.findUniqueOrThrow({
+        where: { id: existing.id },
+        select: { userId: true, revokedAt: true },
+      }),
+    ).toEqual({ userId: owner.id, revokedAt: null });
+  });
+
+  it("同账号重复绑定与每账号第二台分别返回稳定错误", async () => {
+    const actor = await createActor("same-user");
+    const fingerprintA = fingerprint("b");
+    const fingerprintB = fingerprint("c");
+    await createDevice({
+      userId: actor.id,
+      fingerprintHash: fingerprintA,
+    });
+
+    const duplicate = await pairingCode(actor.id, "duplicate");
+    await expect(
+      exchange({
+        code: duplicate.code,
+        deviceName: "同账号重复手机",
+        fingerprintHash: fingerprintA,
+      }),
+    ).rejects.toMatchObject({
+      code: "DEVICE_ALREADY_BOUND",
+      status: 409,
+    });
+    await expect(
+      receiptStatus(duplicate.code),
+    ).resolves.toMatchObject({ status: "PENDING", resultJson: null });
+
+    const second = await pairingCode(actor.id, "second");
+    await expect(
+      exchange({
+        code: second.code,
+        deviceName: "第二台手机",
+        fingerprintHash: fingerprintB,
+      }),
+    ).rejects.toMatchObject({
+      code: "USER_ALREADY_HAS_DEVICE",
+      status: 409,
+    });
+    await expect(
+      receiptStatus(second.code),
+    ).resolves.toMatchObject({ status: "PENDING", resultJson: null });
+    expect(
+      await prisma.crmDialDevice.count({
+        where: { userId: actor.id, revokedAt: null },
+      }),
+    ).toBe(1);
+  });
+
+  it("撤销设备可由另一账号重新绑定且新设备持久化指纹", async () => {
+    const previous = await createActor("previous");
+    const next = await createActor("next");
+    const fingerprintHash = fingerprint("d");
+    await createDevice({
+      userId: previous.id,
+      fingerprintHash,
+      revoked: true,
+    });
+    const pairing = await pairingCode(next.id, "rebind");
+
+    const result = await exchange({
+      code: pairing.code,
+      deviceName: "重新绑定手机",
+      fingerprintHash,
+    });
+
+    expect(result.device.userId).toBe(next.id);
+    expect(
+      await prisma.crmDialDevice.findUniqueOrThrow({
+        where: { id: result.device.id },
+        select: {
+          userId: true,
+          fingerprintHash: true,
+          revokedAt: true,
+        },
+      }),
+    ).toEqual({
+      userId: next.id,
+      fingerprintHash,
+      revokedAt: null,
+    });
+    await expect(receiptStatus(pairing.code)).resolves.toMatchObject({
+      status: "SUCCESS",
+      resultJson: { deviceId: result.device.id },
+    });
+  });
+});

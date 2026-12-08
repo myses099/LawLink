@@ -622,6 +622,7 @@ describe.skipIf(!configuredUrl)(
       const exchanged = await exchangeDialDevicePairingCode(prisma, {
         code: pairing.code,
         deviceName: "配对手机",
+        fingerprintHash: "a".repeat(64),
         platform: "ANDROID",
         appVersion: "1.0.0",
         now: NOW,
@@ -641,6 +642,7 @@ describe.skipIf(!configuredUrl)(
         exchangeDialDevicePairingCode(prisma, {
           code: pairing.code,
           deviceName: "重复兑换手机",
+          fingerprintHash: "a".repeat(64),
           platform: "ANDROID",
           now: NOW,
         }),
@@ -658,6 +660,7 @@ describe.skipIf(!configuredUrl)(
         exchangeDialDevicePairingCode(prisma, {
           code: expiring.code,
           deviceName: "过期手机",
+          fingerprintHash: "b".repeat(64),
           platform: "ANDROID",
           now: new Date(
             expiring.expiresAt.getTime() + 1,
@@ -684,6 +687,7 @@ describe.skipIf(!configuredUrl)(
         exchangeDialDevicePairingCode(prisma, {
           code: pairing.code,
           deviceName: "写权限手机",
+          fingerprintHash: "c".repeat(64),
           platform: "ANDROID",
           now: NOW,
         }),
