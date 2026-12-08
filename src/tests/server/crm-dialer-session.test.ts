@@ -90,6 +90,205 @@ describe("外呼会话状态机", () => {
     expect(tx.crmDialSession.update).not.toHaveBeenCalled();
   });
 
+  it("手机离线且已有业务结果时可以结束会话并收敛悬挂指令", async () => {
+    const now = new Date("2026-12-07T03:05:00.000Z");
+    const sessionRow = {
+      id: "session-a",
+      deviceId: "device-a",
+      status: "PAUSED_WECHAT",
+      pauseReason: "EXPLICIT_REFUSAL",
+      processedCount: 0,
+      connectedCount: 0,
+      wechatCount: 1,
+      startedAt: new Date("2026-12-07T03:00:00.000Z"),
+      pausedAt: new Date("2026-12-07T03:01:30.000Z"),
+      endedAt: null,
+      lastActivityAt: new Date("2026-12-07T03:01:30.000Z"),
+    };
+    const commandUpdate = vi.fn(async () => ({ id: "command-a" }));
+    const attemptUpdate = vi.fn(async () => ({ id: "attempt-a" }));
+    const sessionUpdate = vi.fn(async () => ({
+      ...sessionRow,
+      status: "ENDED",
+      endedAt: now,
+      lastActivityAt: now,
+    }));
+    const tx = {
+      $queryRaw: async () => [{ id: "session-a" }],
+      user: {
+        findUnique: async () => ({
+          id: "actor-a",
+          active: true,
+          role: "CLIENT_ADVISOR",
+          managerAuthorized: false,
+          roleDefinition: null,
+        }),
+      },
+      crmDialSession: {
+        findUnique: async () => sessionRow,
+        update: sessionUpdate,
+      },
+      crmDialDevice: {
+        findUnique: vi
+          .fn()
+          .mockResolvedValueOnce({ userId: "actor-a" })
+          .mockResolvedValueOnce({
+            userId: "actor-a",
+            revokedAt: null,
+            lastHeartbeatAt: new Date(now.getTime() - 5 * 60_000),
+          }),
+      },
+      crmDialCommand: {
+        findFirst: async () => ({
+          id: "command-a",
+          status: "DIALING",
+          dialingAt: new Date("2026-12-07T03:00:10.000Z"),
+          callEndedAt: null,
+          companyKey: "company-a",
+          phoneKey: "phone-a",
+          phoneNumberId: "phone-number-a",
+          salesLeadId: "lead-a",
+          attempt: {
+            id: "attempt-a",
+            technicalResult: null,
+            businessResult: "EXPLICIT_REFUSAL",
+            endedAt: null,
+            durationSeconds: 80,
+            resultRecordedAt: new Date("2026-12-07T03:01:30.000Z"),
+            reachedDecisionMaker: false,
+          },
+        }),
+        update: commandUpdate,
+        updateMany: vi.fn(async () => ({ count: 0 })),
+      },
+      crmDialAttempt: {
+        update: attemptUpdate,
+      },
+      crmPhoneNumber: {
+        update: vi.fn(async () => ({ id: "phone-number-a" })),
+      },
+      salesLead: {
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      crmCompanyLease: {
+        deleteMany: vi.fn(async () => ({ count: 1 })),
+      },
+      auditLog: { create: vi.fn(async () => ({ id: "audit-a" })) },
+    };
+
+    await expect(
+      changeDialSessionTx(tx as never, {
+        actorId: "actor-a",
+        sessionId: "session-a",
+        action: "END",
+        now,
+        lockGlobalState: false,
+      }),
+    ).resolves.toMatchObject({ status: "ENDED" });
+
+    expect(commandUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "command-a" },
+        data: expect.objectContaining({
+          status: "COMPLETED",
+          failureCode: "SESSION_END_RECOVERED",
+        }),
+      }),
+    );
+    expect(attemptUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "attempt-a" },
+        data: expect.objectContaining({
+          technicalResult: "UNKNOWN",
+          durationSeconds: 80,
+          endedAt: new Date("2026-12-07T03:01:30.000Z"),
+        }),
+      }),
+    );
+    expect(sessionUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: "ENDED",
+          currentCommandId: null,
+          processedCount: { increment: 1 },
+        }),
+      }),
+    );
+    expect(tx.salesLead.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "lead-a",
+        intentLevel: null,
+        closedAt: null,
+      },
+      data: {
+        intentLevel: "D",
+        revision: { increment: 1 },
+      },
+    });
+  });
+
+  it("手机在线且没有业务结果时仍阻止结束活动通话", async () => {
+    const now = new Date("2026-12-07T03:01:05.000Z");
+    const tx = {
+      $queryRaw: async () => [{ id: "session-a" }],
+      user: {
+        findUnique: async () => ({
+          id: "actor-a",
+          active: true,
+          role: "CLIENT_ADVISOR",
+          managerAuthorized: false,
+          roleDefinition: null,
+        }),
+      },
+      crmDialSession: {
+        findUnique: async () => ({
+          id: "session-a",
+          deviceId: "device-a",
+          status: "ACTIVE",
+          pauseReason: null,
+          processedCount: 0,
+          connectedCount: 0,
+          wechatCount: 0,
+          startedAt: new Date("2026-12-07T03:00:00.000Z"),
+          pausedAt: null,
+          endedAt: null,
+          lastActivityAt: new Date("2026-12-07T03:00:00.000Z"),
+        }),
+        update: vi.fn(),
+      },
+      crmDialDevice: {
+        findUnique: vi
+          .fn()
+          .mockResolvedValueOnce({ userId: "actor-a" })
+          .mockResolvedValueOnce({
+            userId: "actor-a",
+            revokedAt: null,
+            lastHeartbeatAt: new Date(now.getTime() - 10_000),
+          }),
+      },
+      crmDialCommand: {
+        findFirst: async () => ({
+          id: "command-a",
+          status: "DIALING",
+          dialingAt: new Date(now.getTime() - 30_000),
+          callEndedAt: null,
+          attempt: null,
+        }),
+      },
+      auditLog: { create: vi.fn() },
+    };
+
+    await expect(
+      changeDialSessionTx(tx as never, {
+        actorId: "actor-a",
+        sessionId: "session-a",
+        action: "END",
+        now,
+        lockGlobalState: false,
+      }),
+    ).rejects.toThrow("当前通话尚未结束");
+  });
+
   it("暂停不等待全局外呼锁，只锁当前会话并完成状态更新", async () => {
     const executeRaw = vi.fn();
     const updated = {

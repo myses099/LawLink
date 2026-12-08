@@ -21,7 +21,7 @@ const QUICK_QUANTITIES = [100, 300, 500, 1000] as const;
 
 type AssignmentMode = "QUANTITY" | "SELECTED";
 type AssignmentSort = "OLDEST" | "NEWEST";
-type IntentLevel = "" | "A" | "B" | "C";
+type IntentLevel = "" | "A" | "B" | "C" | "D";
 
 type LeadOption = {
   id: string;
@@ -39,7 +39,7 @@ type QuantityFilters = {
   region?: string;
   industry?: string;
   registrationStatus?: string;
-  intentLevel?: "A" | "B" | "C";
+  intentLevel?: "A" | "B" | "C" | "D";
   source?: string;
 };
 
@@ -435,6 +435,7 @@ export function PoolManagerControls({
                   <option value="A">A</option>
                   <option value="B">B</option>
                   <option value="C">C</option>
+                  <option value="D">D</option>
                 </select>
               </label>
               <label className="text-xs text-[var(--t-muted)] sm:col-span-2">

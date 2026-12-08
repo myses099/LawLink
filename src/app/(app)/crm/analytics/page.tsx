@@ -28,7 +28,8 @@ export default async function CrmAnalyticsPage() {
   const intentTotal =
     data.intentDistribution.A +
     data.intentDistribution.B +
-    data.intentDistribution.C;
+    data.intentDistribution.C +
+    data.intentDistribution.D;
   const cards = [
     { label: "新销售机会", value: data.newLeads },
     { label: "当前公海", value: data.currentlyPooled },
@@ -93,8 +94,8 @@ export default async function CrmAnalyticsPage() {
             <Users aria-hidden="true" size={17} className="text-[var(--teal)]" />
             <h2 className="text-sm font-semibold text-foreground">意向等级分布</h2>
           </div>
-          <div className="mt-4 grid grid-cols-3 gap-3">
-            {(["A", "B", "C"] as const).map((level) => {
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {(["A", "B", "C", "D"] as const).map((level) => {
               const count = data.intentDistribution[level];
               return (
                 <div

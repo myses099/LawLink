@@ -11,6 +11,7 @@ data class RecordedCall(
 data class CallMatch(
     val technicalResult: String,
     val record: RecordedCall? = null,
+    val reason: String = "MATCHED",
 )
 
 object CallLogMatcher {
@@ -64,7 +65,7 @@ object CallLogMatcher {
     ): CallMatch {
         val normalizedExpected = normalizeNumber(expectedNumber)
         if (normalizedExpected.length < 6) {
-            return CallMatch("UNKNOWN")
+            return CallMatch("UNKNOWN", reason = "INVALID_NUMBER")
         }
         val windowStart = dialStartedAtMillis - START_TOLERANCE_MILLIS
         val windowEnd = callEndedAtMillis + END_TOLERANCE_MILLIS
@@ -72,6 +73,12 @@ object CallLogMatcher {
             record.type == OUTGOING_CALL_TYPE &&
                 record.timestampMillis in windowStart..windowEnd &&
                 normalizeNumber(record.number) == normalizedExpected
+        }
+        if (numberMatches.isEmpty()) {
+            return CallMatch(
+                "UNKNOWN",
+                reason = "NO_OUTGOING_RECORD",
+            )
         }
         val matches = numberMatches.filter { record ->
             expectedSubscriptionId == null ||
@@ -91,13 +98,46 @@ object CallLogMatcher {
         } else {
             matches
         }
-        if (candidates.size != 1) {
-            return CallMatch("UNKNOWN")
+        if (candidates.isEmpty()) {
+            return CallMatch(
+                "UNKNOWN",
+                reason = "SUBSCRIPTION_MISMATCH",
+            )
         }
-        val record = candidates.single()
+        if (
+            expectedSubscriptionId == null &&
+            candidates.mapNotNull(RecordedCall::subscriptionId)
+                .distinct()
+                .size > 1
+        ) {
+            return CallMatch(
+                "UNKNOWN",
+                reason = "AMBIGUOUS_SUBSCRIPTION",
+            )
+        }
+        val closest = candidates
+            .sortedWith(
+                compareBy<RecordedCall> {
+                    kotlin.math.abs(
+                        it.timestampMillis - dialStartedAtMillis,
+                    )
+                }.thenByDescending { it.durationSeconds },
+            )
+        if (
+            closest.size > 1 &&
+            kotlin.math.abs(
+                closest[0].timestampMillis - dialStartedAtMillis,
+            ) == kotlin.math.abs(
+                closest[1].timestampMillis - dialStartedAtMillis,
+            )
+        ) {
+            return CallMatch("UNKNOWN", reason = "AMBIGUOUS_RECORD")
+        }
+        val record = closest.first()
         return CallMatch(
             technicalResult = classifyDuration(record.durationSeconds),
             record = record,
+            reason = "MATCHED",
         )
     }
 

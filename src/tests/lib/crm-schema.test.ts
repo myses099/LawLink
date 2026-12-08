@@ -235,7 +235,7 @@ describe("CRM Prisma 契约", () => {
       "NURTURING",
       "LOST",
     ]);
-    expect(enumValues("LeadIntentLevel")).toEqual(["A", "B", "C"]);
+    expect(enumValues("LeadIntentLevel")).toEqual(["A", "B", "C", "D"]);
     expect(enumValues("LeadPoolStatus")).toEqual([
       "OWNED",
       "WARNING",

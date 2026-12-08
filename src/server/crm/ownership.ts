@@ -54,7 +54,7 @@ const quantityFiltersSchema = z
     region: z.string().trim().max(100).optional(),
     industry: z.string().trim().max(100).optional(),
     registrationStatus: z.string().trim().max(100).optional(),
-    intentLevel: z.enum(["A", "B", "C"]).optional(),
+    intentLevel: z.enum(["A", "B", "C", "D"]).optional(),
     source: z.string().trim().max(100).optional(),
   })
   .strict();

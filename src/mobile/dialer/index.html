@@ -48,6 +48,26 @@
         <p id="service-message" class="message" role="status"></p>
       </section>
 
+      <section
+        id="live-call-panel"
+        class="status live-call"
+        aria-labelledby="call-client"
+        hidden
+      >
+        <div class="status-heading">
+          <div>
+            <p class="eyebrow">当前呼叫</p>
+            <h2 id="call-client">等待客户信息</h2>
+          </div>
+          <span class="status-pill" id="call-phase">准备中</span>
+        </div>
+        <div class="call-meta">
+          <span id="call-phone">手机尾号 —</span>
+          <span id="call-duration">0 秒</span>
+        </div>
+        <p class="description" id="call-result">正在读取本次呼叫状态。</p>
+      </section>
+
       <details id="pairing-panel" class="panel">
         <summary>
           <span>
@@ -62,7 +82,8 @@
             id="server-url"
             inputmode="url"
             autocomplete="url"
-            placeholder="https://crm.example.com"
+            value="https://lawlink.hlhlawyer.cn"
+            placeholder="https://lawlink.hlhlawyer.cn"
           />
           <label for="pairing-code">一次性配对码</label>
           <input

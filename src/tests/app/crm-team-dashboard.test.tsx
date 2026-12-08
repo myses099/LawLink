@@ -148,7 +148,7 @@ describe("CRM 团队管理页面组件", () => {
     expect(row.cells[1]).toHaveTextContent("4");
     expect(row.cells[2]).toHaveTextContent("2");
     expect(row.cells[3]).toHaveTextContent("1");
-    expect(row.cells[9]).toHaveTextContent("5");
+    expect(row.cells[10]).toHaveTextContent("5");
   });
 
   it("风险客户列表按风险分组展示客户、负责人、意向和上海时间", () => {

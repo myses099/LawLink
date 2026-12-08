@@ -23,7 +23,7 @@ export type LeadCardData = {
   contactName?: string | null;
   phone?: string | null;
   stage: string;
-  intentLevel?: "A" | "B" | "C" | null;
+  intentLevel?: "A" | "B" | "C" | "D" | null;
   nextFollowUpAt?: string | null;
   lastEffectiveFollowUpAt?: string | null;
   poolStatus: string;

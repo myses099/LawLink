@@ -11,7 +11,7 @@ export type QueuedCrmActivity = {
     direction: string;
     outcome: string;
     summary: string;
-    intentLevel?: "A" | "B" | "C" | null;
+    intentLevel?: "A" | "B" | "C" | "D" | null;
     occurredAt: string;
     visitAt?: string | null;
     nextAction?: string;

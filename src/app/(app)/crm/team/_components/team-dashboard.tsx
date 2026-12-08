@@ -132,6 +132,7 @@ export function TeamDashboard({
                 <th className="px-3 py-3 text-right font-medium">A</th>
                 <th className="px-3 py-3 text-right font-medium">B</th>
                 <th className="px-3 py-3 text-right font-medium">C</th>
+                <th className="px-3 py-3 text-right font-medium">D</th>
                 <th className="px-3 py-3 text-right font-medium">今日</th>
                 <th className="px-3 py-3 text-right font-medium">逾期</th>
                 <th className="px-3 py-3 text-right font-medium">沟通</th>
@@ -144,7 +145,7 @@ export function TeamDashboard({
               {members.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={11}
+                    colSpan={12}
                     className="px-4 py-8 text-center text-sm text-[var(--t-muted)]"
                   >
                     当前筛选下没有员工数据
@@ -178,6 +179,9 @@ export function TeamDashboard({
                     </td>
                     <td className="px-3 py-3 text-right tabular-nums text-[var(--t-secondary)]">
                       {member.intentCounts.C}
+                    </td>
+                    <td className="px-3 py-3 text-right tabular-nums text-[var(--t-secondary)]">
+                      {member.intentCounts.D}
                     </td>
                     <td className="px-3 py-3 text-right tabular-nums text-[var(--t-secondary)]">
                       {member.dueTodayCount}

@@ -1,6 +1,7 @@
 package cn.hlhlawyer.lawlink.dialer
 
 import android.Manifest
+import android.app.AppOpsManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -89,6 +90,25 @@ class DialerPlugin : Plugin() {
             "backgroundDialGranted",
             hasBackgroundDialPermission(),
         )
+        backgroundActivityPermissionStatus()?.let {
+            payload.put("backgroundActivityGranted", it)
+        }
+        val runtime = DialerRuntimeState.snapshot()
+        if (runtime.commandId != null) {
+            payload.put(
+                "activeCall",
+                JSObject()
+                    .put("commandId", runtime.commandId)
+                    .put("clientName", runtime.clientName)
+                    .put("phoneLast4", runtime.phoneLast4)
+                    .put("phase", runtime.phase)
+                    .put("technicalResult", runtime.technicalResult)
+                    .put("startedAtMillis", runtime.startedAtMillis)
+                    .put("endedAtMillis", runtime.endedAtMillis)
+                    .put("message", runtime.message)
+                    .put("updatedAtMillis", runtime.updatedAtMillis),
+            )
+        }
         call.resolve(payload)
     }
 
@@ -129,10 +149,24 @@ class DialerPlugin : Plugin() {
             return
         }
         runCatching {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:${context.packageName}"),
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val intent = if (!hasBackgroundDialPermission()) {
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}"),
+                )
+            } else if (
+                Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true) ||
+                Build.BRAND.equals("Redmi", ignoreCase = true)
+            ) {
+                Intent("miui.intent.action.APP_PERM_EDITOR")
+                    .putExtra("extra_pkgname", context.packageName)
+                    .putExtra("packagename", context.packageName)
+            } else {
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${context.packageName}"),
+                )
+            }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
         }.onSuccess {
             call.resolve()
@@ -161,6 +195,13 @@ class DialerPlugin : Plugin() {
             call.reject(
                 "请先开启“显示在其他应用上层”权限，允许回到电脑端后自动拨号",
                 "BACKGROUND_DIAL_PERMISSION_REQUIRED",
+            )
+            return
+        }
+        if (backgroundActivityPermissionStatus() == false) {
+            call.reject(
+                "请先开启小米“后台弹出界面”权限，允许 App 从后台拉起系统电话",
+                "BACKGROUND_ACTIVITY_PERMISSION_REQUIRED",
             )
             return
         }
@@ -210,6 +251,38 @@ class DialerPlugin : Plugin() {
     private fun hasBackgroundDialPermission(): Boolean {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
             Settings.canDrawOverlays(context)
+    }
+
+    private fun backgroundActivityPermissionStatus(): Boolean? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
+        if (
+            !Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true) &&
+            !Build.BRAND.equals("Redmi", ignoreCase = true)
+        ) {
+            return null
+        }
+        val manager =
+            context.getSystemService(AppOpsManager::class.java)
+                ?: return null
+        val operations = listOf(
+            "android:background_start_activity",
+            "android:start_activities_from_background",
+            "miui:background_start_activity",
+        )
+        val modes = operations.mapNotNull { operation ->
+            runCatching {
+                manager.unsafeCheckOpNoThrow(
+                    operation,
+                    context.applicationInfo.uid,
+                    context.packageName,
+                )
+            }.getOrNull()
+        }.filter { it != AppOpsManager.MODE_DEFAULT }
+        if (modes.isEmpty()) return null
+        return modes.any {
+            it == AppOpsManager.MODE_ALLOWED ||
+                it == AppOpsManager.MODE_FOREGROUND
+        }
     }
 
     override fun handleOnDestroy() {

@@ -20,7 +20,7 @@ type Outcome =
   | "DEFERRED"
   | "NO_INTENT"
   | "OTHER";
-type IntentLevel = "A" | "B" | "C";
+type IntentLevel = "A" | "B" | "C" | "D";
 
 const OUTCOMES: { value: Outcome; label: string }[] = [
   { value: "NO_ANSWER", label: "未接通" },
@@ -280,7 +280,7 @@ export function CallOutcomeSheet({
                   客户意向
                 </span>
                 <div className="mt-2 flex gap-2" aria-label="客户意向">
-                  {(["A", "B", "C"] as const).map((level) => (
+                  {(["A", "B", "C", "D"] as const).map((level) => (
                     <button
                       key={level}
                       type="button"

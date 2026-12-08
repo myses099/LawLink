@@ -117,6 +117,7 @@ describe("Android 外呼终端工程契约", () => {
       "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/CallTimingTest.kt",
       "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialerApiTest.kt",
       "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialErrorPolicyTest.kt",
+      "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialerRuntimeStateTest.kt",
     ]) {
       expect(
         existsSync(path.join(root, relativePath)),
@@ -141,9 +142,12 @@ describe("Android 外呼终端工程契约", () => {
     );
     expect(service).toContain('event = "DIALING"');
     expect(service).toContain('event = "CALL_ENDED"');
-    expect(service).toContain(
+    expect(service).not.toContain(
       '"${CallLog.Calls.NUMBER} = ?"',
     );
+    expect(service).toContain("CallLogMatcher.match(");
+    expect(service).toContain("DialerRuntimeState.begin(command)");
+    expect(service).toContain("DialerRuntimeState.completed(");
     expect(service).toContain(
       "CallMonitorPolicy.isIdempotentProgressConflict",
     );
@@ -170,6 +174,7 @@ describe("Android 外呼终端工程契约", () => {
     );
     expect(plugin).toContain("openBackgroundDialSettings");
     expect(plugin).toContain("Settings.canDrawOverlays(context)");
+    expect(plugin).toContain('"activeCall"');
     const secureStore = read(
       "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerSecureStore.kt",
     );
@@ -178,6 +183,8 @@ describe("Android 外呼终端工程契约", () => {
     expect(mobileApp).toContain(
       "clearPairing",
     );
+    expect(mobileApp).toContain('"#live-call-panel"');
+    expect(mobileApp).toContain("backgroundActivityGranted");
     expect(mobileApp).not.toContain("window.confirm");
     const manifest = read(
       "android/app/src/main/AndroidManifest.xml",

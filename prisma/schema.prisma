@@ -317,6 +317,7 @@ enum LeadIntentLevel {
   A
   B
   C
+  D
 }
 
 enum LeadPoolStatus {

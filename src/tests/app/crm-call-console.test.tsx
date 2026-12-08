@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   revokeDialDeviceAction: vi.fn(),
   recordDialBusinessResultAction: vi.fn(),
   markDialDecisionMakerAction: vi.fn(),
+  setDialLeadIntentLevelAction: vi.fn(),
   refresh: vi.fn(),
 }));
 
@@ -29,6 +30,7 @@ vi.mock("@/server/crm/dialer/actions", () => ({
   revokeDialDeviceAction: mocks.revokeDialDeviceAction,
   recordDialBusinessResultAction: mocks.recordDialBusinessResultAction,
   markDialDecisionMakerAction: mocks.markDialDecisionMakerAction,
+  setDialLeadIntentLevelAction: mocks.setDialLeadIntentLevelAction,
 }));
 
 import {
@@ -62,6 +64,8 @@ const CALL: DialConsoleCall = {
   clientName: "示例科技有限公司",
   phoneMasked: "138****0001",
   phoneLast4: "0001",
+  legalRepresentative: "张三",
+  intentLevel: null,
   commandStatus: "DIALING",
   technicalResult: null,
   durationSeconds: 18,
@@ -94,6 +98,10 @@ describe("电脑端自动外呼控制台", () => {
     });
     mocks.markDialDecisionMakerAction.mockResolvedValue({
       changed: true,
+    });
+    mocks.setDialLeadIntentLevelAction.mockResolvedValue({
+      changed: true,
+      intentLevel: "A",
     });
   });
 
@@ -185,6 +193,46 @@ describe("电脑端自动外呼控制台", () => {
       <CallConsole canWrite devices={[DEVICE]} session={null} call={null} />,
     );
     expect(screen.getByRole("button", { name: "开始自动外呼" })).toBeEnabled();
+  });
+
+  it("同名外呼手机显示设备 ID 后缀，避免选错设备", () => {
+    render(
+      <CallConsole
+        canWrite
+        devices={[
+          DEVICE,
+          {
+            ...DEVICE,
+            id: "cmdevice00000000000000002",
+            appVersion: "1.1",
+          },
+        ]}
+        session={null}
+        call={null}
+      />,
+    );
+
+    expect(screen.getAllByText(/000001/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/000002/).length).toBeGreaterThan(0);
+  });
+
+  it("显示法定代表人并支持一键标记 A/B/C/D，未标记时提示默认 D", async () => {
+    render(
+      <CallConsole canWrite devices={[DEVICE]} session={SESSION} call={CALL} />,
+    );
+
+    expect(screen.getByText("法定代表人：张三")).toBeVisible();
+    expect(screen.getByText(/未标记，通话完成后默认 D/)).toBeVisible();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "标记为 A 级意向" }),
+    );
+    await waitFor(() =>
+      expect(mocks.setDialLeadIntentLevelAction).toHaveBeenCalledWith({
+        commandId: CALL.commandId,
+        intentLevel: "A",
+      }),
+    );
   });
 
   it("开始、暂停、继续和结束都调用对应服务动作", async () => {

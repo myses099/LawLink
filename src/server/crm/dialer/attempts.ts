@@ -382,6 +382,20 @@ export async function applyDialCompletionTx(
     throw new ActionError("外呼规则尚未初始化");
   }
 
+  if (input.technicalResult !== "FAILED") {
+    await tx.salesLead.updateMany({
+      where: {
+        id: command.salesLeadId,
+        intentLevel: null,
+        closedAt: null,
+      },
+      data: {
+        intentLevel: "D",
+        revision: { increment: 1 },
+      },
+    });
+  }
+
   const claimed = isConnectedDialResult(input.technicalResult)
     ? await claimConnectedLeadTx(tx, {
         command,

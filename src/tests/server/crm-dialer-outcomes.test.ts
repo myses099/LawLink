@@ -18,6 +18,7 @@ import {
   markDialAttemptDecisionMaker,
   recordDialBusinessResult,
 } from "@/server/crm/dialer/outcomes";
+import { setDialLeadIntentLevel } from "@/server/crm/dialer/intent";
 
 describe("外呼结果映射", () => {
   const settings = {
@@ -147,6 +148,78 @@ describe("外呼结果映射", () => {
     expect(
       sessionUpdate.mock.calls[0]?.[0]?.data,
     ).not.toHaveProperty("status");
+  });
+
+  it("有效拨号完成后客户未标记等级时默认 D", async () => {
+    const now = new Date("2026-12-07T03:02:30.000Z");
+    const salesLeadUpdate = vi.fn().mockResolvedValue({ count: 1 });
+    const tx = {
+      $executeRaw: vi.fn(),
+      $queryRaw: vi.fn(),
+      crmDialCommand: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "command-a",
+          sessionId: "session-a",
+          requestedById: "actor-a",
+          clientId: "client-a",
+          salesLeadId: "lead-a",
+          phoneNumberId: "phone-a",
+          companyKey: "company-a",
+          phoneKey: "phone-key-a",
+          phoneLast4: "0001",
+          phoneRoleSnapshot: "CONTACT",
+          operationId: "operation-a",
+          dialingAt: new Date(now.getTime() - 20_000),
+          callEndedAt: now,
+          session: { id: "session-a", status: "ACTIVE" },
+          salesLead: {
+            id: "lead-a",
+            revision: 2,
+            poolStatus: "POOL",
+            ownerId: null,
+            closedAt: null,
+            stage: "NEW",
+          },
+        }),
+      },
+      crmDialAttempt: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue({ id: "attempt-a" }),
+      },
+      crmPhoneNumber: { update: vi.fn() },
+      crmDialSettings: {
+        findUnique: vi.fn().mockResolvedValue({
+          defaultFollowUpDays: 3,
+          wechatPauseSeconds: 60,
+        }),
+      },
+      salesLead: {
+        updateMany: salesLeadUpdate,
+      },
+      crmDialSession: { update: vi.fn() },
+      auditLog: { create: vi.fn() },
+    };
+
+    await applyDialCompletionTx(tx as never, {
+      commandId: "command-a",
+      technicalResult: "NO_ANSWER",
+      startedAt: new Date(now.getTime() - 20_000),
+      endedAt: now,
+      durationSeconds: 0,
+      now,
+    });
+
+    expect(salesLeadUpdate).toHaveBeenCalledWith({
+      where: {
+        id: "lead-a",
+        intentLevel: null,
+        closedAt: null,
+      },
+      data: {
+        intentLevel: "D",
+        revision: { increment: 1 },
+      },
+    });
   });
 
   it("通话中投诉在最终完成时才结束会话，避免孤儿指令", async () => {
@@ -420,6 +493,59 @@ describe("外呼结果映射", () => {
     });
   });
 
+  it("只有外呼发起销售可以覆盖客户 A/B/C/D 等级", async () => {
+    const update = vi.fn().mockResolvedValue({ id: "lead-a" });
+    const tx = {
+      $executeRaw: vi.fn(),
+      crmDialCommand: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "command-a",
+          requestedById: "actor-a",
+          salesLead: {
+            id: "lead-a",
+            intentLevel: "D",
+            closedAt: null,
+          },
+        }),
+      },
+      salesLead: {
+        update,
+      },
+      auditLog: { create: vi.fn() },
+    };
+    const prisma = {
+      $transaction: (callback: (client: typeof tx) => unknown) =>
+        callback(tx),
+    };
+
+    await expect(
+      setDialLeadIntentLevel(prisma as never, {
+        actorId: "actor-b",
+        commandId: "command-a",
+        intentLevel: "A",
+      }),
+    ).rejects.toThrow("只能标记本人外呼的客户等级");
+    expect(update).not.toHaveBeenCalled();
+
+    await expect(
+      setDialLeadIntentLevel(prisma as never, {
+        actorId: "actor-a",
+        commandId: "command-a",
+        intentLevel: "A",
+      }),
+    ).resolves.toEqual({
+      changed: true,
+      intentLevel: "A",
+    });
+    expect(update).toHaveBeenCalledWith({
+      where: { id: "lead-a" },
+      data: {
+        intentLevel: "A",
+        revision: { increment: 1 },
+      },
+    });
+  });
+
   it("接通事务内客户被转走时只完成通话，不再写跟进或活动", async () => {
     const now = new Date("2026-12-07T03:00:20.000Z");
     const clientFollowUpCreate = vi.fn();
@@ -576,7 +702,13 @@ describe("外呼结果映射", () => {
       claimed: false,
       followUpAt: null,
     });
-    expect(salesLeadUpdate).not.toHaveBeenCalled();
+    expect(salesLeadUpdate).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          ownerId: "actor-a",
+        }),
+      }),
+    );
     expect(clientFollowUpCreate).not.toHaveBeenCalled();
     expect(clientActivityCreate).not.toHaveBeenCalled();
   });

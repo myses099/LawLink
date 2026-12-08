@@ -253,7 +253,7 @@ export async function getCrmAnalytics(input: {
     return elapsed >= 0 && elapsed <= DAY_MS;
   }).length;
 
-  const intentDistribution = { A: 0, B: 0, C: 0 };
+  const intentDistribution = { A: 0, B: 0, C: 0, D: 0 };
   for (const lead of leads) {
     if (lead.intentLevel) intentDistribution[lead.intentLevel] += 1;
   }

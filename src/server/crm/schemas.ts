@@ -40,7 +40,7 @@ export const salesLeadFieldsSchema = z.object(
       .max(80, "来源名称最多 80 个字符")
       .optional(),
     intentLevel: z
-      .enum(["A", "B", "C"], {
+      .enum(["A", "B", "C", "D"], {
         errorMap: () => ({ message: "请选择有效的意向等级" }),
       })
       .optional()
@@ -70,7 +70,7 @@ export const salesLeadListQuerySchema = z.object({
   search: z.string().trim().max(100).optional(),
   scope: z.enum(["mine", "all", "pool"]).default("mine"),
   stage: salesLeadStageSchema.optional(),
-  intentLevel: z.enum(["A", "B", "C"]).optional(),
+  intentLevel: z.enum(["A", "B", "C", "D"]).optional(),
   ownerId: crmOwnerIdSchema.optional(),
   poolStatus: z.enum(["OWNED", "WARNING", "POOL", "CLOSED"]).optional(),
   page: z.coerce.number().int().min(1).default(1),
@@ -96,7 +96,7 @@ export const recordActivitySchema = z
       "OTHER",
     ]),
     summary: z.string().trim().max(3000),
-    intentLevel: z.enum(["A", "B", "C"]).optional().nullable(),
+    intentLevel: z.enum(["A", "B", "C", "D"]).optional().nullable(),
     occurredAt: z.coerce.date().default(() => new Date()),
     visitAt: z.coerce.date().optional().nullable(),
     nextAction: z.string().trim().max(500).optional().or(z.literal("")),

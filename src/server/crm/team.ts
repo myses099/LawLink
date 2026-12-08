@@ -34,7 +34,7 @@ export const CRM_TEAM_WARNING_FILTERS = [
 export type CrmTeamWarningFilter =
   (typeof CRM_TEAM_WARNING_FILTERS)[number];
 export type CrmTeamWarningKind = Exclude<CrmTeamWarningFilter, "ALL">;
-export type CrmTeamIntentLevel = "A" | "B" | "C";
+export type CrmTeamIntentLevel = "A" | "B" | "C" | "D";
 export type CrmTeamLeadRiskKind = "STALE" | "POOL_WARNING";
 export type CrmTeamExceptionReason =
   | "ASSIGNEE_INACTIVE"
@@ -211,7 +211,7 @@ export function normalizeCrmTeamWarning(
 }
 
 function emptyIntentCounts(): Record<CrmTeamIntentLevel, number> {
-  return { A: 0, B: 0, C: 0 };
+  return { A: 0, B: 0, C: 0, D: 0 };
 }
 
 function emptyMember(owner: CrmOwnerOption): CrmTeamMemberMetrics {
@@ -753,7 +753,12 @@ export async function getCrmTeamDashboard(input: {
     if (!member) continue;
     const count = group._count._all;
     member.activeLeadCount += count;
-    if (group.intentLevel === "A" || group.intentLevel === "B" || group.intentLevel === "C") {
+    if (
+      group.intentLevel === "A" ||
+      group.intentLevel === "B" ||
+      group.intentLevel === "C" ||
+      group.intentLevel === "D"
+    ) {
       member.intentCounts[group.intentLevel] += count;
     }
   }
@@ -873,6 +878,7 @@ export async function getCrmTeamDashboard(input: {
         A: total.intentCounts.A + member.intentCounts.A,
         B: total.intentCounts.B + member.intentCounts.B,
         C: total.intentCounts.C + member.intentCounts.C,
+        D: total.intentCounts.D + member.intentCounts.D,
       },
       dueTodayCount: total.dueTodayCount + member.dueTodayCount,
       overdueCount: total.overdueCount + member.overdueCount,

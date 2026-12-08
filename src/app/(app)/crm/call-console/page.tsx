@@ -20,6 +20,14 @@ const consoleCommandSelect = {
   phoneNumber: {
     select: { normalizedPhone: true },
   },
+  client: {
+    select: {
+      legalRep: true,
+      enterpriseArchive: {
+        select: { legalRepresentative: true },
+      },
+    },
+  },
   attempt: {
     select: {
       technicalResult: true,
@@ -29,7 +37,7 @@ const consoleCommandSelect = {
     },
   },
   salesLead: {
-    select: { stage: true },
+    select: { stage: true, intentLevel: true },
   },
   session: {
     select: { status: true },
@@ -224,6 +232,10 @@ export default async function CrmCallConsolePage() {
     return {
       commandId: command.id,
       clientName: command.clientNameSnapshot,
+      legalRepresentative:
+        command.client.legalRep?.trim() ||
+        command.client.enterpriseArchive?.legalRepresentative?.trim() ||
+        null,
       phoneMasked: maskPhone(command.phoneNumber.normalizedPhone),
       phoneLast4: command.phoneLast4,
       commandStatus: command.status,
@@ -241,6 +253,7 @@ export default async function CrmCallConsolePage() {
       canMarkOutcome: outcomeAvailable,
       canMarkDecisionMaker:
         connected && sessionNotEnded && !command.attempt?.reachedDecisionMaker,
+      intentLevel: command.salesLead.intentLevel,
     };
   }
 

@@ -10,6 +10,7 @@ import { isDeviceOnline } from "./devices";
 import { lockDialerStateTx } from "./locks";
 
 export type DialSessionAction = "PAUSE" | "RESUME" | "END";
+export const DIAL_SESSION_END_RECOVERY_MS = 2 * 60_000;
 
 export type DialSessionDto = {
   id: string;
@@ -306,10 +307,190 @@ export async function changeDialSessionTx(
           in: ["RECEIVED", "DIALING", "CALL_ENDED"],
         },
       },
-      select: { id: true, status: true },
+      select: {
+        id: true,
+        status: true,
+        operationId: true,
+        companyKey: true,
+        phoneKey: true,
+        phoneNumberId: true,
+        salesLeadId: true,
+        dialingAt: true,
+        callEndedAt: true,
+        failureCode: true,
+        attempt: {
+          select: {
+            id: true,
+            technicalResult: true,
+            businessResult: true,
+            endedAt: true,
+            durationSeconds: true,
+            resultRecordedAt: true,
+            reachedDecisionMaker: true,
+          },
+        },
+      },
     });
     if (activeCommand) {
-      throw new ActionError("当前通话尚未结束，请先完成通话结果再结束外呼会话");
+      const device = await tx.crmDialDevice.findUnique({
+        where: { id: current.deviceId },
+        select: {
+          revokedAt: true,
+          lastHeartbeatAt: true,
+        },
+      });
+      const deviceOffline =
+        !device ||
+        device.revokedAt !== null ||
+        !isDeviceOnline(device.lastHeartbeatAt, now);
+      const commandAgeMs = activeCommand.dialingAt
+        ? now.getTime() - activeCommand.dialingAt.getTime()
+        : Number.POSITIVE_INFINITY;
+      const hasBusinessResult = Boolean(
+        activeCommand.attempt?.businessResult,
+      );
+      const canRecover =
+        deviceOffline ||
+        hasBusinessResult ||
+        commandAgeMs >= DIAL_SESSION_END_RECOVERY_MS;
+      if (!canRecover) {
+        throw new ActionError(
+          "当前通话尚未结束，请先完成通话结果再结束外呼会话",
+        );
+      }
+
+      const technicalResult =
+        activeCommand.attempt?.technicalResult ?? "UNKNOWN";
+      const endedAt =
+        activeCommand.attempt?.resultRecordedAt ??
+        activeCommand.callEndedAt ??
+        now;
+      const wallDurationSeconds = activeCommand.dialingAt
+        ? Math.max(
+            0,
+            Math.floor(
+              (endedAt.getTime() -
+                activeCommand.dialingAt.getTime()) /
+                1_000,
+            ),
+          )
+        : 0;
+      const durationSeconds = Math.min(
+        86_400,
+        Math.max(
+          activeCommand.attempt?.durationSeconds ?? 0,
+          wallDurationSeconds,
+        ),
+      );
+      await tx.crmDialCommand.update({
+        where: { id: activeCommand.id },
+        data: {
+          status: "COMPLETED",
+          completedAt: now,
+          callEndedAt: activeCommand.callEndedAt ?? endedAt,
+          failureCode:
+            activeCommand.failureCode ??
+            (technicalResult === "UNKNOWN"
+              ? "SESSION_END_RECOVERED"
+              : null),
+        },
+      });
+      if (activeCommand.attempt) {
+        await tx.crmDialAttempt.update({
+          where: { id: activeCommand.attempt.id },
+          data: {
+            technicalResult,
+            endedAt,
+            durationSeconds,
+            resultRecordedAt:
+              activeCommand.attempt.resultRecordedAt ?? now,
+          },
+        });
+      } else {
+        await tx.crmDialAttempt.create({
+          data: {
+            commandId: activeCommand.id,
+            companyKey: activeCommand.companyKey,
+            phoneKey: activeCommand.phoneKey,
+            technicalResult,
+            startedAt: activeCommand.dialingAt,
+            endedAt,
+            durationSeconds,
+            operatorId: input.actorId,
+            eventOperationId: `session-end:${activeCommand.operationId}`,
+            resultRecordedAt: now,
+          },
+        });
+      }
+      await tx.crmPhoneNumber.update({
+        where: { id: activeCommand.phoneNumberId },
+        data: {
+          lastAttemptAt: now,
+          ...(technicalResult === "CONNECTED"
+            ? { lastConnectedAt: now }
+            : {}),
+        },
+      });
+      if (technicalResult !== "FAILED") {
+        await tx.salesLead.updateMany({
+          where: {
+            id: activeCommand.salesLeadId,
+            intentLevel: null,
+            closedAt: null,
+          },
+          data: {
+            intentLevel: "D",
+            revision: { increment: 1 },
+          },
+        });
+      }
+      await tx.crmCompanyLease.deleteMany({
+        where: { commandId: activeCommand.id },
+      });
+      await auditTx(tx, {
+        userId: input.actorId,
+        action: "CRM_DIAL_COMMAND_COMPLETED",
+        targetType: "CrmDialCommand",
+        targetId: activeCommand.id,
+        detail: {
+          technicalResult,
+          durationSeconds,
+          failureCode: "SESSION_END_RECOVERED",
+          reason: deviceOffline
+            ? "DEVICE_OFFLINE"
+            : hasBusinessResult
+              ? "BUSINESS_RESULT_RECORDED"
+              : "COMMAND_STALE",
+        },
+      });
+      await cancelPendingSessionCommandsTx(tx, current.id);
+
+      const recovered = await tx.crmDialSession.update({
+        where: { id: current.id },
+        data: {
+          status: "ENDED",
+          currentCommandId: null,
+          endedAt: now,
+          lastActivityAt: now,
+          processedCount: { increment: 1 },
+          ...(technicalResult === "CONNECTED"
+            ? { connectedCount: { increment: 1 } }
+            : {}),
+        },
+        select: sessionSelect,
+      });
+      await auditTx(tx, {
+        userId: input.actorId,
+        action: "CRM_DIAL_SESSION_END",
+        targetType: "CrmDialSession",
+        targetId: current.id,
+        detail: {
+          from: current.status,
+          to: "ENDED",
+          recoveredCommandId: activeCommand.id,
+        },
+      });
+      return toDto(recovered);
     }
   }
   const next = transitionDialSessionStatus(current.status, input.action);

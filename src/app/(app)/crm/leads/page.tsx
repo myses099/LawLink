@@ -19,7 +19,7 @@ type Props = {
   searchParams: Promise<{
     scope?: "mine" | "all";
     stage?: string;
-    intent?: "A" | "B" | "C";
+    intent?: "A" | "B" | "C" | "D";
     overdue?: string;
     search?: string;
     ownerId?: string;

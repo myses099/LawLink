@@ -83,7 +83,7 @@ function leadRisk(input: {
   clientName: string;
   ownerId?: string;
   ownerName?: string;
-  intentLevel?: "A" | "B" | "C" | null;
+  intentLevel?: "A" | "B" | "C" | "D" | null;
   lastEffectiveFollowUpAt?: Date | null;
   nextFollowUpAt?: Date | null;
   ownerAssignedAt?: Date | null;
@@ -151,7 +151,7 @@ function warningRow(input: {
   clientName: string;
   stage: "OVERDUE" | "TODAY" | "UPCOMING";
   stageTotal?: number;
-  intentLevel?: "A" | "B" | "C" | null;
+  intentLevel?: "A" | "B" | "C" | "D" | null;
   type?: "CALL" | "WECHAT" | "MEETING" | "OFFICE_VISIT" | "MATERIAL" | "OTHER";
 }) {
   return {
@@ -280,7 +280,7 @@ describe("CRM 团队数据聚合", () => {
         ownerId: OWNER_A,
         ownerName: "销售甲",
         activeLeadCount: 3,
-        intentCounts: { A: 2, B: 1, C: 0 },
+        intentCounts: { A: 2, B: 1, C: 0, D: 0 },
         dueTodayCount: 1,
         overdueCount: 1,
         communicationCount: 4,
@@ -292,7 +292,7 @@ describe("CRM 团队数据聚合", () => {
         ownerId: OWNER_B,
         ownerName: "销售乙",
         activeLeadCount: 3,
-        intentCounts: { A: 0, B: 0, C: 3 },
+        intentCounts: { A: 0, B: 0, C: 3, D: 0 },
         dueTodayCount: 1,
         overdueCount: 0,
         communicationCount: 2,
@@ -304,7 +304,7 @@ describe("CRM 团队数据聚合", () => {
     expect(result.summary).toEqual({
       memberCount: 2,
       activeLeadCount: 6,
-      intentCounts: { A: 2, B: 1, C: 3 },
+      intentCounts: { A: 2, B: 1, C: 3, D: 0 },
       dueTodayCount: 2,
       overdueCount: 1,
       communicationCount: 6,
@@ -590,7 +590,7 @@ describe("CRM 团队数据聚合", () => {
         ownerId: OWNER_A,
         ownerName: "销售甲",
         activeLeadCount: 0,
-        intentCounts: { A: 0, B: 0, C: 0 },
+        intentCounts: { A: 0, B: 0, C: 0, D: 0 },
         dueTodayCount: 0,
         overdueCount: 0,
         communicationCount: 0,
@@ -602,7 +602,7 @@ describe("CRM 团队数据聚合", () => {
         ownerId: OWNER_C,
         ownerName: "销售丙",
         activeLeadCount: 0,
-        intentCounts: { A: 0, B: 0, C: 0 },
+        intentCounts: { A: 0, B: 0, C: 0, D: 0 },
         dueTodayCount: 0,
         overdueCount: 0,
         communicationCount: 0,

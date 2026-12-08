@@ -49,6 +49,35 @@ class CallLogMatcherTest {
 
         assertEquals("UNKNOWN", match.technicalResult)
         assertNull(match.record)
+        assertEquals("AMBIGUOUS_SUBSCRIPTION", match.reason)
+    }
+
+    @Test
+    fun choosesClosestOutgoingRowWhenProviderReturnsDuplicatesForSameSim() {
+        val match = CallLogMatcher.match(
+            expectedNumber = "13800000001",
+            dialStartedAtMillis = dialedAt,
+            callEndedAtMillis = callEndedAt,
+            records = listOf(
+                record(
+                    "13800000001",
+                    timestampMillis = dialedAt - 2_000L,
+                    durationSeconds = 15,
+                    subscriptionId = 1,
+                ),
+                record(
+                    "13800000001",
+                    timestampMillis = dialedAt + 500L,
+                    durationSeconds = 32,
+                    subscriptionId = 1,
+                ),
+            ),
+            expectedSubscriptionId = 1,
+        )
+
+        assertEquals("CONNECTED", match.technicalResult)
+        assertEquals(32L, match.record?.durationSeconds)
+        assertEquals("MATCHED", match.reason)
     }
 
     @Test
@@ -66,6 +95,7 @@ class CallLogMatcherTest {
         )
 
         assertEquals("UNKNOWN", match.technicalResult)
+        assertEquals("NO_OUTGOING_RECORD", match.reason)
     }
 
     @Test

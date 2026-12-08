@@ -171,6 +171,7 @@ class OutboundDialService : Service() {
         credentials: DeviceCredentials,
         command: DialCommand,
     ) {
+        DialerRuntimeState.begin(command)
         ensurePhonePermissions()
         updateNotification("正在执行外呼任务")
         activeCommandId.set(command.id)
@@ -207,6 +208,12 @@ class OutboundDialService : Service() {
                 )
                 else -> return
             }
+        } catch (error: Exception) {
+            DialerRuntimeState.failed(
+                command.id,
+                error.message ?: "外呼执行失败",
+            )
+            throw error
         } finally {
             stopCallHeartbeat()
             activeCommandId.compareAndSet(command.id, null)
@@ -241,6 +248,12 @@ class OutboundDialService : Service() {
             event = "DIALING",
         )
         val startedAtMillis = System.currentTimeMillis()
+        DialerRuntimeState.update(
+            commandId = command.id,
+            phase = "CALLING",
+            message = "正在拉起系统电话",
+            startedAtMillis = startedAtMillis,
+        )
         val callIntent = Intent(
             Intent.ACTION_CALL,
             Uri.fromParts("tel", normalizedPhone, null),
@@ -303,6 +316,13 @@ class OutboundDialService : Service() {
             }.getOrDefault(TelephonyManager.CALL_STATE_IDLE)
             if (state != TelephonyManager.CALL_STATE_IDLE) {
                 observedActive = true
+                DialerRuntimeState.update(
+                    commandId = command.id,
+                    phase = "IN_CALL",
+                    message = "电话已接管，正在等待挂断",
+                    startedAtMillis = startedAtMillis,
+                )
+                updateNotification("电话已接管，正在等待挂断")
                 break
             }
             sleepInterruptibly(500L)
@@ -322,6 +342,14 @@ class OutboundDialService : Service() {
         }
 
         val endedAtMillis = System.currentTimeMillis()
+        DialerRuntimeState.update(
+            commandId = command.id,
+            phase = "FINISHING",
+            message = "通话已结束，正在读取结果",
+            startedAtMillis = startedAtMillis,
+            endedAtMillis = endedAtMillis,
+        )
+        updateNotification("通话已结束，正在读取结果")
         val elapsedSeconds = CallTiming.elapsedSeconds(
             startedAtMillis,
             endedAtMillis,
@@ -357,8 +385,31 @@ class OutboundDialService : Service() {
                 technicalResult == "FAILED"
             ) {
                 "DIAL_FAILED"
+            } else if (technicalResult == "UNKNOWN") {
+                "CALL_LOG_${match.reason}"
             } else {
                 null
+            },
+        )
+        DialerRuntimeState.completed(
+            commandId = command.id,
+            technicalResult = technicalResult,
+            message = when (technicalResult) {
+                "CONNECTED" -> "已接通"
+                "SHORT_CALL" -> "10 秒内挂断"
+                "NO_ANSWER" -> "未接通"
+                "FAILED" -> "拨号失败"
+                else -> "通话结果待确认"
+            },
+            endedAtMillis = endedAtMillis,
+        )
+        updateNotification(
+            when (technicalResult) {
+                "CONNECTED" -> "已接通"
+                "SHORT_CALL" -> "10 秒内挂断"
+                "NO_ANSWER" -> "未接通"
+                "FAILED" -> "拨号失败"
+                else -> "通话结果待确认"
             },
         )
     }
@@ -371,7 +422,6 @@ class OutboundDialService : Service() {
         val expectedSubscriptionId = defaultVoiceSubscriptionId()
         repeat(CALL_LOG_LOOKUP_ATTEMPTS) { attempt ->
             val records = readCallLog(
-                expectedNumber,
                 dialStartedAtMillis,
                 callEndedAtMillis,
             )
@@ -393,7 +443,6 @@ class OutboundDialService : Service() {
     }
 
     private fun readCallLog(
-        expectedNumber: String,
         dialStartedAtMillis: Long,
         callEndedAtMillis: Long,
     ): List<RecordedCall> {
@@ -403,29 +452,14 @@ class OutboundDialService : Service() {
             CallLog.Calls.DATE,
             CallLog.Calls.DURATION,
         )
-        val normalizedNumber =
-            CallLogMatcher.normalizeNumber(expectedNumber)
-        val numberVariants = linkedSetOf(
-            normalizedNumber,
-            "+86$normalizedNumber",
-            "86$normalizedNumber",
-        )
-        val numberSelection = numberVariants.joinToString(
-            separator = " OR ",
-        ) {
-            "${CallLog.Calls.NUMBER} = ?"
-        }
         val selection =
             "${CallLog.Calls.TYPE} = ? AND " +
-                "${CallLog.Calls.DATE} BETWEEN ? AND ? AND " +
-                "($numberSelection)"
-        val args = (
-            listOf(
+                "${CallLog.Calls.DATE} BETWEEN ? AND ?"
+        val args = arrayOf(
             CallLog.Calls.OUTGOING_TYPE.toString(),
             (dialStartedAtMillis - 5_000L).toString(),
             (callEndedAtMillis + 5_000L).toString(),
-            ) + numberVariants
-            ).toTypedArray()
+        )
         fun query(projection: Array<String>): List<RecordedCall> {
             return runCatching {
                 contentResolver.query(

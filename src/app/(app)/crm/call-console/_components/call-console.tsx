@@ -29,6 +29,10 @@ import {
   startDialSessionAction,
 } from "@/server/crm/dialer/actions";
 import { DevicePairing, type DialConsoleDevice } from "./device-pairing";
+import {
+  IntentGradeStrip,
+  type DialIntentLevel,
+} from "./intent-grade-strip";
 import { OutcomeStrip } from "./outcome-strip";
 
 export type DialConsoleSession = {
@@ -44,6 +48,7 @@ export type DialConsoleSession = {
 export type DialConsoleCall = {
   commandId: string;
   clientName: string;
+  legalRepresentative: string | null;
   phoneMasked: string;
   phoneLast4: string;
   commandStatus: CrmDialCommandStatus;
@@ -54,6 +59,7 @@ export type DialConsoleCall = {
   permanentlyBlocked: boolean;
   canMarkOutcome: boolean;
   canMarkDecisionMaker: boolean;
+  intentLevel: DialIntentLevel | null;
 };
 
 const IN_PROGRESS_COMMAND_STATUSES = new Set<CrmDialCommandStatus>([
@@ -97,6 +103,10 @@ export function CallConsole({
   const [error, setError] = useState("");
   const selectedDevice = devices.find((device) => device.id === deviceId);
   const deviceOnline = Boolean(selectedDevice?.online);
+  const deviceLabel = (device: DialConsoleDevice) =>
+    `${device.name} · ${device.online ? "在线" : "离线"} · ${device.id
+      .slice(-6)
+      .toUpperCase()}${device.appVersion ? ` · v${device.appVersion}` : ""}`;
 
   useEffect(() => {
     if (session?.deviceId) {
@@ -176,6 +186,13 @@ export function CallConsole({
                   {selectedDevice?.name ?? "未绑定外呼手机"}
                 </p>
                 <p className="mt-0.5 text-xs text-[var(--t-muted)]">
+                  {selectedDevice
+                    ? `设备 ${selectedDevice.id.slice(-6).toUpperCase()}${
+                        selectedDevice.appVersion
+                          ? ` · v${selectedDevice.appVersion}`
+                          : ""
+                      } · `
+                    : ""}
                   {deviceOnline
                     ? "设备在线，可以下发外呼指令"
                     : "设备离线，请检查 App 和前台服务"}
@@ -205,7 +222,7 @@ export function CallConsole({
               >
                 {devices.map((device) => (
                   <option key={device.id} value={device.id}>
-                    {device.name} · {device.online ? "在线" : "离线"}
+                    {deviceLabel(device)}
                   </option>
                 ))}
               </select>
@@ -340,6 +357,9 @@ export function CallConsole({
                         </span>
                       ) : null}
                     </p>
+                    <p className="mt-1 text-xs text-[var(--t-muted)]">
+                      法定代表人：{call.legalRepresentative || "未记录"}
+                    </p>
                   </div>
                   <div className="text-right">
                     <span className="inline-flex rounded-full bg-card px-2.5 py-1 text-xs font-medium text-foreground">
@@ -355,6 +375,12 @@ export function CallConsole({
                   </div>
                 </div>
               </div>
+              <IntentGradeStrip
+                key={`intent-${call.commandId}`}
+                commandId={call.commandId}
+                intentLevel={call.intentLevel}
+                canWrite={canWrite}
+              />
               {call.permanentlyBlocked ? (
                 <p className="rounded-[9px] border border-[var(--red-line)] bg-[var(--red-bg)] px-3 py-2 text-xs text-[var(--red)]">
                   该客户已成交、已有案件/收案或永久禁呼，系统不展示外呼入口，也不会再次自动拨打。
@@ -519,6 +545,9 @@ function OutcomeCard({
             <p className="mt-1 font-mono text-xs text-[var(--t-muted)]">
               {call.phoneMasked} · 通话 {call.durationSeconds} 秒
             </p>
+            <p className="mt-1 text-xs text-[var(--t-muted)]">
+              法定代表人：{call.legalRepresentative || "未记录"}
+            </p>
           </div>
           {call.reachedDecisionMaker ? (
             <span className="rounded-full bg-[var(--teal-soft)] px-2.5 py-1 text-xs font-medium text-[var(--teal)]">
@@ -526,6 +555,12 @@ function OutcomeCard({
             </span>
           ) : null}
         </div>
+        <IntentGradeStrip
+          key={`intent-${call.commandId}`}
+          commandId={call.commandId}
+          intentLevel={call.intentLevel}
+          canWrite={canWrite}
+        />
         {call.permanentlyBlocked ? (
           <p className="rounded-[9px] border border-[var(--red-line)] bg-[var(--red-bg)] px-3 py-2 text-xs text-[var(--red)]">
             该客户已成交、已有案件/收案或永久禁呼，不再进入外呼队列。

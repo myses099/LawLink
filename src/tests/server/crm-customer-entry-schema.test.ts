@@ -366,7 +366,7 @@ describe("销售快捷建档输入", () => {
         ...individualInput,
         lead: {
           ...lead,
-          intentLevel: "D",
+          intentLevel: "E",
         },
       }),
       path: ["lead", "intentLevel"],

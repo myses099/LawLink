@@ -151,6 +151,8 @@ export function DevicePairing({
                 <p className="mt-0.5 text-xs text-[var(--t-muted)]">
                   {device.online ? "在线" : "离线"}
                   {" · "}
+                  设备 {device.id.slice(-6).toUpperCase()}
+                  {" · "}
                   最近心跳{" "}
                   {formatCrmDateTime(device.lastHeartbeatAt)}
                   {device.appVersion

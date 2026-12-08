@@ -11,6 +11,7 @@ import {
   markDialAttemptDecisionMaker,
   recordDialBusinessResult,
 } from "./outcomes";
+import { setDialLeadIntentLevel } from "./intent";
 import {
   endDialSession,
   pauseDialSession,
@@ -111,5 +112,17 @@ export async function markDialDecisionMakerAction(input: {
   return markDialAttemptDecisionMaker(prisma, {
     actorId: session.user.id,
     commandId: z.string().cuid().parse(input.commandId),
+  });
+}
+
+export async function setDialLeadIntentLevelAction(input: {
+  commandId: string;
+  intentLevel: "A" | "B" | "C" | "D";
+}) {
+  const { session } = await requireCrmSession("crm.write");
+  return setDialLeadIntentLevel(prisma, {
+    actorId: session.user.id,
+    commandId: z.string().cuid().parse(input.commandId),
+    intentLevel: z.enum(["A", "B", "C", "D"]).parse(input.intentLevel),
   });
 }

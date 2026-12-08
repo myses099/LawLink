@@ -8,7 +8,7 @@ import {
   parseShanghaiDateTimeLocal,
 } from "@/lib/ui/sh-time";
 
-export type CustomerLeadIntentLevel = "" | "A" | "B" | "C";
+export type CustomerLeadIntentLevel = "" | "A" | "B" | "C" | "D";
 
 export type CustomerLeadFieldsValue = {
   title: string;
@@ -26,7 +26,7 @@ export type CustomerLeadInput = {
   title: string;
   summary: string;
   sourceName: string;
-  intentLevel: "A" | "B" | "C" | null;
+  intentLevel: "A" | "B" | "C" | "D" | null;
   nextFollowUpAt: Date | null;
 };
 
@@ -223,6 +223,7 @@ export function CustomerLeadFields({
             <option value="A">A 级</option>
             <option value="B">B 级</option>
             <option value="C">C 级</option>
+            <option value="D">D 级</option>
           </select>
         </div>
 

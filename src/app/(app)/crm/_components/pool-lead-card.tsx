@@ -19,7 +19,7 @@ export function PoolLeadCard({
     id: string;
     clientName: string;
     title: string;
-    intentLevel?: "A" | "B" | "C" | null;
+    intentLevel?: "A" | "B" | "C" | "D" | null;
     sourceName?: string | null;
     sourceCategory?: string | null;
     lastEffectiveFollowUpAt?: string | null;

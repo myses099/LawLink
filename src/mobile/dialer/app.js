@@ -14,9 +14,21 @@ const backgroundDialButton = document.querySelector("#background-dial-button");
 const startButton = document.querySelector("#start-button");
 const stopButton = document.querySelector("#stop-button");
 const unpairButton = document.querySelector("#unpair-button");
+const liveCallPanel = document.querySelector("#live-call-panel");
+const callClient = document.querySelector("#call-client");
+const callPhase = document.querySelector("#call-phase");
+const callPhone = document.querySelector("#call-phone");
+const callDuration = document.querySelector("#call-duration");
+const callResult = document.querySelector("#call-result");
+const defaultServerUrl = "https://lawlink.hlhlawyer.cn";
 let unpairConfirmationPending = false;
 let unpairConfirmationTimer = 0;
 let pairingInitialized = false;
+let lastActiveCall = null;
+
+if (serverInput && !serverInput.value) {
+  serverInput.value = defaultServerUrl;
+}
 
 function resetUnpairConfirmation() {
   window.clearTimeout(unpairConfirmationTimer);
@@ -50,6 +62,60 @@ function setBusy(button, busy, label) {
     button.textContent = button.dataset.label;
     delete button.dataset.label;
   }
+}
+
+const callPhaseLabels = {
+  PREPARING: "准备中",
+  CALLING: "正在拨号",
+  IN_CALL: "电话占用中",
+  FINISHING: "正在读取结果",
+  COMPLETED: "已结束",
+  FAILED: "失败",
+};
+
+const technicalResultLabels = {
+  CONNECTED: "已接通",
+  SHORT_CALL: "10 秒内挂断",
+  NO_ANSWER: "未接通",
+  UNKNOWN: "结果待确认",
+  FAILED: "拨号失败",
+};
+
+function updateCallDuration() {
+  if (!lastActiveCall?.startedAtMillis) {
+    callDuration.textContent = "0 秒";
+    return;
+  }
+  const endedAt = lastActiveCall.endedAtMillis || Date.now();
+  const seconds = Math.max(
+    0,
+    Math.floor((endedAt - lastActiveCall.startedAtMillis) / 1000),
+  );
+  callDuration.textContent = `${seconds} 秒`;
+}
+
+function renderActiveCall(activeCall) {
+  lastActiveCall = activeCall ?? null;
+  if (!activeCall || Date.now() - (activeCall.updatedAtMillis || 0) > 300_000) {
+    liveCallPanel.hidden = true;
+    return;
+  }
+
+  liveCallPanel.hidden = false;
+  callClient.textContent = activeCall.clientName || "外呼客户";
+  callPhone.textContent = activeCall.phoneLast4
+    ? `手机尾号 ${activeCall.phoneLast4}`
+    : "手机尾号 —";
+  callPhase.textContent =
+    callPhaseLabels[activeCall.phase] || "处理中";
+  callPhase.dataset.state =
+    activeCall.phase === "FAILED" ? "failed" : "running";
+  const result =
+    technicalResultLabels[activeCall.technicalResult] ||
+    activeCall.message ||
+    "正在读取本次呼叫状态。";
+  callResult.textContent = result;
+  updateCallDuration();
 }
 
 async function refreshStatus() {
@@ -95,23 +161,35 @@ async function refreshStatus() {
       ? "启动外呼服务"
       : "请先完成权限设置";
     backgroundDialButton.textContent = status.backgroundDialGranted
-      ? "后台拨号权限已开启"
+      ? status.backgroundActivityGranted === false
+        ? "开启后台弹出界面权限"
+        : "后台拨号权限已开启"
       : "开启后台拨号权限";
-    backgroundDialButton.disabled = status.backgroundDialGranted;
+    const backgroundReady =
+      status.backgroundDialGranted &&
+      status.backgroundActivityGranted !== false;
+    backgroundDialButton.disabled = backgroundReady;
+    startButton.disabled =
+      !status.paired ||
+      !status.permissionsGranted ||
+      !backgroundReady;
     deviceDescription.textContent = status.paired
       ? status.serviceRunning
         ? "外呼服务运行中，可回到电脑端控制拨号。"
         : status.permissionsGranted
           ? status.backgroundDialGranted
-            ? status.callLogGranted
-              ? "设备与权限已就绪，启动服务后即可接收电脑端指令。"
-              : "基础外呼可用；通话记录权限未授权时，接通结果将标记为未知。"
+            ? status.backgroundActivityGranted === false
+              ? "还需开启小米“后台弹出界面”权限，否则电脑下发后手机可能不会自动拨号。"
+              : status.callLogGranted
+                ? "设备与权限已就绪，启动服务后即可接收电脑端指令。"
+                : "基础外呼可用；通话记录权限未授权时，接通结果将标记为未知。"
             : "基础外呼可用；建议开启后台拨号权限，避免回到电脑端后无法拉起拨号。"
           : "设备已绑定，还需要完成电话与通知权限设置。"
       : "请在电脑端生成一次性配对码，再回到此手机完成绑定。";
     if (status.serverUrl && !serverInput.value) {
       serverInput.value = status.serverUrl;
     }
+    renderActiveCall(status.activeCall);
   } catch (error) {
     serviceMessage.textContent = errorMessage(error, "读取设备状态失败。");
   }
@@ -201,7 +279,7 @@ backgroundDialButton?.addEventListener("click", async () => {
   try {
     await nativePlugin.openBackgroundDialSettings();
     serviceMessage.textContent =
-      "请在系统设置中允许“显示在其他应用上层”，返回后状态会自动刷新。";
+      "请允许“显示在其他应用上层”，小米手机还需在“其他权限”中开启“后台弹出界面”。";
   } catch (error) {
     serviceMessage.textContent = errorMessage(
       error,
@@ -280,4 +358,6 @@ unpairButton?.addEventListener("click", async () => {
 });
 
 refreshStatus();
+window.setInterval(refreshStatus, 1_500);
+window.setInterval(updateCallDuration, 1_000);
 window.addEventListener("focus", refreshStatus);

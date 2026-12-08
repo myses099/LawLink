@@ -142,6 +142,36 @@ h2 {
   color: rgb(255 255 255 / 78%);
 }
 
+.live-call {
+  background: linear-gradient(145deg, #19364f, #10283c);
+  box-shadow: 0 12px 30px rgb(16 40 60 / 20%);
+}
+
+.live-call .status-pill {
+  background: #d8f0dd;
+  color: #1f6930;
+}
+
+.live-call .status-pill[data-state="failed"] {
+  background: #f6d8d3;
+  color: #8d2f27;
+}
+
+.call-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.call-meta span {
+  border-radius: 999px;
+  background: rgb(255 255 255 / 12%);
+  padding: 6px 10px;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .primary-actions {
   display: grid;
   gap: 8px;

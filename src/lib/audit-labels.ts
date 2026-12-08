@@ -73,6 +73,7 @@ const words: Record<string, string> = {
   DIAL: "外呼", BLOCK: "禁呼", REPAIR: "纠正",
   BUSINESS: "业务", RESULT: "结果", COMMAND: "指令",
   COMPLETED: "已完成", DECISION: "负责人", MAKER: "标记",
+  INTENT: "意向", LEVEL: "等级",
   CLAIMED: "已领取", SESSION: "会话", PAUSED: "已暂停",
   WECHAT: "微信", START: "开始", PAUSE: "暂停", RESUME: "恢复",
   END: "结束", DEVICE: "设备", PAIR: "配对"
