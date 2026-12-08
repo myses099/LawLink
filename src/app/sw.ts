@@ -14,7 +14,10 @@ declare const self: ServiceWorkerGlobalScope;
 
 const serwist = new Serwist({
   precacheEntries: self.__SW_MANIFEST,
-  skipWaiting: false,
+  // A new deployment must take control promptly. The client lifecycle
+  // listener reloads controlled pages when the worker changes, preventing an
+  // old tab from calling Server Action IDs that no longer exist.
+  skipWaiting: true,
   clientsClaim: true,
   navigationPreload: true,
   runtimeCaching: [

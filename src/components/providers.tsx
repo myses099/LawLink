@@ -5,10 +5,12 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AppMotionProvider } from "@/components/patterns/app-motion-provider";
 import { ConfirmHost } from "@/components/patterns/confirm-dialog";
+import { ServiceWorkerLifecycle } from "@/components/pwa/service-worker-lifecycle";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <SessionProvider>
+      <ServiceWorkerLifecycle />
       <AppMotionProvider>
         {/*
           delayDuration：首次悬停延迟，防止扫过工具栏时误触发。
