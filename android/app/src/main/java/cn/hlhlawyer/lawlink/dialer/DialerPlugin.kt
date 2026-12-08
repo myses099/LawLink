@@ -817,6 +817,15 @@ class DialerPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun getVersionInfo(call: PluginCall) {
+        call.resolve(
+            JSObject()
+                .put("versionCode", BuildConfig.VERSION_CODE)
+                .put("versionName", BuildConfig.VERSION_NAME),
+        )
+    }
+
+    @PluginMethod
     fun sessionStatus(call: PluginCall) {
         runSessionRequest(
             call = call,

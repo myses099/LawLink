@@ -53,6 +53,33 @@
       </section>
 
       <section
+        id="app-update-card"
+        class="status app-update"
+        aria-labelledby="app-update-title"
+        aria-live="polite"
+        hidden
+      >
+        <div class="status-heading">
+          <div>
+            <p class="eyebrow">App 更新</p>
+            <h2 id="app-update-title">发现新版本</h2>
+          </div>
+          <span id="app-update-version" class="status-pill"></span>
+        </div>
+        <p id="app-update-notes" class="description"></p>
+        <button id="download-update-button" type="button">
+          下载并更新
+        </button>
+        <p id="app-update-message" class="message" role="status"></p>
+      </section>
+      <p
+        id="app-update-diagnostic"
+        class="message update-diagnostic"
+        role="status"
+        hidden
+      ></p>
+
+      <section
         id="dial-session-panel"
         class="status dial-session"
         aria-labelledby="dial-session-status"

@@ -10,6 +10,10 @@ import {
   renderDialSessionControls,
   sessionRefreshRetryDelay,
 } from "./session-controls.js";
+import {
+  checkForDialerUpdate,
+  createDialerUpdateController,
+} from "./update.js";
 
 const plugin = () => window.Capacitor?.Plugins?.LawLinkDialer;
 const barcodeScannerPlugin = () =>
@@ -70,6 +74,16 @@ const dialSessionDetail = document.querySelector("#dial-session-detail");
 const dialSessionHint = document.querySelector("#dial-session-hint");
 const pauseSessionButton = document.querySelector("#pause-session-button");
 const resumeSessionButton = document.querySelector("#resume-session-button");
+const appUpdateCard = document.querySelector("#app-update-card");
+const appUpdateVersion = document.querySelector("#app-update-version");
+const appUpdateNotes = document.querySelector("#app-update-notes");
+const downloadUpdateButton = document.querySelector(
+  "#download-update-button",
+);
+const appUpdateMessage = document.querySelector("#app-update-message");
+const appUpdateDiagnostic = document.querySelector(
+  "#app-update-diagnostic",
+);
 let unpairConfirmationPending = false;
 let unpairConfirmationTimer = 0;
 let pairingInitialized = false;
@@ -88,6 +102,66 @@ const sessionRefreshCoordinator = createMergedRefreshCoordinator({
     dialSessionRefreshBusy = busy;
     updateDialSessionBusy();
   },
+});
+
+async function readCurrentDialerVersion() {
+  const nativePlugin = plugin();
+  if (typeof nativePlugin?.getVersionInfo !== "function") {
+    throw new Error("当前安装包不支持版本读取");
+  }
+  const info = await nativePlugin.getVersionInfo();
+  return {
+    versionCode: Number(info?.versionCode),
+    versionName: String(info?.versionName || ""),
+  };
+}
+
+async function installDialerUpdate(manifest, onProgress) {
+  const nativePlugin = plugin();
+  if (typeof nativePlugin?.downloadAndInstallUpdate !== "function") {
+    throw new Error("当前安装包不支持在线更新");
+  }
+  let progressListener = null;
+  try {
+    if (typeof nativePlugin.addListener === "function") {
+      progressListener = await nativePlugin.addListener(
+        "updateProgress",
+        (event) => {
+          onProgress({
+            phase: String(event?.phase || ""),
+            percent:
+              event?.percent === null ||
+              event?.percent === undefined
+                ? null
+                : Number(event.percent),
+          });
+        },
+      );
+    }
+    return await nativePlugin.downloadAndInstallUpdate({
+      apkUrl: manifest.apkUrl,
+      sha256: manifest.sha256,
+      versionCode: manifest.versionCode,
+    });
+  } finally {
+    await progressListener?.remove?.();
+  }
+}
+
+const updateController = createDialerUpdateController({
+  elements: {
+    card: appUpdateCard,
+    version: appUpdateVersion,
+    notes: appUpdateNotes,
+    button: downloadUpdateButton,
+    message: appUpdateMessage,
+    diagnostic: appUpdateDiagnostic,
+  },
+  check: () =>
+    checkForDialerUpdate({
+      readCurrentVersion: readCurrentDialerVersion,
+    }),
+  installUpdate: installDialerUpdate,
 });
 
 function resetUnpairConfirmation() {
@@ -768,12 +842,19 @@ openCameraSettingsButton?.addEventListener("click", async () => {
 });
 
 document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    void updateController.refresh();
+  }
   if (
     document.visibilityState === "hidden" &&
     pairingScannerController.isBusy()
   ) {
     void pairingScannerController.cancel("visibilitychange");
   }
+});
+
+downloadUpdateButton?.addEventListener("click", () => {
+  void updateController.installUpdate();
 });
 
 window.addEventListener("pagehide", () => {
@@ -959,8 +1040,13 @@ unpairButton?.addEventListener("click", async () => {
 });
 
 refreshStatus();
+updateController.start();
 window.setInterval(refreshStatus, 1_500);
 window.setInterval(updateCallDuration, 1_000);
+window.setInterval(() => {
+  void updateController.refresh();
+}, 6 * 60 * 60 * 1_000);
 window.addEventListener("focus", () => {
   void refreshStatus();
+  void updateController.refresh();
 });
