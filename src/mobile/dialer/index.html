@@ -56,11 +56,15 @@
         id="dial-session-panel"
         class="status dial-session"
         aria-labelledby="dial-session-status"
+        aria-live="polite"
+        aria-busy="true"
       >
         <div class="status-heading">
           <div>
             <p class="eyebrow">外呼会话</p>
-            <h2 id="dial-session-status">正在读取会话状态</h2>
+            <h2 id="dial-session-status" tabindex="-1">
+              正在读取会话状态
+            </h2>
           </div>
           <span
             id="dial-session-state"

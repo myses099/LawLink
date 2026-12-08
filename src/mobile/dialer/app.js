@@ -4,8 +4,9 @@ import {
 } from "./pairing-scan.js";
 import {
   createDialSessionViewState,
-  createLatestRequestGate,
+  createMergedRefreshCoordinator,
   dialSessionActionErrorMessage,
+  normalizeDialSessionError,
   renderDialSessionControls,
 } from "./session-controls.js";
 
@@ -59,6 +60,7 @@ const pairingDesktopGuidance = document.querySelector(
   "#pairing-desktop-guidance",
 );
 const dialSessionStatus = document.querySelector("#dial-session-status");
+const dialSessionPanel = document.querySelector("#dial-session-panel");
 const dialSessionState = document.querySelector("#dial-session-state");
 const dialSessionDetail = document.querySelector("#dial-session-detail");
 const dialSessionHint = document.querySelector("#dial-session-hint");
@@ -71,10 +73,18 @@ let lastActiveCall = null;
 let pairingDesktopGuidancePinned = false;
 let lastDeviceStatus = null;
 let pairingScannerController = null;
-let refreshStatusChain = Promise.resolve();
 let dialSessionActionPending = false;
+let dialSessionRefreshBusy = false;
+let sessionRefreshNotBefore = 0;
+let sessionRetryTimer = 0;
 const dialSessionViewState = createDialSessionViewState();
-const statusRefreshGate = createLatestRequestGate();
+const sessionRefreshCoordinator = createMergedRefreshCoordinator({
+  refresh: (requestToken) => performRefreshStatus(requestToken),
+  onBusyChange(busy) {
+    dialSessionRefreshBusy = busy;
+    updateDialSessionBusy();
+  },
+});
 
 function resetUnpairConfirmation() {
   window.clearTimeout(unpairConfirmationTimer);
@@ -244,13 +254,23 @@ const dialSessionStateLabels = {
   pause: "进行中",
   resume: "已暂停",
   idle: "无会话",
-  offline: "同步失败",
+  offline: "离线",
   blocked: "不可操作",
 };
+
+function updateDialSessionBusy() {
+  if (!dialSessionPanel) return;
+  dialSessionPanel.setAttribute(
+    "aria-busy",
+    String(dialSessionActionPending || dialSessionRefreshBusy),
+  );
+}
 
 function renderDialSessionPanel() {
   const view = renderDialSessionControls({
     deviceStatus: lastDeviceStatus,
+    deviceOnline: dialSessionViewState.deviceOnline,
+    statusConfirmed: dialSessionViewState.statusConfirmed,
     session: dialSessionViewState.session,
     sessionError: dialSessionViewState.error,
     actionPending: dialSessionActionPending,
@@ -278,17 +298,59 @@ function renderDialSessionPanel() {
     resumeSessionButton.hidden = view.resume.hidden;
     resumeSessionButton.disabled = view.resume.disabled;
   }
+  updateDialSessionBusy();
 }
 
 function applySessionRefreshResult(sessionResult) {
   if (dialSessionActionPending) return;
   if (sessionResult.status === "fulfilled") {
-    dialSessionViewState.acceptSession(
-      sessionResult.value?.session ?? null,
-    );
+    const value = sessionResult.value;
+    if (
+      !Object.prototype.hasOwnProperty.call(value ?? {}, "session") ||
+      typeof value?.deviceOnline !== "boolean"
+    ) {
+      dialSessionViewState.acceptError({
+        message: "服务器会话状态缺少必要字段",
+        code: "SESSION_STATUS_FAILED",
+        data: {
+          errorCode: "SESSION_STATUS_FAILED",
+          retryable: true,
+        },
+      });
+      return;
+    }
+    clearSessionRetryDelay();
+    dialSessionViewState.acceptStatus({
+      session: value.session,
+      deviceOnline: value.deviceOnline,
+    });
   } else {
     dialSessionViewState.acceptError(sessionResult.reason);
+    honorSessionRetryAfter(sessionResult.reason);
   }
+}
+
+function clearSessionRetryDelay() {
+  window.clearTimeout(sessionRetryTimer);
+  sessionRetryTimer = 0;
+  sessionRefreshNotBefore = 0;
+}
+
+function honorSessionRetryAfter(error) {
+  const retryAfterMillis =
+    normalizeDialSessionError(error)?.retryAfterMillis;
+  if (!retryAfterMillis || retryAfterMillis <= 0) return;
+  const delayMillis = Math.min(
+    15_000,
+    Math.max(1_500, retryAfterMillis),
+  );
+  sessionRefreshNotBefore = Date.now() + delayMillis;
+  window.clearTimeout(sessionRetryTimer);
+  sessionRetryTimer = window.setTimeout(() => {
+    sessionRetryTimer = 0;
+    sessionRefreshNotBefore = 0;
+    void refreshStatus({ force: true });
+  }, delayMillis);
 }
 
 async function performRefreshStatus(requestToken) {
@@ -314,15 +376,24 @@ async function performRefreshStatus(requestToken) {
     renderDialSessionPanel();
     return;
   }
+  if (!sessionRefreshCoordinator.isCurrent(requestToken)) return;
+  const runIfCurrent = (request) =>
+    Promise.resolve().then(() => {
+      if (!sessionRefreshCoordinator.isCurrent(requestToken)) {
+        throw new Error("刷新请求已过期");
+      }
+      return request();
+    });
   const [statusResult, sessionResult] = await Promise.allSettled([
-    nativePlugin.status(),
-    nativePlugin.sessionStatus(),
+    runIfCurrent(() => nativePlugin.status()),
+    runIfCurrent(() => nativePlugin.sessionStatus()),
   ]);
-  if (!statusRefreshGate.isCurrent(requestToken)) return;
+  if (!sessionRefreshCoordinator.isCurrent(requestToken)) return;
 
   if (statusResult.status === "rejected") {
     lastDeviceStatus = null;
     dialSessionViewState.acceptError(statusResult.reason);
+    honorSessionRetryAfter(statusResult.reason);
     renderPairingScanAvailability(null);
     serviceMessage.textContent = errorMessage(
       statusResult.reason,
@@ -334,6 +405,7 @@ async function performRefreshStatus(requestToken) {
 
   try {
     const status = statusResult.value;
+    clearSessionRetryDelay();
     lastDeviceStatus = status;
     const pendingRevocation = status.pendingDeviceRevocation;
     renderPendingRevocation(pendingRevocation);
@@ -430,14 +502,28 @@ async function performRefreshStatus(requestToken) {
   }
 }
 
-function refreshStatus() {
-  const requestToken = statusRefreshGate.begin();
-  const next = refreshStatusChain.then(
-    () => performRefreshStatus(requestToken),
-    () => performRefreshStatus(requestToken),
-  );
-  refreshStatusChain = next.catch(() => undefined);
-  return next;
+function refreshStatus({ force = false } = {}) {
+  if (force) {
+    clearSessionRetryDelay();
+  }
+  if (!force && Date.now() < sessionRefreshNotBefore) {
+    return Promise.resolve();
+  }
+  return sessionRefreshCoordinator.schedule();
+}
+
+function focusDialSessionOutcome(action) {
+  const target =
+    action === "pause"
+      ? resumeSessionButton
+      : pauseSessionButton;
+  const focusTarget =
+    target instanceof HTMLButtonElement &&
+    !target.hidden &&
+    !target.disabled
+      ? target
+      : dialSessionStatus;
+  focusTarget?.focus({ preventScroll: true });
 }
 
 async function performDialSessionAction(action) {
@@ -459,7 +545,8 @@ async function performDialSessionAction(action) {
   }
 
   dialSessionActionPending = true;
-  statusRefreshGate.invalidate();
+  sessionRefreshCoordinator.invalidate();
+  clearSessionRetryDelay();
   dialSessionViewState.acceptError(null);
   renderDialSessionPanel();
   setBusy(
@@ -468,33 +555,36 @@ async function performDialSessionAction(action) {
     action === "pause" ? "正在暂停…" : "正在继续…",
   );
   serviceMessage.textContent = "";
-  let succeeded = false;
+  let matched = false;
   try {
     const response =
       action === "pause"
         ? await nativePlugin.pauseSession()
         : await nativePlugin.resumeSession();
-    const nextSession = dialSessionViewState.acceptSession(
-      response?.session ?? null,
+    const result = dialSessionViewState.acceptControlResult(
+      action,
+      response,
     );
-    serviceMessage.textContent = nextSession
+    matched = result.matched;
+    serviceMessage.textContent = matched
       ? action === "pause"
         ? "已暂停外呼，后续不再下发新号码；当前系统电话不会被自动挂断。"
         : "已继续外呼，恢复下发下一条；当前系统电话不会被自动挂断。"
-      : "服务器当前没有进行中的外呼会话。";
-    succeeded = true;
+      : "会话同步异常：操作结果与服务器会话不一致，正在重新同步。";
   } catch (error) {
     dialSessionViewState.acceptError(error);
+    honorSessionRetryAfter(error);
     serviceMessage.textContent =
-      `${dialSessionActionErrorMessage(error, action)} 服务器状态未改变，界面保留上次状态。`;
+      `${dialSessionActionErrorMessage(error, action)} 操作结果未确认，正在重新同步。`;
   } finally {
     dialSessionActionPending = false;
     setBusy(button, false);
     renderDialSessionPanel();
+    if (matched) {
+      focusDialSessionOutcome(action);
+    }
   }
-  if (succeeded) {
-    await refreshStatus();
-  }
+  await refreshStatus({ force: true });
 }
 
 function showPairingScanMessage(message) {
@@ -866,4 +956,6 @@ unpairButton?.addEventListener("click", async () => {
 refreshStatus();
 window.setInterval(refreshStatus, 1_500);
 window.setInterval(updateCallDuration, 1_000);
-window.addEventListener("focus", refreshStatus);
+window.addEventListener("focus", () => {
+  void refreshStatus();
+});

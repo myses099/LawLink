@@ -564,11 +564,19 @@ git commit -m "feat(dialer): expose device-authenticated session controls"
 ## Task 11: Add synchronized pause/resume controls to the mobile UI
 
 **Files:**
+- Modify: `src/server/crm/dialer/sessions.ts`
+- Modify: `android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerApi.kt`
+- Modify: `android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerPlugin.kt`
 - Modify: `src/mobile/dialer/index.html`
 - Modify: `src/mobile/dialer/app.js`
 - Modify: `src/mobile/dialer/styles.css`
-- Modify: `android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerPlugin.kt`
+- Create: `src/mobile/dialer/session-controls.js`
+- Test: `src/tests/app/crm-dialer-api.test.ts`
+- Test: `src/tests/server/crm-dialer-session.test.ts`
 - Test: `src/tests/lib/android-dialer-contract.test.ts`
+- Test: `android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialerApiTest.kt`
+- Test: `android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialerPairingFlowTest.kt`
+- Modify: `docs/plans/2026-12-08-dialer-device-lifecycle-qr-update.md`
 
 **Step 1: Write failing UI contract tests**
 
@@ -593,7 +601,10 @@ Add native plugin methods:
 - `pauseSession()`
 - `resumeSession()`
 
-Refresh session state with the existing 1.5 second status loop.
+Session status returns the authenticated device's `deviceOnline` state.
+Pause only requires a paired device with confirmed server status; resume also
+requires online state and dialing permissions. Refresh device and session with
+one in-flight plus one trailing request in the existing 1.5 second loop.
 
 **Step 4: Confirm GREEN**
 
@@ -602,8 +613,8 @@ Run the same test command.
 **Step 5: Commit**
 
 ```powershell
-git add src/mobile/dialer/index.html src/mobile/dialer/app.js src/mobile/dialer/styles.css android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerPlugin.kt src/tests/lib/android-dialer-contract.test.ts
-git commit -m "feat(dialer): sync pause and resume from mobile app"
+git add src/server/crm/dialer/sessions.ts android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerApi.kt android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerPlugin.kt src/mobile/dialer/index.html src/mobile/dialer/app.js src/mobile/dialer/styles.css src/mobile/dialer/session-controls.js src/tests/app/crm-dialer-api.test.ts src/tests/server/crm-dialer-session.test.ts src/tests/lib/android-dialer-contract.test.ts android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialerApiTest.kt android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialerPairingFlowTest.kt docs/plans/2026-12-08-dialer-device-lifecycle-qr-update.md
+git commit -m "fix(dialer): harden mobile session controls"
 ```
 
 ---

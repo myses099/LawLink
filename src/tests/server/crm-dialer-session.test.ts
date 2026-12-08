@@ -35,6 +35,8 @@ function deviceRow(
     userId,
     revokedAt,
     tokenHash: hashDialDeviceToken(token),
+    lastHeartbeatAt: new Date(),
+    online: true,
     user: dialActor(userId),
   };
 }
@@ -83,6 +85,7 @@ describe("外呼会话状态机", () => {
   });
 
   it("设备会话状态同时按 token 用户和设备读取最新未结束会话", async () => {
+    const now = new Date("2026-12-07T03:00:30.000Z");
     const findSession = vi.fn(async () => ({
       status: "PAUSED",
       pauseReason: "MANUAL_PAUSE",
@@ -94,7 +97,10 @@ describe("外呼会话状态机", () => {
           expect(where).toEqual({
             tokenHash: hashDialDeviceToken(DEVICE_TOKEN),
           });
-          return deviceRow("actor-a");
+          return {
+            ...deviceRow("actor-a"),
+            lastHeartbeatAt: now,
+          };
         }),
       },
       crmDialSession: {
@@ -105,6 +111,7 @@ describe("外呼会话状态机", () => {
     await expect(
       getDeviceDialSessionStatus(db as never, {
         token: DEVICE_TOKEN,
+        now,
       }),
     ).resolves.toEqual({
       session: {
@@ -112,6 +119,7 @@ describe("外呼会话状态机", () => {
         pauseReason: "MANUAL_PAUSE",
         currentCommandId: null,
       },
+      deviceOnline: true,
     });
     expect(findSession).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -129,11 +137,17 @@ describe("外呼会话状态机", () => {
   });
 
   it("设备只按自身 userId + deviceId 查找，他人或旧设备会话不可见", async () => {
+    const now = new Date("2026-12-07T03:00:30.000Z");
     const db = {
       crmDialDevice: {
-        findUnique: vi.fn(async () =>
-          deviceRow("actor-b", null, "device-session-token-b"),
-        ),
+        findUnique: vi.fn(async () => ({
+          ...deviceRow(
+            "actor-b",
+            null,
+            "device-session-token-b",
+          ),
+          lastHeartbeatAt: now,
+        })),
       },
       crmDialSession: {
         findFirst: vi.fn(async ({ where }) => {
@@ -153,14 +167,20 @@ describe("外呼会话状态机", () => {
     await expect(
       getDeviceDialSessionStatus(db as never, {
         token: "device-session-token-b",
+        now,
       }),
-    ).resolves.toEqual({ session: null });
+    ).resolves.toEqual({
+      session: null,
+      deviceOnline: true,
+    });
   });
 
   it("同一销售的新设备不会继承旧设备撤销后的暂停会话", async () => {
+    const now = new Date("2026-12-07T03:00:30.000Z");
     const newDevice = {
       ...deviceRow("actor-a"),
       id: "device-new",
+      lastHeartbeatAt: now,
     };
     const statusDb = {
       crmDialDevice: {
@@ -181,8 +201,12 @@ describe("外呼会话状态机", () => {
     await expect(
       getDeviceDialSessionStatus(statusDb as never, {
         token: DEVICE_TOKEN,
+        now,
       }),
-    ).resolves.toEqual({ session: null });
+    ).resolves.toEqual({
+      session: null,
+      deviceOnline: true,
+    });
 
     const controlFind = vi.fn(async ({ where }) => {
       expect(where).toMatchObject({
@@ -216,6 +240,41 @@ describe("外呼会话状态机", () => {
       ),
     ).resolves.toEqual({ session: null });
     expect(controlFind).toHaveBeenCalledOnce();
+  });
+
+  it("设备状态返回基于心跳计算的 deviceOnline，离线仍可读取会话", async () => {
+    const now = new Date("2026-12-07T03:05:00.000Z");
+    const offlineDevice = {
+      ...deviceRow("actor-a"),
+      lastHeartbeatAt: new Date(now.getTime() - 120_000),
+      online: false,
+    };
+    const db = {
+      crmDialDevice: {
+        findUnique: vi.fn(async () => offlineDevice),
+      },
+      crmDialSession: {
+        findFirst: vi.fn(async () => ({
+          status: "PAUSED_WECHAT",
+          pauseReason: "WECHAT_CONNECTED",
+          currentCommandId: null,
+        })),
+      },
+    };
+
+    await expect(
+      getDeviceDialSessionStatus(db as never, {
+        token: DEVICE_TOKEN,
+        now,
+      }),
+    ).resolves.toEqual({
+      session: {
+        status: "PAUSED_WECHAT",
+        pauseReason: "WECHAT_CONNECTED",
+        currentCommandId: null,
+      },
+      deviceOnline: false,
+    });
   });
 
   it("共享认证 helper 复核 expectedDeviceId，设备不匹配时不查询会话", async () => {

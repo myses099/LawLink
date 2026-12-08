@@ -223,26 +223,60 @@ class DialerApiTest {
     }
 
     @Test
-    fun `解析当前会话状态并保留暂停原因`() {
-        assertNull(
-            parseDialSessionResponse("""{"session":null}"""),
+    fun `解析会话状态响应并贯通 deviceOnline`() {
+        val offline = parseDialSessionStatusResponse(
+            """
+            {
+              "session": null,
+              "deviceOnline": false
+            }
+            """.trimIndent(),
         )
 
-        val paused = parseDialSessionResponse(
+        assertNull(offline.session)
+        assertFalse(offline.deviceOnline)
+
+        val paused = parseDialSessionStatusResponse(
             """
             {
               "session": {
                 "status": "PAUSED_WECHAT",
                 "pauseReason": "WECHAT_CONNECTED",
                 "currentCommandId": "command-1"
+              },
+              "deviceOnline": true
+            }
+            """.trimIndent(),
+        )
+
+        assertEquals("PAUSED_WECHAT", paused.session?.status)
+        assertEquals("WECHAT_CONNECTED", paused.session?.pauseReason)
+        assertEquals("command-1", paused.session?.currentCommandId)
+        assertTrue(paused.deviceOnline)
+
+        assertThrows(DialerApiException::class.java) {
+            parseDialSessionStatusResponse("""{"session":null}""")
+        }
+    }
+
+    @Test
+    fun `控制响应仍解析 session 且无设备在线字段要求`() {
+        assertNull(
+            parseDialSessionResponse("""{"session":null}"""),
+        )
+        val active = parseDialSessionResponse(
+            """
+            {
+              "session": {
+                "status": "ACTIVE",
+                "pauseReason": null,
+                "currentCommandId": null
               }
             }
             """.trimIndent(),
         )
 
-        assertEquals("PAUSED_WECHAT", paused?.status)
-        assertEquals("WECHAT_CONNECTED", paused?.pauseReason)
-        assertEquals("command-1", paused?.currentCommandId)
+        assertEquals("ACTIVE", active?.status)
     }
 
     @Test

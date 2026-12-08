@@ -5,102 +5,209 @@ const SESSION_STATUSES = new Set([
 ]);
 
 const SESSION_ERROR_LABELS = {
-  DEVICE_OFFLINE: "外呼手机当前离线，暂时不能继续。",
+  AUTH_CONFIGURATION_ERROR: "服务端认证配置异常，请检查部署配置。",
+  DEVICE_OFFLINE: "外呼手机当前离线。",
   FORBIDDEN: "当前账号没有外呼会话操作权限。",
   INVALID_DEVICE: "设备凭证无效或已被撤销，请重新绑定。",
   NOT_PAIRED: "尚未绑定设备，不能控制外呼会话。",
+  REQUEST_FAILED: "无法连接外呼服务，请检查网络。",
+  SERVICE_BUSY: "外呼服务繁忙，请稍后重试。",
   SESSION_CONFLICT: "当前通话尚未结束，暂时不能继续下一条。",
-  AUTH_CONFIGURATION_ERROR: "服务端认证配置异常，请检查部署配置。",
+  SESSION_CONTROL_FAILED: "外呼会话操作未完成。",
+  SESSION_STATUS_FAILED: "无法读取外呼会话状态。",
+  SESSION_SYNC_MISMATCH: "操作结果与服务器会话不一致。",
 };
 
-function sessionErrorCode(error) {
-  return (
-    error?.errorCode ||
-    error?.code ||
-    error?.data?.errorCode ||
-    error?.data?.code ||
-    ""
-  );
+function stringValue(value) {
+  return typeof value === "string" && value.trim()
+    ? value.trim()
+    : "";
+}
+
+function finiteNumber(value) {
+  if (
+    value === null ||
+    value === undefined ||
+    value === "" ||
+    typeof value === "boolean"
+  ) {
+    return null;
+  }
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
 }
 
 function sessionErrorMessage(error) {
-  return typeof error?.message === "string" && error.message
-    ? error.message
-    : "外呼会话请求失败。";
+  return stringValue(error?.message) || "外呼会话请求失败。";
 }
 
 function normalizedSession(session) {
   if (!session || typeof session !== "object") return null;
-  const status =
-    typeof session.status === "string"
-      ? session.status.trim().toUpperCase()
-      : "";
+  const status = stringValue(session.status).toUpperCase();
   if (!SESSION_STATUSES.has(status)) return null;
   return {
     status,
-    pauseReason:
-      typeof session.pauseReason === "string" &&
-      session.pauseReason.trim()
-        ? session.pauseReason.trim()
-        : null,
-    currentCommandId:
-      typeof session.currentCommandId === "string" &&
-      session.currentCommandId.trim()
-        ? session.currentCommandId.trim()
-        : null,
+    pauseReason: stringValue(session.pauseReason) || null,
+    currentCommandId: stringValue(session.currentCommandId) || null,
   };
 }
 
-function normalizedError(error) {
+export function normalizeDialSessionError(error) {
   if (!error) return null;
+  const data =
+    error.data && typeof error.data === "object" ? error.data : {};
+  const dataRetryable =
+    typeof data.retryable === "boolean" ? data.retryable : null;
+  const dataStatusCode = finiteNumber(data.statusCode);
+  const dataRetryAfterMillis = finiteNumber(data.retryAfterMillis);
   return {
-    code: sessionErrorCode(error),
-    message: sessionErrorMessage(error),
-    retryable: error?.retryable === true,
+    code:
+      stringValue(data.errorCode) ||
+      stringValue(data.code) ||
+      stringValue(error.errorCode) ||
+      stringValue(error.code),
+    message: stringValue(data.message) || sessionErrorMessage(error),
+    retryable:
+      dataRetryable ??
+      (typeof error.retryable === "boolean" ? error.retryable : false),
     statusCode:
-      typeof error?.statusCode === "number" ? error.statusCode : null,
+      dataStatusCode ?? finiteNumber(error.statusCode),
+    retryAfterMillis:
+      dataRetryAfterMillis ??
+      finiteNumber(error.retryAfterMillis),
   };
+}
+
+function expectedStatusForAction(action) {
+  if (action === "pause") return "PAUSED";
+  if (action === "resume") return "ACTIVE";
+  return null;
+}
+
+export function sessionControlMatchesAction(action, session) {
+  const current = normalizedSession(session);
+  const expected = expectedStatusForAction(action);
+  return Boolean(current && expected && current.status === expected);
 }
 
 export function createDialSessionViewState() {
   let session = null;
+  let deviceOnline = null;
+  let statusConfirmed = false;
   let error = null;
+
   return {
     get session() {
       return session;
+    },
+    get deviceOnline() {
+      return deviceOnline;
+    },
+    get statusConfirmed() {
+      return statusConfirmed;
     },
     get error() {
       return error;
     },
     reset() {
       session = null;
+      deviceOnline = null;
+      statusConfirmed = false;
       error = null;
     },
-    acceptSession(nextSession) {
-      session = normalizedSession(nextSession);
+    acceptStatus(status) {
+      session = normalizedSession(status?.session);
+      deviceOnline =
+        typeof status?.deviceOnline === "boolean"
+          ? status.deviceOnline
+          : null;
+      statusConfirmed = deviceOnline !== null;
       error = null;
       return session;
     },
     acceptError(nextError) {
-      error = normalizedError(nextError);
+      error = normalizeDialSessionError(nextError);
       return session;
+    },
+    acceptControlResult(action, result) {
+      const nextSession = normalizedSession(result?.session);
+      const expectedStatus = expectedStatusForAction(action);
+      if (
+        !nextSession ||
+        !expectedStatus ||
+        nextSession.status !== expectedStatus
+      ) {
+        error = normalizeDialSessionError({
+          message: "操作结果与服务器会话不一致",
+          code: "SESSION_SYNC_MISMATCH",
+          data: {
+            errorCode: "SESSION_SYNC_MISMATCH",
+            retryable: true,
+          },
+        });
+        return {
+          matched: false,
+          expectedStatus,
+          session: nextSession,
+        };
+      }
+      session = nextSession;
+      statusConfirmed = true;
+      error = null;
+      return {
+        matched: true,
+        expectedStatus,
+        session: nextSession,
+      };
     },
   };
 }
 
-export function createLatestRequestGate() {
-  let latest = 0;
+export function createMergedRefreshCoordinator({
+  refresh,
+  onBusyChange = () => undefined,
+}) {
+  let epoch = 0;
+  let inFlight = null;
+  let trailing = false;
+
+  function isCurrent(token) {
+    return token === epoch;
+  }
+
+  async function drain() {
+    onBusyChange(true);
+    try {
+      do {
+        trailing = false;
+        const token = epoch;
+        if (isCurrent(token)) {
+          await refresh(token);
+        }
+      } while (trailing);
+    } finally {
+      inFlight = null;
+      onBusyChange(false);
+    }
+  }
+
   return {
-    begin() {
-      latest += 1;
-      return latest;
+    schedule() {
+      epoch += 1;
+      if (inFlight) {
+        trailing = true;
+        return inFlight;
+      }
+      inFlight = drain();
+      return inFlight;
     },
     invalidate() {
-      latest += 1;
-      return latest;
+      epoch += 1;
+      return epoch;
     },
-    isCurrent(token) {
-      return token === latest;
+    isCurrent,
+    get busy() {
+      return Boolean(inFlight);
     },
   };
 }
@@ -141,31 +248,36 @@ function deviceBlockedHint(deviceStatus) {
   if (!deviceStatus.paired) {
     return "设备尚未绑定，请先完成扫码绑定。";
   }
-  if (
-    deviceStatus.permissionsGranted === false ||
-    deviceStatus.backgroundDialGranted === false ||
-    deviceStatus.backgroundActivityGranted === false
-  ) {
-    return "电话、通知或后台拨号权限尚未就绪，暂不能控制外呼会话。";
-  }
   return "";
+}
+
+function dialingPermissionsReady(deviceStatus) {
+  return Boolean(
+    deviceStatus?.permissionsGranted === true &&
+      deviceStatus?.backgroundDialGranted === true &&
+      deviceStatus?.backgroundActivityGranted !== false,
+  );
 }
 
 function sessionErrorHint(error) {
   if (!error) return "";
   const specific = SESSION_ERROR_LABELS[error.code] || error.message;
-  return `${specific} 界面保留上次状态，稍后将自动刷新服务器状态。`;
+  return `${specific} 界面保留上次状态，正在重新同步。`;
 }
 
 export function renderDialSessionControls({
   deviceStatus,
+  deviceOnline,
+  statusConfirmed,
   session,
   sessionError,
   actionPending = false,
 }) {
   const current = normalizedSession(session);
-  const error = normalizedError(sessionError);
+  const error = normalizeDialSessionError(sessionError);
   const blockedHint = deviceBlockedHint(deviceStatus);
+  const onlineKnown = typeof deviceOnline === "boolean";
+  const confirmed = statusConfirmed === true && onlineKnown;
   const action =
     current?.status === "ACTIVE"
       ? "pause"
@@ -174,22 +286,53 @@ export function renderDialSessionControls({
             current.status === "PAUSED_WECHAT")
         ? "resume"
         : null;
-  const controlDisabled =
-    actionPending || Boolean(error) || Boolean(blockedHint);
+  const baseBlocked =
+    actionPending ||
+    Boolean(error) ||
+    Boolean(blockedHint) ||
+    !confirmed;
+  const pauseDisabled = action !== "pause" || baseBlocked;
+  const resumeDisabled =
+    action !== "resume" ||
+    baseBlocked ||
+    deviceOnline !== true ||
+    !dialingPermissionsReady(deviceStatus);
+  const offlineHint =
+    deviceOnline === false
+      ? action === "pause"
+        ? "外呼手机当前离线；暂停仍可用于停止下发下一条，不会挂断当前系统电话。"
+        : "外呼手机当前离线，暂时不能继续。"
+      : "";
+  const permissionHint =
+    action === "resume" &&
+    deviceOnline === true &&
+    !dialingPermissionsReady(deviceStatus)
+      ? "电话、通知或后台拨号权限尚未就绪，暂时不能继续。"
+      : "";
+  const confirmationHint =
+    !confirmed && !blockedHint
+      ? "正在确认服务器会话状态，暂不能控制外呼。"
+      : "";
   const hint =
     (error && sessionErrorHint(error)) ||
     blockedHint ||
+    confirmationHint ||
+    offlineHint ||
+    permissionHint ||
     (action === "pause"
       ? "暂停只停止下发下一条，不会挂断当前系统电话。"
       : action === "resume"
         ? "继续只恢复下发下一条，不会自动拨号或挂断当前系统电话。"
         : "暂无外呼会话；会话开始后可在这里暂停或继续。");
   let state = action || "idle";
-  if (blockedHint) state = "blocked";
   if (error?.code === "DEVICE_OFFLINE" || error?.retryable) {
     state = "offline";
   } else if (error) {
     state = "blocked";
+  } else if (blockedHint) {
+    state = "blocked";
+  } else if (!confirmed || deviceOnline === false) {
+    state = "offline";
   }
 
   return {
@@ -198,24 +341,27 @@ export function renderDialSessionControls({
     detail: pauseReasonLabel(current),
     hint,
     action,
+    offline: deviceOnline === false,
+    statusConfirmed: confirmed,
     pause: {
       hidden: action !== "pause",
-      disabled: action !== "pause" || controlDisabled,
+      disabled: pauseDisabled,
     },
     resume: {
       hidden: action !== "resume",
-      disabled: action !== "resume" || controlDisabled,
+      disabled: resumeDisabled,
     },
   };
 }
 
 export function dialSessionActionErrorMessage(error, action) {
-  const code = sessionErrorCode(error);
+  const normalized = normalizeDialSessionError(error);
+  const code = normalized?.code || "";
   return (
     SESSION_ERROR_LABELS[code] ||
-    sessionErrorMessage(error) ||
+    normalized?.message ||
     (action === "pause"
-      ? "暂停外呼失败，服务器状态未改变。"
-      : "继续外呼失败，服务器状态未改变。")
+      ? "暂停外呼请求失败。"
+      : "继续外呼请求失败。")
   );
 }

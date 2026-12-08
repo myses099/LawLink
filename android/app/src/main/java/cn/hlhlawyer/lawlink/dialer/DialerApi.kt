@@ -62,6 +62,11 @@ data class DialSessionSummary(
     val currentCommandId: String?,
 )
 
+data class DialSessionStatus(
+    val session: DialSessionSummary?,
+    val deviceOnline: Boolean,
+)
+
 class DialerApiException(
     message: String,
     val statusCode: Int? = null,
@@ -157,6 +162,28 @@ internal fun parseDialSessionResponse(
             .takeIf(String::isNotBlank),
         currentCommandId = session.optString("currentCommandId")
             .takeIf(String::isNotBlank),
+    )
+}
+
+internal fun parseDialSessionStatusResponse(
+    body: String,
+): DialSessionStatus {
+    if (body.isBlank()) {
+        throw DialerApiException("外呼会话服务返回空响应")
+    }
+    val response = runCatching { JSONObject(body) }
+        .getOrElse {
+            throw DialerApiException("外呼会话状态响应格式无效")
+        }
+    if (
+        !response.has("deviceOnline") ||
+        response.opt("deviceOnline") !is Boolean
+    ) {
+        throw DialerApiException("外呼会话状态响应缺少 deviceOnline")
+    }
+    return DialSessionStatus(
+        session = parseDialSessionResponse(body),
+        deviceOnline = response.getBoolean("deviceOnline"),
     )
 }
 
@@ -303,14 +330,14 @@ class DialerApi(serverUrl: String) {
 
     fun sessionStatus(
         credentials: DeviceCredentials,
-    ): DialSessionSummary? {
+    ): DialSessionStatus {
         val spec = buildSessionStatusRequestSpec(credentials)
         val body = request(
             method = spec.method,
             path = spec.path,
             token = spec.token,
         )
-        return parseDialSessionResponse(body)
+        return parseDialSessionStatusResponse(body)
     }
 
     fun pauseSession(

@@ -143,6 +143,7 @@ describe("外呼设备与指令 API", () => {
     };
     mocks.getDeviceDialSessionStatus.mockResolvedValue({
       session,
+      deviceOnline: false,
     });
     const request = new Request(
       "https://firm.test/api/dialer/session/status",
@@ -156,7 +157,10 @@ describe("外呼设备与指令 API", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toContain("no-store");
     expect(response.headers.get("x-request-id")).toMatch(UUID_PATTERN);
-    await expect(response.json()).resolves.toEqual({ session });
+    await expect(response.json()).resolves.toEqual({
+      session,
+      deviceOnline: false,
+    });
     expect(mocks.getDeviceDialSessionStatus).toHaveBeenCalledWith(
       mocks.prisma,
       { token: TOKEN },
@@ -166,6 +170,7 @@ describe("外呼设备与指令 API", () => {
   it("会话状态对无会话返回 null，并统一处理缺少或无效设备凭证", async () => {
     mocks.getDeviceDialSessionStatus.mockResolvedValue({
       session: null,
+      deviceOnline: true,
     });
     const empty = await getSessionStatus(
       new Request("https://firm.test/api/dialer/session/status", {
@@ -173,7 +178,10 @@ describe("外呼设备与指令 API", () => {
       }),
     );
     expect(empty.status).toBe(200);
-    await expect(empty.json()).resolves.toEqual({ session: null });
+    await expect(empty.json()).resolves.toEqual({
+      session: null,
+      deviceOnline: true,
+    });
 
     const missing = await getSessionStatus(
       new Request("https://firm.test/api/dialer/session/status"),

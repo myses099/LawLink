@@ -176,6 +176,11 @@ h2 {
   color: #8d2f27;
 }
 
+.dial-session h2:focus-visible {
+  outline: 3px solid rgb(255 255 255 / 38%);
+  outline-offset: 4px;
+}
+
 .session-actions {
   display: grid;
   gap: 8px;

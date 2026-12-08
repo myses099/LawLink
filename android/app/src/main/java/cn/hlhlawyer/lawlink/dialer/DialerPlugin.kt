@@ -168,6 +168,13 @@ internal fun dialSessionResponseData(
     return payload
 }
 
+internal fun dialSessionStatusData(
+    status: DialSessionStatus,
+): JSObject {
+    return dialSessionResponseData(status.session)
+        .put("deviceOnline", status.deviceOnline)
+}
+
 internal fun shouldClearPairingAfterRevokeFailure(
     error: Exception,
 ): Boolean {
@@ -800,8 +807,10 @@ class DialerPlugin : Plugin() {
             fallbackCode = "SESSION_STATUS_FAILED",
             fallbackMessage = "读取外呼会话失败",
         ) { credentials ->
-            DialerApi(credentials.serverUrl)
-                .sessionStatus(credentials)
+            dialSessionStatusData(
+                DialerApi(credentials.serverUrl)
+                    .sessionStatus(credentials),
+            )
         }
     }
 
@@ -812,8 +821,10 @@ class DialerPlugin : Plugin() {
             fallbackCode = "SESSION_CONTROL_FAILED",
             fallbackMessage = "暂停外呼会话失败",
         ) { credentials ->
-            DialerApi(credentials.serverUrl)
-                .pauseSession(credentials)
+            dialSessionResponseData(
+                DialerApi(credentials.serverUrl)
+                    .pauseSession(credentials),
+            )
         }
     }
 
@@ -824,8 +835,10 @@ class DialerPlugin : Plugin() {
             fallbackCode = "SESSION_CONTROL_FAILED",
             fallbackMessage = "继续外呼会话失败",
         ) { credentials ->
-            DialerApi(credentials.serverUrl)
-                .resumeSession(credentials)
+            dialSessionResponseData(
+                DialerApi(credentials.serverUrl)
+                    .resumeSession(credentials),
+            )
         }
     }
 
@@ -1101,7 +1114,7 @@ class DialerPlugin : Plugin() {
         call: PluginCall,
         fallbackCode: String,
         fallbackMessage: String,
-        request: (DeviceCredentials) -> DialSessionSummary?,
+        request: (DeviceCredentials) -> JSObject,
     ) {
         executor.execute {
             val credentials = try {
@@ -1134,9 +1147,7 @@ class DialerPlugin : Plugin() {
                 return@execute
             }
             try {
-                call.resolve(
-                    dialSessionResponseData(request(credentials)),
-                )
+                call.resolve(request(credentials))
             } catch (error: Exception) {
                 val failure = sessionFailureFrom(
                     error = error,

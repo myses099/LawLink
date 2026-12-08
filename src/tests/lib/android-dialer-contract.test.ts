@@ -8,7 +8,9 @@ import {
 } from "../../mobile/dialer/pairing-scan.js";
 import {
   createDialSessionViewState,
-  createLatestRequestGate,
+  createMergedRefreshCoordinator,
+  dialSessionActionErrorMessage,
+  normalizeDialSessionError,
   renderDialSessionControls,
 } from "../../mobile/dialer/session-controls.js";
 
@@ -188,6 +190,7 @@ describe("Android 外呼终端工程契约", () => {
     expect(api).toContain("fun resumeSession(");
     expect(api).toContain("/api/dialer/session/status");
     expect(api).toContain("/api/dialer/session/control");
+    expect(api).toContain("deviceOnline");
     expect(service).toContain("activeCommandId.set(command.id)");
     const plugin = read(
       "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerPlugin.kt",
@@ -201,6 +204,8 @@ describe("Android 外呼终端工程契约", () => {
     expect(plugin).toContain("sessionStatus(credentials)");
     expect(plugin).toContain("pauseSession(credentials)");
     expect(plugin).toContain("resumeSession(credentials)");
+    expect(plugin).toContain("dialSessionStatusData(");
+    expect(plugin).toContain("deviceOnline");
     for (const forbiddenInput of [
       'call.getString("userId")',
       'call.getString("sessionId")',
@@ -255,8 +260,20 @@ describe("Android 外呼终端工程契约", () => {
     expect(mobileApp).toContain("sessionStatus()");
     expect(mobileApp).toContain("pauseSession()");
     expect(mobileApp).toContain("resumeSession()");
+    expect(mobileApp).toContain("deviceOnline");
+    expect(mobileApp).toContain("acceptStatus(");
+    expect(mobileApp).toContain("acceptControlResult(");
     expect(mobileApp).toContain("Promise.allSettled(");
-    expect(mobileApp).toContain("createLatestRequestGate()");
+    expect(mobileApp).toContain("createMergedRefreshCoordinator(");
+    expect(mobileApp).toContain(
+      "if (!sessionRefreshCoordinator.isCurrent(requestToken))",
+    );
+    expect(mobileApp).toContain(
+      "操作结果未确认，正在重新同步",
+    );
+    expect(mobileApp).not.toContain("服务器状态未改变");
+    expect(mobileApp).toContain("focusDialSessionOutcome(");
+    expect(mobileApp).toContain("aria-busy");
     expect(mobileApp).toContain("window.setInterval(refreshStatus, 1_500)");
     expect(mobileApp).toContain("USER_ALREADY_HAS_DEVICE");
     expect(mobileApp).toContain("DEVICE_ALREADY_BOUND");
@@ -275,6 +292,8 @@ describe("Android 外呼终端工程契约", () => {
       'id="resume-session-button"',
       'id="dial-session-status"',
       'id="dial-session-hint"',
+      'aria-live="polite"',
+      'aria-busy="true"',
       "本地存储失败，服务器设备撤销待处理",
       "无法恢复时到电脑后台撤销本设备",
       "手机无法自动恢复",
@@ -390,6 +409,8 @@ describe("Android 外呼终端工程契约", () => {
 
     const active = renderDialSessionControls({
       deviceStatus,
+      deviceOnline: true,
+      statusConfirmed: true,
       session: {
         status: "ACTIVE",
         pauseReason: null,
@@ -404,6 +425,8 @@ describe("Android 外呼终端工程契约", () => {
     for (const status of ["PAUSED", "PAUSED_WECHAT"]) {
       const paused = renderDialSessionControls({
         deviceStatus,
+        deviceOnline: true,
+        statusConfirmed: true,
         session: {
           status,
           pauseReason:
@@ -423,23 +446,91 @@ describe("Android 外呼终端工程契约", () => {
 
     const idle = renderDialSessionControls({
       deviceStatus,
+      deviceOnline: true,
+      statusConfirmed: true,
       session: null,
     });
     expect(idle.action).toBeNull();
     expect(idle.hint).toContain("暂无外呼会话");
   });
 
+  it("Capacitor 会话错误优先读取 data 层级并映射断网、离线与服务繁忙", () => {
+    const network = normalizeDialSessionError({
+      message: "无法连接外呼服务",
+      code: "SESSION_STATUS_FAILED",
+      data: {
+        errorCode: "REQUEST_FAILED",
+        retryable: true,
+        statusCode: 0,
+        retryAfterMillis: 1_500,
+      },
+    });
+    const offline = normalizeDialSessionError({
+      message: "外呼手机离线",
+      code: "SESSION_CONTROL_FAILED",
+      data: {
+        errorCode: "DEVICE_OFFLINE",
+        retryable: true,
+        statusCode: 409,
+        retryAfterMillis: 2_000,
+      },
+    });
+    const busy = normalizeDialSessionError({
+      message: "服务繁忙",
+      code: "SESSION_STATUS_FAILED",
+      data: {
+        errorCode: "SERVICE_BUSY",
+        retryable: true,
+        statusCode: 503,
+        retryAfterMillis: 3_000,
+      },
+    });
+
+    expect(network).toMatchObject({
+      code: "REQUEST_FAILED",
+      retryable: true,
+      statusCode: 0,
+      retryAfterMillis: 1_500,
+    });
+    expect(offline).toMatchObject({
+      code: "DEVICE_OFFLINE",
+      retryable: true,
+      statusCode: 409,
+    });
+    expect(busy.code).toBe("SERVICE_BUSY");
+    expect(dialSessionActionErrorMessage(offline, "resume")).toContain(
+      "离线",
+    );
+    expect(dialSessionActionErrorMessage(busy, "resume")).toContain(
+      "繁忙",
+    );
+  });
+
   it("会话操作失败保留服务器旧状态并禁用按钮", () => {
     const state = createDialSessionViewState();
-    state.acceptSession({
-      status: "PAUSED_WECHAT",
-      pauseReason: "WECHAT_CONNECTED",
-      currentCommandId: null,
+    state.acceptStatus({
+      session: {
+        status: "PAUSED_WECHAT",
+        pauseReason: "WECHAT_CONNECTED",
+        currentCommandId: null,
+      },
+      deviceOnline: true,
     });
     state.acceptError({
       message: "无法连接外呼服务",
-      retryable: true,
-      errorCode: "REQUEST_FAILED",
+      code: "SESSION_STATUS_FAILED",
+      data: {
+        errorCode: "REQUEST_FAILED",
+        retryable: true,
+      },
+    });
+    state.acceptError({
+      message: "重新同步仍失败",
+      code: "SESSION_STATUS_FAILED",
+      data: {
+        errorCode: "SERVICE_BUSY",
+        retryable: true,
+      },
     });
 
     expect(state.session?.status).toBe("PAUSED_WECHAT");
@@ -451,6 +542,8 @@ describe("Android 外呼终端工程契约", () => {
         backgroundDialGranted: true,
         backgroundActivityGranted: true,
       },
+      deviceOnline: state.deviceOnline,
+      statusConfirmed: state.statusConfirmed,
       session: state.session,
       sessionError: state.error,
     });
@@ -459,44 +552,215 @@ describe("Android 外呼终端工程契约", () => {
     expect(view.hint).toContain("保留上次状态");
   });
 
-  it("会话控制对未绑定、权限缺失与本地状态错误安全禁用", () => {
+  it("控制成功必须与动作目标状态一致，不一致保留旧状态并标记同步异常", () => {
+    const state = createDialSessionViewState();
+    state.acceptStatus({
+      session: {
+        status: "ACTIVE",
+        pauseReason: null,
+        currentCommandId: "command-1",
+      },
+      deviceOnline: true,
+    });
+    const pauseMatched = state.acceptControlResult("pause", {
+      session: {
+        status: "PAUSED",
+        pauseReason: "MANUAL_PAUSE",
+        currentCommandId: null,
+      },
+    });
+    expect(pauseMatched.matched).toBe(true);
+    expect(state.session?.status).toBe("PAUSED");
+
+    state.acceptStatus({
+      session: {
+        status: "PAUSED_WECHAT",
+        pauseReason: "WECHAT_CONNECTED",
+        currentCommandId: null,
+      },
+      deviceOnline: true,
+    });
+
+    const matched = state.acceptControlResult("resume", {
+      session: {
+        status: "ACTIVE",
+        pauseReason: null,
+        currentCommandId: null,
+      },
+    });
+    expect(matched.matched).toBe(true);
+    expect(state.session?.status).toBe("ACTIVE");
+
+    state.acceptStatus({
+      session: {
+        status: "PAUSED",
+        pauseReason: "MANUAL_PAUSE",
+        currentCommandId: null,
+      },
+      deviceOnline: true,
+    });
+    const mismatched = state.acceptControlResult("resume", {
+      session: {
+        status: "PAUSED_WECHAT",
+        pauseReason: "WECHAT_CONNECTED",
+        currentCommandId: null,
+      },
+    });
+    expect(mismatched.matched).toBe(false);
+    expect(state.session?.status).toBe("PAUSED");
+    expect(state.error?.code).toBe("SESSION_SYNC_MISMATCH");
+  });
+
+  it("设备离线提示不会被后续成功轮询清除", () => {
+    const state = createDialSessionViewState();
+    state.acceptStatus({
+      session: {
+        status: "PAUSED",
+        pauseReason: "MANUAL_PAUSE",
+        currentCommandId: null,
+      },
+      deviceOnline: false,
+    });
+    state.acceptError({
+      message: "服务繁忙",
+      code: "SESSION_STATUS_FAILED",
+      data: { errorCode: "SERVICE_BUSY", retryable: true },
+    });
+    state.acceptStatus({
+      session: {
+        status: "PAUSED",
+        pauseReason: "MANUAL_PAUSE",
+        currentCommandId: null,
+      },
+      deviceOnline: false,
+    });
+
+    const view = renderDialSessionControls({
+      deviceStatus: {
+        localStateAvailable: true,
+        paired: true,
+        permissionsGranted: true,
+        backgroundDialGranted: true,
+        backgroundActivityGranted: true,
+      },
+      deviceOnline: state.deviceOnline,
+      statusConfirmed: state.statusConfirmed,
+      session: state.session,
+      sessionError: state.error,
+    });
+    expect(state.deviceOnline).toBe(false);
+    expect(view.state).toBe("offline");
+    expect(view.resume.disabled).toBe(true);
+    expect(view.hint).toContain("离线");
+  });
+
+  it("ACTIVE 离线或权限缺失仍可暂停；继续要求在线和拨号权限", () => {
     const activeSession = {
       status: "ACTIVE",
       pauseReason: null,
       currentCommandId: "command-1",
     };
-    for (const deviceStatus of [
-      {
-        localStateAvailable: true,
-        paired: false,
+    const missingPermissions = {
+      localStateAvailable: true,
+      paired: true,
+      permissionsGranted: false,
+      backgroundDialGranted: false,
+      backgroundActivityGranted: false,
+    };
+    const activeOffline = renderDialSessionControls({
+      deviceStatus: missingPermissions,
+      deviceOnline: false,
+      statusConfirmed: true,
+      session: activeSession,
+    });
+    expect(activeOffline.pause.disabled).toBe(false);
+    expect(activeOffline.hint).toContain("离线");
+
+    const pausedSession = {
+      status: "PAUSED_WECHAT",
+      pauseReason: "WECHAT_CONNECTED",
+      currentCommandId: null,
+    };
+    const pausedMissingPermissions = renderDialSessionControls({
+      deviceStatus: missingPermissions,
+      deviceOnline: true,
+      statusConfirmed: true,
+      session: pausedSession,
+    });
+    expect(pausedMissingPermissions.resume.disabled).toBe(true);
+    expect(pausedMissingPermissions.hint).toContain("权限");
+
+    const pausedOffline = renderDialSessionControls({
+      deviceStatus: {
+        ...missingPermissions,
         permissionsGranted: true,
         backgroundDialGranted: true,
         backgroundActivityGranted: true,
       },
-      {
-        localStateAvailable: true,
-        paired: true,
-        permissionsGranted: false,
-        backgroundDialGranted: true,
-        backgroundActivityGranted: true,
-      },
-      {
-        localStateAvailable: true,
-        paired: true,
-        permissionsGranted: true,
-        backgroundDialGranted: false,
-        backgroundActivityGranted: true,
-      },
-      {
-        localStateAvailable: false,
-        paired: false,
+      deviceOnline: false,
+      statusConfirmed: true,
+      session: pausedSession,
+    });
+    expect(pausedOffline.resume.disabled).toBe(true);
+    expect(pausedOffline.hint).toContain("离线");
+
+    const pausedReady = renderDialSessionControls({
+      deviceStatus: {
+        ...missingPermissions,
         permissionsGranted: true,
         backgroundDialGranted: true,
         backgroundActivityGranted: true,
+      },
+      deviceOnline: true,
+      statusConfirmed: true,
+      session: pausedSession,
+    });
+    expect(pausedReady.resume.disabled).toBe(false);
+  });
+
+  it("未配对、本地状态错误和 status 未确认时安全禁用", () => {
+    const activeSession = {
+      status: "ACTIVE",
+      pauseReason: null,
+      currentCommandId: "command-1",
+    };
+    for (const input of [
+      {
+        deviceStatus: {
+          localStateAvailable: true,
+          paired: false,
+          permissionsGranted: true,
+          backgroundDialGranted: true,
+          backgroundActivityGranted: true,
+        },
+        deviceOnline: true,
+        statusConfirmed: true,
+      },
+      {
+        deviceStatus: {
+          localStateAvailable: false,
+          paired: false,
+          permissionsGranted: true,
+          backgroundDialGranted: true,
+          backgroundActivityGranted: true,
+        },
+        deviceOnline: null,
+        statusConfirmed: false,
+      },
+      {
+        deviceStatus: {
+          localStateAvailable: true,
+          paired: true,
+          permissionsGranted: true,
+          backgroundDialGranted: true,
+          backgroundActivityGranted: true,
+        },
+        deviceOnline: null,
+        statusConfirmed: false,
       },
     ]) {
       const view = renderDialSessionControls({
-        deviceStatus,
+        ...input,
         session: activeSession,
       });
       expect(view.pause.disabled).toBe(true);
@@ -505,21 +769,37 @@ describe("Android 外呼终端工程契约", () => {
     }
   });
 
-  it("较新的会话轮询会使旧响应失效且不重入覆盖", async () => {
-    const gate = createLatestRequestGate();
-    const older = gate.begin();
-    const newer = gate.begin();
-    let applied = "";
-
-    await Promise.resolve().then(() => {
-      if (gate.isCurrent(older)) applied = "older";
+  it("合并轮询只保留一个 in-flight 和一个 trailing 刷新", async () => {
+    const requests: number[] = [];
+    const applied: string[] = [];
+    let releaseFirst: () => void = () => undefined;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
     });
-    await Promise.resolve().then(() => {
-      if (gate.isCurrent(newer)) applied = "newer";
+    const coordinator = createMergedRefreshCoordinator({
+      refresh: async (token: number) => {
+        requests.push(token);
+        if (requests.length === 1) {
+          await firstGate;
+          applied.push("old");
+          return;
+        }
+        applied.push("latest");
+      },
     });
 
-    expect(applied).toBe("newer");
-    expect(gate.isCurrent(older)).toBe(false);
+    const first = coordinator.schedule();
+    const second = coordinator.schedule();
+    const third = coordinator.schedule();
+    await Promise.resolve();
+    expect(requests).toEqual([1]);
+
+    releaseFirst();
+    await Promise.all([first, second, third]);
+
+    expect(requests).toHaveLength(2);
+    expect(requests).toEqual([1, 3]);
+    expect(applied.at(-1)).toBe("latest");
   });
 
   it("扫码绑定使用本地 ML Kit 相机流并完整清理扫描状态", () => {

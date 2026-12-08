@@ -203,9 +203,10 @@ export async function resolveAuthenticatedDialSessionActor(
     now?: Date;
   },
 ) {
+  const now = input.now ?? new Date();
   const device = await authenticateDialDeviceByToken(db, {
     token: input.token,
-    now: input.now,
+    now,
   });
   if (
     input.expectedDeviceId &&
@@ -216,6 +217,7 @@ export async function resolveAuthenticatedDialSessionActor(
   return {
     deviceId: device.id,
     userId: device.userId,
+    deviceOnline: isDeviceOnline(device.lastHeartbeatAt, now),
   };
 }
 
@@ -223,11 +225,15 @@ export async function getDeviceDialSessionStatus(
   db: DialerDatabase,
   input: {
     token: string;
+    now?: Date;
   },
 ) {
   const actor = await resolveAuthenticatedDialSessionActor(
     db,
-    { token: input.token },
+    {
+      token: input.token,
+      now: input.now,
+    },
   );
   const session = await db.crmDialSession.findFirst({
     where: openDeviceSessionWhere(actor),
@@ -236,6 +242,7 @@ export async function getDeviceDialSessionStatus(
   });
   return {
     session: session ? toDeviceSessionSummary(session) : null,
+    deviceOnline: actor.deviceOnline,
   };
 }
 

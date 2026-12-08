@@ -161,6 +161,26 @@ class DialerPairingFlowTest {
     }
 
     @Test
+    fun `会话状态插件数据保留 deviceOnline`() {
+        val payload = dialSessionStatusData(
+            DialSessionStatus(
+                session = DialSessionSummary(
+                    status = "PAUSED",
+                    pauseReason = "MANUAL_PAUSE",
+                    currentCommandId = null,
+                ),
+                deviceOnline = false,
+            ),
+        )
+
+        assertFalse(payload.getBoolean("deviceOnline"))
+        assertEquals(
+            "PAUSED",
+            payload.getJSONObject("session").getString("status"),
+        )
+    }
+
+    @Test
     fun `普通网络错误仍使用稳定的 PAIR_FAILED`() {
         val failure = pairingFailureFrom(
             DialerApiException(
