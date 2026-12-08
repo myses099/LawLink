@@ -510,14 +510,52 @@ describe("CRM Prisma 契约", () => {
     ]);
   });
 
-  it("拨号设备声明设备身份、撤销原因和法定代表人快照字段", async () => {
-    const schema = await fs.readFile(
-      path.join(process.cwd(), "prisma/schema.prisma"),
+  it("拨号设备身份字段属于正确模型、类型为 String 且可空", () => {
+    expect(field("CrmDialDevice", "fingerprintHash")).toMatchObject({
+      type: "String",
+      isRequired: false,
+    });
+    expect(field("CrmDialDevice", "revocationReason")).toMatchObject({
+      type: "String",
+      isRequired: false,
+    });
+    expect(
+      field("CrmDialCommand", "legalRepresentativeSnapshot"),
+    ).toMatchObject({
+      type: "String",
+      isRequired: false,
+    });
+  });
+
+  it("拨号设备身份迁移声明列类型并限制锁等待", async () => {
+    const migration = await fs.readFile(
+      path.join(
+        process.cwd(),
+        "prisma/migrations/20261208180000_crm_dial_device_identity/migration.sql",
+      ),
       "utf8",
     );
+    const statements = migration
+      .split(";")
+      .map((statement) => statement.trim())
+      .filter(Boolean);
 
-    expect(schema).toContain("fingerprintHash");
-    expect(schema).toContain("revocationReason");
-    expect(schema).toContain("legalRepresentativeSnapshot");
+    expect(statements[0]).toBe("SET lock_timeout = '5s'");
+    expect(statements[statements.length - 1]).toBe("RESET lock_timeout");
+
+    const deviceAlter = statements.find((statement) =>
+      statement.startsWith('ALTER TABLE "CrmDialDevice"'),
+    );
+    expect(deviceAlter).toContain(
+      'ADD COLUMN "fingerprintHash" VARCHAR(64)',
+    );
+    expect(deviceAlter).toContain('ADD COLUMN "revocationReason" TEXT');
+
+    const commandAlter = statements.find((statement) =>
+      statement.startsWith('ALTER TABLE "CrmDialCommand"'),
+    );
+    expect(commandAlter).toContain(
+      'ADD COLUMN "legalRepresentativeSnapshot" TEXT',
+    );
   });
 });
