@@ -1194,8 +1194,28 @@ describe("外呼会话状态机", () => {
     expect(update).toHaveBeenCalledOnce();
   });
 
-  it("同一销售不能在第二台设备另开外呼会话", async () => {
-    const create = vi.fn();
+  it("新设备启动会话只检查自身设备，不被旧设备暂停会话阻塞", async () => {
+    const oldPaused = sessionRow({
+      id: "session-old",
+      deviceId: "device-a",
+      status: "PAUSED",
+      pauseReason: "DEVICE_REVOKED",
+    });
+    const created = sessionRow({
+      id: "session-new",
+      deviceId: "device-b",
+      status: "ACTIVE",
+    });
+    const findFirst = vi.fn(async ({ where }) => {
+      if (
+        !where.deviceId ||
+        where.deviceId === oldPaused.deviceId
+      ) {
+        return oldPaused;
+      }
+      return null;
+    });
+    const create = vi.fn(async () => created);
     const tx = {
       $executeRaw: async () => 1,
       user: {
@@ -1216,22 +1236,12 @@ describe("外呼会话状态机", () => {
         }),
       },
       crmDialSession: {
-        findFirst: async () => ({
-          id: "session-a",
-          deviceId: "device-a",
-          status: "ACTIVE",
-          pauseReason: null,
-          processedCount: 0,
-          connectedCount: 0,
-          wechatCount: 0,
-          startedAt: new Date("2026-12-07T03:00:00.000Z"),
-          pausedAt: null,
-          endedAt: null,
-          lastActivityAt: new Date("2026-12-07T03:00:00.000Z"),
-        }),
+        findFirst,
         create,
       },
-      auditLog: { create: vi.fn() },
+      auditLog: {
+        create: vi.fn(async () => ({ id: "audit-a" })),
+      },
     };
 
     await expect(
@@ -1240,7 +1250,24 @@ describe("外呼会话状态机", () => {
         deviceId: "device-b",
         now: new Date("2026-12-07T03:01:00.000Z"),
       }),
-    ).rejects.toThrow("已有未结束的外呼会话");
-    expect(create).not.toHaveBeenCalled();
+    ).resolves.toMatchObject({
+      id: "session-new",
+      deviceId: "device-b",
+      status: "ACTIVE",
+    });
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          startedById: "actor-a",
+          deviceId: "device-b",
+          endedAt: null,
+          status: {
+            in: ["ACTIVE", "PAUSED", "PAUSED_WECHAT"],
+          },
+        },
+        orderBy: [{ startedAt: "desc" }, { id: "desc" }],
+      }),
+    );
+    expect(create).toHaveBeenCalledOnce();
   });
 });

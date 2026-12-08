@@ -381,21 +381,19 @@ export async function startDialSessionTx(
     throw new ActionError("外呼手机当前离线，请让手机保持联网后重试");
   }
 
+  // Open sessions are scoped per device; revoked-device history
+  // must not block a replacement device from starting fresh.
   const current = await tx.crmDialSession.findFirst({
-    where: {
-      startedById: input.actorId,
-      endedAt: null,
-      status: { in: ["ACTIVE", "PAUSED", "PAUSED_WECHAT"] },
-    },
-    orderBy: [{ startedAt: "desc" }, { id: "asc" }],
+    where: openDeviceSessionWhere({
+      userId: input.actorId,
+      deviceId: device.id,
+    }),
+    orderBy: OPEN_DEVICE_SESSION_ORDER,
     select: sessionSelect,
   });
   if (current) {
     if (current.deviceId === device.id && current.status === "ACTIVE") {
       return toDto(current);
-    }
-    if (current.deviceId !== device.id) {
-      throw new ActionError("已有未结束的外呼会话，请先在原设备继续或结束");
     }
     throw new ActionError("已有暂停中的外呼会话，请选择继续或结束");
   }

@@ -402,6 +402,26 @@ describe.skipIf(!configuredUrl)(
         code: "INVALID_DEVICE",
         status: 401,
       });
+      const newSession = await startDialSession(prisma, {
+        actorId: actor.id,
+        deviceId: newDevice.id,
+        now: new Date(NOW.getTime() + 1_000),
+      });
+      expect(newSession).toMatchObject({
+        deviceId: newDevice.id,
+        status: "ACTIVE",
+      });
+      await expect(
+        getDeviceDialSessionStatus(prisma, {
+          token: newDevice.token,
+        }),
+      ).resolves.toEqual({
+        session: {
+          status: "ACTIVE",
+          pauseReason: null,
+          currentCommandId: null,
+        },
+      });
       await expect(
         prisma.crmDialSession.findUniqueOrThrow({
           where: { id: oldSession.id },
@@ -416,6 +436,56 @@ describe.skipIf(!configuredUrl)(
         status: "PAUSED",
         pauseReason: "DEVICE_REVOKED",
       });
+      await expect(
+        prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: newSession.id },
+          select: {
+            deviceId: true,
+            status: true,
+            endedAt: true,
+          },
+        }),
+      ).resolves.toEqual({
+        deviceId: newDevice.id,
+        status: "ACTIVE",
+        endedAt: null,
+      });
+    });
+
+    it("同一设备并发启动只保留一个开放会话", async () => {
+      const actor = await createActor();
+      const device = await createDevice(actor.id, "并发启动手机");
+
+      const results = await Promise.all([
+        startDialSession(prisma, {
+          actorId: actor.id,
+          deviceId: device.id,
+          now: NOW,
+        }),
+        startDialSession(prisma, {
+          actorId: actor.id,
+          deviceId: device.id,
+          now: NOW,
+        }),
+      ]);
+
+      expect(results[0].id).toBe(results[1].id);
+      expect(results[0]).toMatchObject({
+        deviceId: device.id,
+        status: "ACTIVE",
+      });
+      expect(
+        await prisma.crmDialSession.count({
+          where: {
+            startedById: actor.id,
+            deviceId: device.id,
+            endedAt: null,
+            status: {
+              in: ["ACTIVE", "PAUSED", "PAUSED_WECHAT"],
+            },
+          },
+        }),
+      ).toBe(1);
     });
 
     it("Serializable 并发暂停不产生 500 或部分写入", async () => {
