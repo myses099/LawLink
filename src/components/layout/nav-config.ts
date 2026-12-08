@@ -16,6 +16,7 @@ import {
   BookText,
   Building2,
   PhoneOutgoing,
+  Boxes,
 } from "lucide-react";
 import type { NavCounts } from "@/server/layout/nav-counts";
 import {
@@ -119,6 +120,7 @@ export function canSeeEnterpriseNavigation(
 export const APP_ITEMS: { label: string; icon: LucideIcon; kind: "tools" | "link" | "external"; href?: string }[] = [
   { label: "实务工具", icon: Calculator, kind: "tools" },
   { label: "快递跟踪", href: "/express", icon: Package, kind: "link" },
+  { label: "资产管理", href: "/assets", icon: Boxes, kind: "link" },
   { label: "律所文书", href: "/firm-resources", icon: FolderArchive, kind: "link" },
   { label: "公告指引", href: "/announcements", icon: Megaphone, kind: "link" },
   { label: "制度规范", href: "/policy", icon: BookText, kind: "link" },

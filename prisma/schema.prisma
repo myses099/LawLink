@@ -670,11 +670,122 @@ model User {
   dialAttempts              CrmDialAttempt[]              @relation("CrmDialAttemptOperator")
   createdDialBlocks         CrmDialBlock[]                @relation("CrmDialBlockCreator")
   clearedDialBlocks         CrmDialBlock[]                @relation("CrmDialBlockClearer")
+  heldEquipment              EquipmentAsset[]              @relation("EquipmentHolder")
+  equipmentHandoversStarted  EquipmentHandover[]           @relation("EquipmentHandoverInitiator")
+  equipmentHandoversSent     EquipmentHandover[]           @relation("EquipmentHandoverFrom")
+  equipmentHandoversReceived EquipmentHandover[]           @relation("EquipmentHandoverTo")
+  equipmentHandoversDecided  EquipmentHandover[]           @relation("EquipmentHandoverDecider")
+  equipmentEvents            EquipmentEvent[]              @relation("EquipmentEventActor")
   createdAt                 DateTime                      @default(now())
   updatedAt                 DateTime                      @updatedAt
 
   @@unique([identityDocumentType, identityDocumentNumber])
   @@index([roleDefinitionId])
+}
+
+enum EquipmentCategory {
+  PHONE
+  HEADSET
+  OTHER
+}
+
+enum EquipmentState {
+  IN_STOCK
+  IN_USE
+  UNVERIFIED
+  MISSING
+}
+
+enum EquipmentHandoverKind {
+  ISSUE
+  TRANSFER
+  RETURN
+}
+
+enum EquipmentHandoverState {
+  PENDING
+  CONFIRMED
+  REJECTED
+  CANCELLED
+}
+
+enum EquipmentEventKind {
+  REGISTERED
+  HANDOVER_REQUESTED
+  HANDOVER_CONFIRMED
+  HANDOVER_REJECTED
+  HANDOVER_CANCELLED
+  CHECK_SEEN
+  CHECK_MISSING
+  CHECK_DIFFERENCE
+}
+
+model EquipmentAsset {
+  id            String              @id @default(cuid())
+  tag           String              @unique
+  name          String
+  category      EquipmentCategory
+  model         String?
+  serial        String?
+  location      String
+  accessories   String[]            @default([])
+  state         EquipmentState      @default(IN_STOCK)
+  holderId      String?
+  holder        User?               @relation("EquipmentHolder", fields: [holderId], references: [id], onDelete: Restrict)
+  dueOn         DateTime?           @db.Date
+  issueNote     String?
+  lastCheckedAt DateTime?
+  version       Int                 @default(0)
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+  handovers     EquipmentHandover[]
+  events        EquipmentEvent[]
+
+  @@index([holderId, state])
+  @@index([state, dueOn])
+}
+
+model EquipmentHandover {
+  id            String                 @id @default(cuid())
+  assetId       String
+  asset         EquipmentAsset         @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  kind          EquipmentHandoverKind
+  state         EquipmentHandoverState @default(PENDING)
+  initiatedById String
+  initiatedBy   User                   @relation("EquipmentHandoverInitiator", fields: [initiatedById], references: [id], onDelete: Restrict)
+  fromUserId    String?
+  fromUser      User?                  @relation("EquipmentHandoverFrom", fields: [fromUserId], references: [id], onDelete: Restrict)
+  toUserId      String?
+  toUser        User?                  @relation("EquipmentHandoverTo", fields: [toUserId], references: [id], onDelete: Restrict)
+  accessories   String[]               @default([])
+  dueOn         DateTime?              @db.Date
+  createdAt     DateTime               @default(now())
+  decidedAt     DateTime?
+  decidedById   String?
+  decidedBy     User?                  @relation("EquipmentHandoverDecider", fields: [decidedById], references: [id], onDelete: Restrict)
+  decisionNote  String?
+  events        EquipmentEvent[]
+
+  @@index([assetId, createdAt])
+  @@index([fromUserId, state])
+  @@index([toUserId, state])
+  @@index([initiatedById, state])
+}
+
+model EquipmentEvent {
+  id         String             @id @default(cuid())
+  assetId    String
+  asset      EquipmentAsset     @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  handoverId String?
+  handover   EquipmentHandover? @relation(fields: [handoverId], references: [id], onDelete: Restrict)
+  actorId    String
+  actor      User               @relation("EquipmentEventActor", fields: [actorId], references: [id], onDelete: Restrict)
+  kind       EquipmentEventKind
+  note       String?
+  createdAt  DateTime            @default(now())
+
+  @@index([assetId, createdAt])
+  @@index([handoverId])
 }
 
 model UserIdentityDocument {

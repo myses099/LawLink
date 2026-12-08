@@ -1,5 +1,6 @@
 "use server";
 import {responsibilityCounts,recordOffboardingRisk} from "@/server/reminders/offboarding";
+import { recordEquipmentOffboardingRisk } from "@/server/equipment/offboarding";
 
 import { readBuiltinPresentations } from "@/lib/roles/presentation";
 import { roleTablesReady } from "@/lib/roles/service";
@@ -320,7 +321,10 @@ export async function setUserActive(input: { id: string; active: boolean }) {
     if (current.active === data.active) return;
     if (current.active && current.systemRole === "SUPER_ADMIN" && !data.active) await protectLastSystemAdmin(db);
     await db.user.update({ where: { id: data.id }, data: { active: data.active, sessionVersion: { increment: 1 } } });
-    if(!data.active)await recordOffboardingRisk(db,session.user.id,[data.id]);
+    if (!data.active) {
+      await recordOffboardingRisk(db, session.user.id, [data.id]);
+      await recordEquipmentOffboardingRisk(db, session.user.id, data.id);
+    }
     await approvalAudit(db, session.user.id, data.active ? "USER_ACTIVATE" : "USER_DEACTIVATE", data.id);
   });
   revalidatePath("/admin/users");

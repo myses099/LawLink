@@ -19,7 +19,7 @@ const targetLabels: Record<string, string> = {
   Payment: "实收", Receivable: "应收", ReminderDelivery: "提醒送达台账",
   UserIdentityDocument: "人员证件资料", CrmDialBlock: "外呼禁呼",
   CrmDialAttempt: "外呼通话", CrmDialCommand: "外呼指令",
-  CrmDialSession: "外呼会话"
+  CrmDialSession: "外呼会话", EquipmentAsset: "设备资产"
 };
 const words: Record<string, string> = {
   BUILTIN: "内置", ROLE: "角色", PRESENTATION: "显示资料", DEFINITION: "定义",
@@ -76,7 +76,9 @@ const words: Record<string, string> = {
   INTENT: "意向", LEVEL: "等级",
   CLAIMED: "已领取", SESSION: "会话", PAUSED: "已暂停",
   WECHAT: "微信", START: "开始", PAUSE: "暂停", RESUME: "恢复",
-  END: "结束", DEVICE: "设备", PAIR: "配对"
+  END: "结束", DEVICE: "设备", PAIR: "配对",
+  EQUIPMENT: "设备资产", ISSUE: "领用", REQUESTED: "已发起", REGISTERED: "已建档",
+  SEEN: "实物已核实", DIFFERENCE: "差异", OFFBOARDING: "人员停用", REQUIRED: "待处理"
 };
 export function auditActionLabel(code: string): string {
   const parts = code.split("_");
