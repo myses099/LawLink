@@ -33,6 +33,10 @@ const sweepRoundMigrationPath = path.join(
   process.cwd(),
   "prisma/migrations/20261208140000_crm_dial_sweep_round/migration.sql",
 );
+const deviceIdentityMigrationPath = path.join(
+  process.cwd(),
+  "prisma/migrations/20261208180000_crm_dial_device_identity/migration.sql",
+);
 
 const readOptional = async (filePath: string) => {
   try {
@@ -178,9 +182,11 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
         "platform",
         "tokenHash",
         "appVersion",
+        "fingerprintHash",
         "online",
         "lastHeartbeatAt",
         "revokedAt",
+        "revocationReason",
       ],
       CrmDialSession: [
         "id",
@@ -497,6 +503,39 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
     ]) {
       expect(sql).toContain(fragment);
     }
+  });
+
+  it("设备身份迁移只撤销重复活动设备并保留最近心跳的一条", async () => {
+    const sql = stripSqlComments(
+      await fs.readFile(deviceIdentityMigrationPath, "utf8"),
+    ).replace(/\s+/g, " ");
+
+    expect(sql).toContain("WITH ranked_active_devices AS");
+    expect(sql).toContain(
+      `ROW_NUMBER() OVER ( PARTITION BY "userId" ORDER BY "lastHeartbeatAt" DESC NULLS LAST, "id" ASC ) AS row_number`,
+    );
+    expect(sql).toContain(
+      `FROM "CrmDialDevice" WHERE "revokedAt" IS NULL`,
+    );
+    expect(sql).toContain(
+      `UPDATE "CrmDialDevice" SET "revokedAt" = CURRENT_TIMESTAMP, "online" = false, "revocationReason" = 'DUPLICATE_CONSOLIDATION' FROM ranked_active_devices WHERE "CrmDialDevice"."id" = ranked_active_devices."id" AND ranked_active_devices.row_number > 1;`,
+    );
+    expect(sql).not.toMatch(/\bDELETE\s+FROM\s+"CrmDialDevice"/i);
+  });
+
+  it("设备身份迁移在清理后创建活动指纹和用户部分唯一索引", async () => {
+    const sql = stripSqlComments(
+      await fs.readFile(deviceIdentityMigrationPath, "utf8"),
+    ).replace(/\s+/g, " ");
+    const cleanupPosition = sql.indexOf("WITH ranked_active_devices AS");
+    const fingerprintIndex = `CREATE UNIQUE INDEX "CrmDialDevice_fingerprint_active_key" ON "CrmDialDevice" ("fingerprintHash") WHERE "revokedAt" IS NULL AND "fingerprintHash" IS NOT NULL;`;
+    const userIndex = `CREATE UNIQUE INDEX "CrmDialDevice_user_active_key" ON "CrmDialDevice" ("userId") WHERE "revokedAt" IS NULL;`;
+    const fingerprintIndexPosition = sql.indexOf(fingerprintIndex);
+    const userIndexPosition = sql.indexOf(userIndex);
+
+    expect(cleanupPosition).toBeGreaterThan(-1);
+    expect(fingerprintIndexPosition).toBeGreaterThan(cleanupPosition);
+    expect(userIndexPosition).toBeGreaterThan(cleanupPosition);
   });
 
   it("永久禁呼没有截止时间，临时停呼必须有未来截止时间", async () => {
