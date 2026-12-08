@@ -19,6 +19,24 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+internal fun formatDialerDeviceName(
+    manufacturer: String,
+    model: String,
+    androidRelease: String,
+): String {
+    val device = listOf(manufacturer.trim(), model.trim())
+        .filter(String::isNotBlank)
+        .joinToString(" ")
+    val android = androidRelease.trim()
+        .takeIf(String::isNotBlank)
+        ?.let { "Android $it" }
+    return listOf(device, android)
+        .filterNotNull()
+        .filter(String::isNotBlank)
+        .joinToString(" · ")
+        .take(100)
+}
+
 internal fun pairWithDeviceIdentity(
     fingerprintProvider: () -> String,
     pairRequest: (String) -> PairResult,
@@ -292,6 +310,7 @@ internal data class DialerStatusDataInput(
     val localStateAvailable: Boolean,
     val localStateErrorCode: String?,
     val paired: Boolean,
+    val accountName: String? = null,
     val serviceRunning: Boolean,
     val permissionsGranted: Boolean,
     val callLogGranted: Boolean,
@@ -313,6 +332,9 @@ internal fun buildDialerStatusData(
     input.localStateErrorCode?.let {
         payload.put("localStateErrorCode", it)
     }
+    input.accountName?.trim()
+        ?.takeIf(String::isNotBlank)
+        ?.let { payload.put("accountName", it.take(100)) }
     input.backgroundActivityGranted?.let {
         payload.put("backgroundActivityGranted", it)
     }
@@ -565,7 +587,11 @@ class DialerPlugin : Plugin() {
         val deviceName = call.getString("deviceName")
             ?.trim()
             ?.takeIf(String::isNotBlank)
-            ?: "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+            ?: formatDialerDeviceName(
+                manufacturer = Build.MANUFACTURER,
+                model = Build.MODEL,
+                androidRelease = Build.VERSION.RELEASE,
+            )
         if (code.isBlank()) {
             call.reject("请填写配对码", "INVALID_INPUT")
             return
@@ -641,6 +667,9 @@ class DialerPlugin : Plugin() {
                 val payload = JSObject()
                 payload.put("deviceId", result.credentials.deviceId)
                 payload.put("deviceName", result.deviceName)
+                result.accountName?.let {
+                    payload.put("accountName", it)
+                }
                 call.resolve(payload)
             } catch (error: Exception) {
                 dialerPairingGate.releaseAfterUnbind()
@@ -670,6 +699,7 @@ class DialerPlugin : Plugin() {
                 localStateAvailable = loadResult.isSuccess,
                 localStateErrorCode = localStateErrorCode,
                 paired = credentials != null,
+                accountName = credentials?.accountName,
                 serviceRunning = OutboundDialService.isRunning(),
                 permissionsGranted = allRequiredPermissionsGranted(),
                 callLogGranted = isPermissionGranted(

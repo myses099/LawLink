@@ -360,6 +360,7 @@ const pairingSelect = {
   actor: {
     select: {
       active: true,
+      name: true,
       role: true,
       managerAuthorized: true,
       roleDefinition: {
@@ -376,6 +377,11 @@ const pairingSelect = {
     },
   },
 } satisfies Prisma.CrmOperationReceiptSelect;
+
+function safeDialAccountName(name: string | null | undefined) {
+  const normalized = name?.trim();
+  return normalized ? normalized.slice(0, 100) : "未命名账号";
+}
 
 type PairingDatabase = Pick<
   Prisma.TransactionClient,
@@ -599,7 +605,11 @@ export async function exchangeDialDevicePairingCode(
             },
           });
 
-          return { token, device: toPublicDevice(device, now) };
+          return {
+            token,
+            accountName: safeDialAccountName(pairing.actor.name),
+            device: toPublicDevice(device, now),
+          };
         },
         {
           maxWait: attemptBudget.maxWait,
@@ -631,6 +641,7 @@ const authDeviceSelect = {
   user: {
     select: {
       active: true,
+      name: true,
       role: true,
       managerAuthorized: true,
       roleDefinition: {
@@ -648,7 +659,9 @@ const authDeviceSelect = {
   },
 } satisfies Prisma.CrmDialDeviceSelect;
 
-export type AuthenticatedDialDevice = PublicDialDevice;
+export type AuthenticatedDialDevice = PublicDialDevice & {
+  accountName: string;
+};
 
 export async function authenticateDialDevice(
   db: DialerDatabase,
@@ -689,7 +702,10 @@ export async function authenticateDialDevice(
     throw invalidDeviceError();
   }
 
-  return toPublicDevice(device, input.now ?? new Date());
+  return {
+    ...toPublicDevice(device, input.now ?? new Date()),
+    accountName: safeDialAccountName(device.user.name),
+  };
 }
 
 export async function recordDialDeviceHeartbeat(

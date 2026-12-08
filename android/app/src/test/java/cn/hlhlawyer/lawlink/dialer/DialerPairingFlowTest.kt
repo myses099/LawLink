@@ -126,4 +126,24 @@ class DialerPairingFlowTest {
         assertEquals("无法连接外呼服务", failure.message)
         assertTrue(failure.retryable)
     }
+
+    @Test
+    fun `设备名包含厂商型号和 Android 系统版本`() {
+        assertEquals(
+            "Xiaomi 2211133C · Android 14",
+            formatDialerDeviceName(
+                manufacturer = "Xiaomi",
+                model = "2211133C",
+                androidRelease = "14",
+            ),
+        )
+        assertEquals(
+            "Android 15",
+            formatDialerDeviceName(
+                manufacturer = " ",
+                model = "",
+                androidRelease = "15",
+            ),
+        )
+    }
 }

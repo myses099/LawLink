@@ -46,6 +46,10 @@
           </button>
         </div>
         <p id="service-message" class="message" role="status"></p>
+        <p id="pairing-account" class="pairing-account" hidden>
+          当前绑定账号：
+          <strong id="pairing-account-name"></strong>
+        </p>
       </section>
 
       <section
@@ -120,7 +124,9 @@
           <p class="pairing-copy">
             在电脑端 LawLink 外呼控制台生成绑定二维码，再用本机扫描。
           </p>
-          <button id="scan-pairing-button" type="button">扫码绑定</button>
+          <button id="scan-pairing-button" type="button" disabled>
+            扫码绑定
+          </button>
           <section
             id="camera-permission-guidance"
             class="permission-guidance"
@@ -166,6 +172,7 @@
             id="cancel-pairing-scan-button"
             type="button"
             class="secondary"
+            aria-label="取消二维码扫描"
           >
             取消扫描
           </button>

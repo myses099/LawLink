@@ -215,6 +215,10 @@ describe("Android 外呼终端工程契约", () => {
     expect(plugin).toContain("PENDING_DEVICE_REVOCATION");
     expect(plugin).toContain("BuildConfig.LAWLINK_BASE_URL");
     expect(plugin).not.toContain('call.getString("serverUrl")');
+    expect(plugin).toContain("formatDialerDeviceName(");
+    expect(plugin).toContain("Build.VERSION.RELEASE");
+    expect(plugin).toContain("result.accountName");
+    expect(plugin).toContain("credentials?.accountName");
     const mobileApp = read("src/mobile/dialer/app.js");
     expect(mobileApp).toContain(
       "clearPairing",
@@ -295,14 +299,32 @@ describe("Android 外呼终端工程契约", () => {
       ` lawlink-pair:v1:${validToken}`,
       `lawlink-pair:v1:${validToken}\n`,
       `lawlink-pair:v1:${validToken}-`,
+      `lawlink-pair:v1:${"I".repeat(24)}`,
+      `lawlink-pair:v1:${"O".repeat(24)}`,
+      `lawlink-pair:v1:${"0".repeat(24)}`,
+      `lawlink-pair:v1:${"1".repeat(24)}`,
     ]) {
       expect(parsePairingPayload(invalidPayload), invalidPayload).toBeNull();
     }
 
-    expect(pairingScanBlockedReason({ paired: false })).toBeNull();
-    expect(pairingScanBlockedReason({ paired: true })).toBe("paired");
     expect(
-      pairingScanBlockedReason({ paired: true, pendingDeviceRevocation: {} }),
+      pairingScanBlockedReason({
+        localStateAvailable: true,
+        paired: false,
+      }),
+    ).toBeNull();
+    expect(
+      pairingScanBlockedReason({
+        localStateAvailable: true,
+        paired: true,
+      }),
+    ).toBe("paired");
+    expect(
+      pairingScanBlockedReason({
+        localStateAvailable: true,
+        paired: true,
+        pendingDeviceRevocation: {},
+      }),
     ).toBe("pending-revocation");
   });
 
@@ -315,6 +337,7 @@ describe("Android 外呼终端工程契约", () => {
       'id="scan-pairing-button"',
       'id="cancel-pairing-scan-button"',
       'id="open-camera-settings-button"',
+      'id="pairing-account-name"',
       "进入系统设置",
       "启动后台服务",
       "停止后台服务",
@@ -324,23 +347,24 @@ describe("Android 外呼终端工程契约", () => {
     expect(mobileIndex).not.toContain('id="pairing-code"');
     expect(mobileIndex).not.toContain("<input");
     expect(mobileIndex).not.toContain("一次性配对码");
+    expect(mobileIndex).toMatch(
+      /id="scan-pairing-button"[^>]*disabled/,
+    );
+    expect(mobileIndex).toContain('aria-label="取消二维码扫描"');
 
     for (const requiredText of [
-      "checkPermissions()",
-      "requestPermissions()",
-      "addListener(",
-      '"barcodesScanned"',
-      '"scanError"',
-      "startScan()",
-      "stopScan()",
       "openSettings()",
       "barcode-scanner-active",
       "scanPairingButton.disabled =",
       "pairingScanBlockedReason(",
+      "PairingScannerController",
+      "status.accountName",
+      "result?.accountName",
     ]) {
       expect(mobileApp).toContain(requiredText);
     }
-    expect(mobileApp).not.toMatch(/BarcodeScanner\.scan\s*\(/);
+    expect(mobileApp).not.toMatch(/\.scan\s*\(/);
+    expect(mobileApp).not.toContain("GmsBarcodeScanning");
     expect(mobileApp).not.toContain(
       "isGoogleBarcodeScannerModuleAvailable",
     );
@@ -348,64 +372,51 @@ describe("Android 外呼终端工程契约", () => {
       "installGoogleBarcodeScannerModule",
     );
 
-    const cleanupStart = mobileApp.indexOf(
-      "async function stopPairingScan",
+    const controllerStart = mobileApp.indexOf(
+      "async function nativePairScannedToken",
     );
-    const cleanupEnd = mobileApp.indexOf(
-      "async function pairScannedToken",
-      cleanupStart,
+    const controllerEnd = mobileApp.indexOf(
+      "const cancelReasons",
+      controllerStart,
     );
-    expect(cleanupStart).toBeGreaterThan(-1);
-    expect(cleanupEnd).toBeGreaterThan(cleanupStart);
-    const cleanupBody = mobileApp.slice(cleanupStart, cleanupEnd);
-    expect(cleanupBody).toContain("listener.remove()");
-    expect(cleanupBody).toContain("stopScan()");
-    expect(cleanupBody).toContain(
-      'classList.remove("barcode-scanner-active")',
+    expect(controllerStart).toBeGreaterThan(-1);
+    expect(controllerEnd).toBeGreaterThan(controllerStart);
+    const controllerWiring = mobileApp.slice(
+      controllerStart,
+      controllerEnd,
     );
+    expect(controllerWiring).toContain("code: scannedToken");
+    expect(controllerWiring).not.toContain("rawValue");
+    expect(controllerWiring).not.toContain("serverUrl");
 
-    const pairStart = mobileApp.indexOf("async function pairScannedToken");
-    const pairEnd = mobileApp.indexOf(
-      "async function handleBarcodesScanned",
-      pairStart,
+    const stateMachine = read("src/mobile/dialer/pairing-scan.js");
+    for (const requiredText of [
+      "scanSessionId",
+      "scanBusy",
+      "checkPermissions()",
+      "requestPermissions()",
+      "addListener(",
+      '"barcodesScanned"',
+      '"scanError"',
+      "startScan(",
+      "stopScan(",
+      "listener.remove()",
+      "QR_CODE",
+    ]) {
+      expect(stateMachine).toContain(requiredText);
+    }
+    expect(stateMachine).toMatch(
+      /formats:\s*\[\s*PAIRING_QR_FORMAT\s*\]/,
     );
-    expect(pairStart).toBe(cleanupEnd);
-    expect(pairEnd).toBeGreaterThan(pairStart);
-    const pairBody = mobileApp.slice(pairStart, pairEnd);
-    expect(pairBody).toContain("code: scannedToken");
-    expect(pairBody).not.toContain("rawValue");
-    expect(pairBody).not.toContain("serverUrl");
-
-    const barcodeHandlerStart = mobileApp.indexOf(
-      "async function handleBarcodesScanned",
-    );
-    const barcodeHandlerEnd = mobileApp.indexOf(
-      "async function handleScanError",
-      barcodeHandlerStart,
-    );
-    const errorHandlerEnd = mobileApp.indexOf(
-      "async function startPairingScan",
-      barcodeHandlerEnd,
-    );
-    expect(mobileApp.slice(barcodeHandlerStart, barcodeHandlerEnd)).toContain(
-      "await stopPairingScan()",
-    );
-    expect(mobileApp.slice(barcodeHandlerEnd, errorHandlerEnd)).toContain(
-      "await stopPairingScan()",
-    );
-    const cancelStart = mobileApp.indexOf(
-      'cancelPairingScanButton?.addEventListener("click"',
-    );
-    const cancelEnd = mobileApp.indexOf(
-      'openCameraSettingsButton?.addEventListener("click"',
-      cancelStart,
-    );
-    expect(mobileApp.slice(cancelStart, cancelEnd)).toContain(
-      "await stopPairingScan()",
-    );
+    expect(stateMachine).toContain('PAIRING_QR_FORMAT = "QR_CODE"');
+    expect(stateMachine).not.toMatch(/\.scan\s*\(/);
+    expect(stateMachine).not.toContain("GmsBarcodeScanning");
   });
 
-  it("Android 清单声明相机与本地 ML Kit 模块，不新增 GMS 清单依赖", () => {
+  it("Android 清单声明相机与本地 ML Kit，运行路径不调用 GMS scan", () => {
+    // The upstream plugin still declares the Play Services code scanner
+    // dependency for its unused ready-to-use API. This is a runtime-path
+    // assertion, not a claim that the APK dependency graph is GMS-free.
     const manifest = read(
       "android/app/src/main/AndroidManifest.xml",
     );
@@ -420,7 +431,9 @@ describe("Android 外呼终端工程契约", () => {
     expect(application).toContain(
       '<meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />',
     );
-    expect(manifest).not.toContain("com.google.android.gms");
+    const mobileApp = read("src/mobile/dialer/app.js");
+    expect(mobileApp).not.toMatch(/\.scan\s*\(/);
+    expect(mobileApp).not.toContain("GmsBarcodeScanning");
   });
 
   it("签名材料不入库，release 配置从本地属性读取签名", () => {

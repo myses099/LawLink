@@ -7,6 +7,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.json.JSONObject
 
 class DialerApiTest {
     companion object {
@@ -87,6 +88,31 @@ class DialerApiTest {
             body.getString("fingerprintHash")
                 .matches(Regex("^[0-9a-f]{64}$")),
         )
+    }
+
+    @Test
+    fun `配对响应只解析安全账号名称和必要设备字段`() {
+        val result = parsePairResponse(
+            response = JSONObject()
+                .put("token", "device-token")
+                .put("accountName", "王律师")
+                .put(
+                    "device",
+                    JSONObject()
+                        .put("id", "device-a")
+                        .put("name", "Xiaomi 14 · Android 14"),
+                ),
+            serverUrl = "https://crm.example.com",
+            fallbackDeviceName = "备用设备名",
+        )
+
+        assertEquals("device-a", result.credentials.deviceId)
+        assertEquals("王律师", result.accountName)
+        assertEquals(
+            "Xiaomi 14 · Android 14",
+            result.deviceName,
+        )
+        assertFalse(result.toString().contains("email"))
     }
 
     @Test

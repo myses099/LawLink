@@ -118,6 +118,7 @@ function pendingPairing(
     expiresAt: new Date(NOW.getTime() + 60_000),
     actor: {
       active: true,
+      name: "王律师",
       role: "CLIENT_ADVISOR",
       managerAuthorized: false,
       roleDefinition: null,
@@ -199,6 +200,7 @@ function deviceRow(overrides: Record<string, unknown> = {}) {
     tokenHash: hashDialDeviceToken(TOKEN),
     user: {
       active: true,
+      name: "王律师",
       role: "CLIENT_ADVISOR",
       managerAuthorized: false,
       roleDefinition: null,
@@ -397,6 +399,10 @@ describe("外呼设备配对与鉴权", () => {
     });
 
     expect(result.token).toBe(TOKEN);
+    expect(result.accountName).toBe("王律师");
+    expect(JSON.stringify(result.accountName)).not.toContain("@");
+    expect(result).not.toHaveProperty("email");
+    expect(result.device).not.toHaveProperty("email");
     expect(result.device).not.toHaveProperty("tokenHash");
     expect(database.crmDialDevice.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -1098,6 +1104,47 @@ describe("外呼设备配对与鉴权", () => {
     ).rejects.toMatchObject({ code: "INVALID_DEVICE", status: 401 });
   });
 
+  it("仅当前有效设备 token 可读取最小账号名称", async () => {
+    database.crmDialDevice.findUnique.mockResolvedValue(
+      deviceRow({
+        user: {
+          active: true,
+          name: "王律师",
+          role: "CLIENT_ADVISOR",
+          managerAuthorized: false,
+          roleDefinition: null,
+        },
+      }),
+    );
+    await expect(
+      authenticateDialDevice(database as never, {
+        deviceId: "device-a",
+        token: TOKEN,
+        now: NOW,
+      }),
+    ).resolves.toMatchObject({ accountName: "王律师" });
+
+    database.crmDialDevice.findUnique.mockResolvedValue(
+      deviceRow({
+        tokenHash: hashDialDeviceToken("another-token"),
+        user: {
+          active: true,
+          name: "王律师",
+          role: "CLIENT_ADVISOR",
+          managerAuthorized: false,
+          roleDefinition: null,
+        },
+      }),
+    );
+    await expect(
+      authenticateDialDevice(database as never, {
+        deviceId: "device-a",
+        token: TOKEN,
+        now: NOW,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_DEVICE", status: 401 });
+  });
+
   it("每次设备鉴权实时要求当前用户同时拥有 crm.read 和 crm.write", async () => {
     database.crmDialDevice.findUnique.mockResolvedValue(
       deviceRow({
@@ -1121,6 +1168,7 @@ describe("外呼设备配对与鉴权", () => {
       deviceRow({
         user: {
           active: true,
+          name: "王律师",
           role: "CUSTOM",
           managerAuthorized: false,
           roleDefinition: {
@@ -1144,6 +1192,7 @@ describe("外呼设备配对与鉴权", () => {
       deviceRow({
         user: {
           active: true,
+          name: "王律师",
           role: "CUSTOM",
           managerAuthorized: false,
           roleDefinition: {
@@ -1167,6 +1216,7 @@ describe("外呼设备配对与鉴权", () => {
       deviceRow({
         user: {
           active: true,
+          name: "王律师",
           role: "CUSTOM",
           managerAuthorized: false,
           roleDefinition: {
@@ -1185,7 +1235,13 @@ describe("外呼设备配对与鉴权", () => {
         token: TOKEN,
         now: NOW,
       }),
-    ).resolves.toMatchObject({ id: "device-a" });
+    ).resolves.toMatchObject({
+      id: "device-a",
+      accountName: "王律师",
+    });
+    const lookup = database.crmDialDevice.findUnique.mock.calls.at(-1)?.[0];
+    expect(lookup?.select?.user?.select).toMatchObject({ name: true });
+    expect(lookup?.select?.user?.select).not.toHaveProperty("email");
   });
 
   it("停用账号仍可凭原设备 token 自助撤销并写入 USER_UNBIND", async () => {

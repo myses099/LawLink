@@ -10,6 +10,7 @@ data class DeviceCredentials(
     val serverUrl: String,
     val deviceId: String,
     val token: String,
+    val accountName: String? = null,
 ) {
     override fun toString(): String {
         return "DeviceCredentials(" +
@@ -37,6 +38,7 @@ internal data class DialerRequestSpec(
 data class PairResult(
     val credentials: DeviceCredentials,
     val deviceName: String,
+    val accountName: String? = null,
 )
 
 data class DialCommand(
@@ -85,6 +87,33 @@ internal fun buildRevokeRequestSpec(
         path = "/api/dialer/device/revoke",
         token = credentials.token,
         body = "{}",
+    )
+}
+
+internal fun parsePairResponse(
+    response: JSONObject,
+    serverUrl: String,
+    fallbackDeviceName: String,
+): PairResult {
+    val token = response.optString("token")
+    val device = response.optJSONObject("device")
+    val deviceId = device?.optString("id").orEmpty()
+    if (token.isBlank() || deviceId.isBlank()) {
+        throw DialerApiException("配对响应不完整")
+    }
+    return PairResult(
+        credentials = DeviceCredentials(
+            serverUrl = serverUrl,
+            deviceId = deviceId,
+            token = token,
+            accountName = response.optString("accountName")
+                .takeIf(String::isNotBlank),
+        ),
+        deviceName = device?.optString("name")
+            ?.takeIf(String::isNotBlank)
+            ?: fallbackDeviceName,
+        accountName = response.optString("accountName")
+            .takeIf(String::isNotBlank),
     )
 }
 
@@ -167,21 +196,10 @@ class DialerApi(serverUrl: String) {
                 fingerprintHash = fingerprintHash,
             ),
         )
-        val token = response.optString("token")
-        val device = response.optJSONObject("device")
-        val deviceId = device?.optString("id").orEmpty()
-        if (token.isBlank() || deviceId.isBlank()) {
-            throw DialerApiException("配对响应不完整")
-        }
-        return PairResult(
-            credentials = DeviceCredentials(
-                serverUrl = baseUrl,
-                deviceId = deviceId,
-                token = token,
-            ),
-            deviceName = device?.optString("name")
-                ?.takeIf(String::isNotBlank)
-                ?: deviceName,
+        return parsePairResponse(
+            response = response,
+            serverUrl = baseUrl,
+            fallbackDeviceName = deviceName,
         )
     }
 

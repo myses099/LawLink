@@ -15,11 +15,13 @@ class DialerSecureStoreTest {
                 "https://crm.example.com",
                 "device-a",
                 "existing-token",
+                "王律师",
             ),
         )
 
         store.preflight()
         assertEquals("existing-token", store.load()?.token)
+        assertEquals("王律师", store.load()?.accountName)
 
         backend.probeSucceeds = false
         val error = assertThrows(DialerSecureStoreException::class.java) {
@@ -113,6 +115,7 @@ internal class InMemoryDialerSecureStoreBackend :
             serverUrl = credentials.serverUrl,
             deviceId = credentials.deviceId,
             token = credentials.token,
+            accountName = credentials.accountName,
         )
         return true
     }

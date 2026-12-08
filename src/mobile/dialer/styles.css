@@ -299,6 +299,19 @@ h2 {
   line-height: 1.6;
 }
 
+.pairing-account {
+  margin: 10px 0 0;
+  border-radius: 10px;
+  background: var(--teal-soft);
+  padding: 9px 11px;
+  color: var(--teal-deep);
+  font-size: 0.82rem;
+}
+
+.pairing-account strong {
+  font-weight: 750;
+}
+
 .permission-guidance {
   margin-top: 12px;
   border: 1px solid #e7d4ae;

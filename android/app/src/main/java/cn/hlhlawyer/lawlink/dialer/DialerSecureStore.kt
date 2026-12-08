@@ -11,6 +11,7 @@ internal data class RawDialerCredentials(
     val serverUrl: String? = null,
     val deviceId: String? = null,
     val token: String? = null,
+    val accountName: String? = null,
 )
 
 internal interface DialerSecureStoreBackend {
@@ -131,7 +132,8 @@ class DialerSecureStore internal constructor(
         check(
             stored.serverUrl == credentials.serverUrl &&
                 stored.deviceId == credentials.deviceId &&
-                stored.token == credentials.token,
+                stored.token == credentials.token &&
+                stored.accountName == credentials.accountName,
         ) {
             "设备凭证写入校验失败"
         }
@@ -188,6 +190,7 @@ class DialerSecureStore internal constructor(
             serverUrl = raw.serverUrl,
             deviceId = raw.deviceId,
             token = raw.token,
+            accountName = raw.accountName,
         )
     }
 
@@ -236,6 +239,7 @@ private class EncryptedDialerSecureStoreBackend(
             serverUrl = preferences.getString(KEY_SERVER_URL, null),
             deviceId = preferences.getString(KEY_DEVICE_ID, null),
             token = preferences.getString(KEY_TOKEN, null),
+            accountName = preferences.getString(KEY_ACCOUNT_NAME, null),
         )
     }
 
@@ -247,6 +251,7 @@ private class EncryptedDialerSecureStoreBackend(
             )
             .putString(KEY_DEVICE_ID, credentials.deviceId)
             .putString(KEY_TOKEN, credentials.token)
+            .putString(KEY_ACCOUNT_NAME, credentials.accountName)
             .commit()
     }
 
@@ -287,5 +292,6 @@ private class EncryptedDialerSecureStoreBackend(
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_TOKEN = "token"
+        private const val KEY_ACCOUNT_NAME = "account_name"
     }
 }

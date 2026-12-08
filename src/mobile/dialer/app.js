@@ -1,12 +1,16 @@
 import {
+  PairingScannerController,
   pairingScanBlockedReason,
-  parsePairingPayload,
 } from "./pairing-scan.js";
 
 const plugin = () => window.Capacitor?.Plugins?.LawLinkDialer;
 const barcodeScannerPlugin = () =>
   window.Capacitor?.Plugins?.BarcodeScanner;
 const scanPairingButton = document.querySelector("#scan-pairing-button");
+const pairingAccount = document.querySelector("#pairing-account");
+const pairingAccountName = document.querySelector(
+  "#pairing-account-name",
+);
 const pairMessage = document.querySelector("#pair-message");
 const pairingScanOverlay = document.querySelector("#pairing-scan-overlay");
 const pairingScanMessage = document.querySelector("#pairing-scan-message");
@@ -54,11 +58,8 @@ let pairingInitialized = false;
 let lastActiveCall = null;
 let pairingDesktopGuidancePinned = false;
 let lastDeviceStatus = null;
-let pairingScanStarting = false;
-let pairingScanActive = false;
-let pairingScanClosing = false;
-let barcodeScannedListener = null;
-let scanErrorListener = null;
+let pairingScannerController = null;
+let refreshStatusChain = Promise.resolve();
 
 function resetUnpairConfirmation() {
   window.clearTimeout(unpairConfirmationTimer);
@@ -95,8 +96,35 @@ function showCameraPermissionGuidance(visible) {
   }
 }
 
-function cameraPermissionGranted(permission) {
-  return permission === "granted" || permission === "limited";
+function renderPairingAccount(accountName) {
+  const safeAccountName =
+    typeof accountName === "string" ? accountName.trim() : "";
+  if (pairingAccount) {
+    pairingAccount.hidden = !safeAccountName;
+  }
+  if (pairingAccountName) {
+    pairingAccountName.textContent = safeAccountName;
+  }
+}
+
+function pairingScanButtonLabel(
+  scanBusy,
+  blockedReason,
+  scannerAvailable,
+) {
+  if (scanBusy) return "正在处理扫码…";
+  if (blockedReason === "status-unknown") return "正在确认绑定状态";
+  if (blockedReason === "local-state-error") {
+    return "设备状态异常，暂不能扫码";
+  }
+  if (blockedReason === "pending-revocation") {
+    return "撤销处理后可扫码";
+  }
+  if (blockedReason === "service-active") {
+    return "停止后台服务后可扫码";
+  }
+  if (blockedReason === "paired") return "已绑定，需先解除";
+  return scannerAvailable ? "扫码绑定" : "请在安卓 App 内扫码";
 }
 
 function renderPairingScanAvailability(status) {
@@ -105,19 +133,18 @@ function renderPairingScanAvailability(status) {
   const scannerAvailable = Boolean(
     plugin() && barcodeScannerPlugin(),
   );
+  const scanBusy =
+    !pairingScannerController ||
+    pairingScannerController.isBusy();
   scanPairingButton.disabled =
-    pairingScanStarting ||
-    pairingScanActive ||
+    scanBusy ||
     Boolean(blockedReason) ||
     !scannerAvailable;
-  scanPairingButton.textContent =
-    blockedReason === "pending-revocation"
-      ? "撤销处理后可扫码"
-      : blockedReason === "paired"
-        ? "已绑定，需先解除"
-        : scannerAvailable
-          ? "扫码绑定"
-          : "请在安卓 App 内扫码";
+  scanPairingButton.textContent = pairingScanButtonLabel(
+    scanBusy,
+    blockedReason,
+    scannerAvailable,
+  );
 }
 
 function renderPendingRevocation(pending) {
@@ -198,7 +225,7 @@ function renderActiveCall(activeCall) {
   updateCallDuration();
 }
 
-async function refreshStatus() {
+async function performRefreshStatus() {
   const nativePlugin = plugin();
   if (!nativePlugin) {
     lastDeviceStatus = null;
@@ -214,6 +241,7 @@ async function refreshStatus() {
     stopButton.hidden = true;
     permissionsButton.hidden = true;
     renderPairingScanAvailability(null);
+    renderPairingAccount("");
     renderPendingRevocation(null);
     showPairingDesktopGuidance(false);
     return;
@@ -234,6 +262,7 @@ async function refreshStatus() {
       stopButton.hidden = true;
       permissionsButton.hidden = true;
       renderPairingScanAvailability(status);
+      renderPairingAccount("");
       unpairButton.disabled = true;
       deviceDescription.textContent =
         "本地存储失败，服务器设备撤销仍需处理。请先重试；无法恢复时到电脑后台撤销本设备。";
@@ -241,6 +270,7 @@ async function refreshStatus() {
       return;
     }
     renderPairingScanAvailability(status);
+    renderPairingAccount(status.paired ? status.accountName : "");
     unpairButton.disabled = false;
     statusTitle.textContent = status.paired ? "设备已绑定" : "尚未配对";
     serviceStatus.dataset.state = !status.paired
@@ -294,208 +324,170 @@ async function refreshStatus() {
       : "请在电脑端生成绑定二维码，再用此手机扫码完成绑定。";
     renderActiveCall(status.activeCall);
   } catch (error) {
+    lastDeviceStatus = null;
+    renderPairingScanAvailability(null);
     serviceMessage.textContent = errorMessage(error, "读取设备状态失败。");
   }
 }
 
-async function stopPairingScan() {
-  const scanner = barcodeScannerPlugin();
-  const scannedListener = barcodeScannedListener;
-  const errorListener = scanErrorListener;
-  barcodeScannedListener = null;
-  scanErrorListener = null;
-  pairingScanActive = false;
-  pairingScanClosing = true;
+function refreshStatus() {
+  const next = refreshStatusChain.then(
+    () => performRefreshStatus(),
+    () => performRefreshStatus(),
+  );
+  refreshStatusChain = next.catch(() => undefined);
+  return next;
+}
 
-  document.body.classList.remove("barcode-scanner-active");
-  if (pairingScanOverlay) {
-    pairingScanOverlay.hidden = true;
-  }
-  renderPairingScanAvailability(lastDeviceStatus);
-
-  for (const listener of [scannedListener, errorListener]) {
-    if (!listener) continue;
-    try {
-      await listener.remove();
-    } catch {
-      // Camera shutdown must continue even if the WebView listener is gone.
-    }
-  }
-  if (scanner) {
-    try {
-      await scanner.stopScan();
-    } catch {
-      // Permission refusal and repeated cleanup can make stopScan a no-op.
-    }
+function showPairingScanMessage(message) {
+  if (pairingScanMessage) {
+    pairingScanMessage.textContent = message;
   }
 }
 
-async function pairScannedToken(scannedToken) {
+function showPairingBlockedMessage(reason) {
+  pairMessage.textContent =
+    reason === "pending-revocation"
+      ? "请先完成服务器设备撤销，再扫码绑定新的设备凭证。"
+      : reason === "service-active"
+        ? "请先停止后台服务，再扫码更换绑定设备。"
+        : reason === "paired"
+          ? "本机已经绑定。如需更换，请先解除本机绑定。"
+          : reason === "local-state-error"
+            ? "设备本地状态异常，暂时不能扫码。"
+            : "正在读取设备状态，请稍后重试。";
+}
+
+function showPairingError(error) {
+  const pairingErrorCode = errorCode(error);
+  if (
+    pairingErrorCode === "USER_ALREADY_HAS_DEVICE" ||
+    pairingErrorCode === "DEVICE_ALREADY_BOUND"
+  ) {
+    pairMessage.textContent =
+      "服务器上仍有设备绑定，请先到电脑端撤销后再配对。";
+    pairingDesktopGuidancePinned = true;
+    showPairingDesktopGuidance(true);
+    return;
+  }
+  if (
+    pairingErrorCode === "PAIRING_LOCAL_STORAGE_FAILED" ||
+    pairingErrorCode ===
+      "PAIRING_LOCAL_STORAGE_FAILED_REVOKE_PENDING"
+  ) {
+    pairMessage.textContent =
+      "设备未能安全保存到本机，服务器撤销流程待处理。";
+    return;
+  }
+  if (
+    pairingErrorCode === "PAIRING_BLOCKED_UNTIL_SERVICE_STOPPED"
+  ) {
+    pairMessage.textContent =
+      "请先处理上方待撤销设备，或在电脑端撤销后再配对。";
+    return;
+  }
+  pairMessage.textContent = errorMessage(error, "设备配对失败。");
+}
+
+async function nativePairScannedToken(scannedToken) {
   const nativePlugin = plugin();
   if (!nativePlugin) {
-    pairMessage.textContent = "请在安卓 LawLink 外呼 App 内完成配对。";
-    return;
+    throw new Error("请在安卓 LawLink 外呼 App 内完成配对。");
   }
-
-  setBusy(scanPairingButton, true, "正在绑定…");
-  pairMessage.textContent = "";
-  showCameraPermissionGuidance(false);
-  try {
-    const result = await nativePlugin.pair({
-      code: scannedToken,
-      deviceName: "",
-    });
-    pairMessage.textContent = `${result.deviceName ?? "外呼手机"}绑定成功。`;
-    clearPairingDesktopGuidance();
-    pairingInitialized = true;
-    pairingPanel.open = false;
-  } catch (error) {
-    const pairingErrorCode = errorCode(error);
-    if (
-      pairingErrorCode === "USER_ALREADY_HAS_DEVICE" ||
-      pairingErrorCode === "DEVICE_ALREADY_BOUND"
-    ) {
-      pairMessage.textContent =
-        "服务器上仍有设备绑定，请先到电脑端撤销后再配对。";
-      pairingDesktopGuidancePinned = true;
-      showPairingDesktopGuidance(true);
-    } else if (
-      pairingErrorCode === "PAIRING_LOCAL_STORAGE_FAILED" ||
-      pairingErrorCode ===
-        "PAIRING_LOCAL_STORAGE_FAILED_REVOKE_PENDING"
-    ) {
-      pairMessage.textContent =
-        "设备未能安全保存到本机，服务器撤销流程待处理。";
-    } else if (
-      pairingErrorCode === "PAIRING_BLOCKED_UNTIL_SERVICE_STOPPED"
-    ) {
-      pairMessage.textContent =
-        "请先处理上方待撤销设备，或在电脑端撤销后再配对。";
-    } else {
-      pairMessage.textContent = errorMessage(error, "设备配对失败。");
-    }
-  } finally {
-    setBusy(scanPairingButton, false);
-    await refreshStatus();
-  }
+  return nativePlugin.pair({
+    code: scannedToken,
+    deviceName: "",
+  });
 }
 
-async function handleBarcodesScanned(event) {
-  if (!pairingScanActive || pairingScanClosing) return;
-  const barcodes = Array.isArray(event?.barcodes)
-    ? event.barcodes
-    : event?.barcode
-      ? [event.barcode]
-      : [];
-  let scannedToken = null;
-  for (const barcode of barcodes) {
-    scannedToken = parsePairingPayload(barcode?.rawValue);
-    if (scannedToken) break;
-  }
-  if (!scannedToken) {
-    pairingScanMessage.textContent =
-      "这不是有效的 LawLink 绑定二维码，请继续扫描。";
-    return;
-  }
+const cancelReasons = new Set([
+  "cancel",
+  "visibilitychange",
+  "pagehide",
+  "back",
+  "escape",
+]);
+const focusReturnReasons = new Set(["cancel", "back", "escape"]);
 
-  pairingScanClosing = true;
-  await stopPairingScan();
-  await pairScannedToken(scannedToken);
-}
-
-async function handleScanError(event) {
-  if (!pairingScanActive || pairingScanClosing) return;
-  pairingScanClosing = true;
-  await stopPairingScan();
-  pairMessage.textContent =
-    typeof event?.message === "string" && event.message
-      ? `扫码失败：${event.message}`
-      : "扫码失败，请重新打开相机后再试。";
-  await refreshStatus();
-}
-
-async function startPairingScan() {
-  if (pairingScanStarting || pairingScanActive) return;
-  const nativePlugin = plugin();
-  const scanner = barcodeScannerPlugin();
-  if (!nativePlugin || !scanner) {
-    pairMessage.textContent = "请在安卓 LawLink 外呼 App 内扫码绑定。";
-    return;
-  }
-
-  const blockedReason = pairingScanBlockedReason(lastDeviceStatus);
-  if (blockedReason === "pending-revocation") {
-    pairMessage.textContent =
-      "请先完成服务器设备撤销，再扫码绑定新的设备凭证。";
-    return;
-  }
-  if (blockedReason === "paired") {
-    pairMessage.textContent =
-      "本机已经绑定。如需更换，请先解除本机绑定。";
-    return;
-  }
-
-  pairingScanStarting = true;
-  scanPairingButton.disabled = true;
-  scanPairingButton.textContent = "正在检查相机…";
-  pairMessage.textContent = "";
-  showCameraPermissionGuidance(false);
-  try {
-    const current = await scanner.checkPermissions();
-    let cameraPermission = current?.camera;
-    if (!cameraPermissionGranted(cameraPermission)) {
-      const requested = await scanner.requestPermissions();
-      cameraPermission = requested?.camera;
-    }
-    if (!cameraPermissionGranted(cameraPermission)) {
+pairingScannerController = new PairingScannerController({
+  scanner: barcodeScannerPlugin,
+  nativePair: nativePairScannedToken,
+  getStatus: () => lastDeviceStatus,
+  refreshStatus: () => refreshStatus(),
+  callbacks: {
+    onBusyChange() {
+      renderPairingScanAvailability(lastDeviceStatus);
+    },
+    onCameraVisible(visible) {
+      document.body.classList.toggle(
+        "barcode-scanner-active",
+        visible,
+      );
+      if (pairingScanOverlay) {
+        pairingScanOverlay.hidden = !visible;
+      }
+      if (visible) {
+        pairingPanel.open = true;
+      }
+    },
+    onProgress(phase) {
+      showPairingScanMessage(
+        phase === "permissions"
+          ? "正在检查相机权限…"
+          : phase === "starting"
+            ? "正在启动相机…"
+            : "请将二维码放入取景框，识别成功后将自动绑定。",
+      );
+    },
+    onBlocked(reason) {
+      showPairingBlockedMessage(reason);
+    },
+    onUnavailable() {
+      pairMessage.textContent =
+        "请在安卓 LawLink 外呼 App 内扫码绑定。";
+    },
+    onPermissionDenied() {
       showCameraPermissionGuidance(true);
       pairMessage.textContent =
         "相机权限未开启。请进入系统设置允许相机权限后再扫码。";
-      return;
-    }
+    },
+    onInvalidPayload() {
+      showPairingScanMessage(
+        "这不是有效的 LawLink 绑定二维码，请继续扫描。",
+      );
+    },
+    onScanError(message) {
+      pairMessage.textContent = `扫码失败：${message}`;
+    },
+    onPairSuccess(result) {
+      pairMessage.textContent =
+        `${result?.deviceName ?? "外呼手机"}绑定成功。`;
+      renderPairingAccount(result?.accountName);
+      clearPairingDesktopGuidance();
+      pairingInitialized = true;
+      pairingPanel.open = false;
+    },
+    onPairError(error) {
+      showPairingError(error);
+    },
+    onSessionEnd(reason) {
+      if (cancelReasons.has(reason)) {
+        pairMessage.textContent = "已取消扫码。";
+      }
+    },
+    onFocusReturn(reason) {
+      if (!focusReturnReasons.has(reason)) return;
+      scanPairingButton?.focus({ preventScroll: true });
+    },
+  },
+});
 
-    pairingPanel.open = true;
-    pairingScanClosing = false;
-    pairingScanActive = true;
-    pairingScanMessage.textContent =
-      "请将二维码放入取景框，识别成功后将自动绑定。";
-    document.body.classList.add("barcode-scanner-active");
-    if (pairingScanOverlay) {
-      pairingScanOverlay.hidden = false;
-    }
+scanPairingButton?.addEventListener("click", () => {
+  void pairingScannerController.start();
+});
 
-    barcodeScannedListener = await scanner.addListener(
-      "barcodesScanned",
-      handleBarcodesScanned,
-    );
-    scanErrorListener = await scanner.addListener(
-      "scanError",
-      handleScanError,
-    );
-    await scanner.startScan();
-  } catch (error) {
-    pairingScanClosing = true;
-    await stopPairingScan();
-    pairMessage.textContent = errorMessage(
-      error,
-      "无法启动扫码相机，请检查相机权限后重试。",
-    );
-  } finally {
-    pairingScanStarting = false;
-    if (!pairingScanActive) {
-      renderPairingScanAvailability(lastDeviceStatus);
-    }
-  }
-}
-
-scanPairingButton?.addEventListener("click", startPairingScan);
-
-cancelPairingScanButton?.addEventListener("click", async () => {
-  if (!pairingScanActive) return;
-  pairingScanClosing = true;
-  await stopPairingScan();
-  pairMessage.textContent = "已取消扫码。";
-  await refreshStatus();
+cancelPairingScanButton?.addEventListener("click", () => {
+  void pairingScannerController.cancel("cancel");
 });
 
 openCameraSettingsButton?.addEventListener("click", async () => {
@@ -520,17 +512,39 @@ openCameraSettingsButton?.addEventListener("click", async () => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "hidden" || !pairingScanActive) {
-    return;
+  if (
+    document.visibilityState === "hidden" &&
+    pairingScannerController.isBusy()
+  ) {
+    void pairingScannerController.cancel("visibilitychange");
   }
-  pairingScanClosing = true;
-  void stopPairingScan();
 });
 
 window.addEventListener("pagehide", () => {
-  if (!pairingScanActive) return;
-  pairingScanClosing = true;
-  void stopPairingScan();
+  if (pairingScannerController.isBusy()) {
+    void pairingScannerController.cancel("pagehide");
+  }
+});
+
+window.addEventListener("popstate", () => {
+  if (pairingScannerController.isBusy()) {
+    void pairingScannerController.cancel("back");
+  }
+});
+
+window.addEventListener("backbutton", () => {
+  if (pairingScannerController.isBusy()) {
+    void pairingScannerController.cancel("back");
+  }
+});
+
+window.addEventListener("keydown", (event) => {
+  if (
+    event.key === "Escape" &&
+    pairingScannerController.isBusy()
+  ) {
+    void pairingScannerController.cancel("escape");
+  }
 });
 
 retryPendingRevocationButton?.addEventListener("click", async () => {

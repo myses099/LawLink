@@ -489,6 +489,7 @@ class DialerBindingRecoveryTest {
                 localStateAvailable = true,
                 localStateErrorCode = null,
                 paired = true,
+                accountName = "王律师",
                 serviceRunning = false,
                 permissionsGranted = true,
                 callLogGranted = true,
@@ -502,6 +503,7 @@ class DialerBindingRecoveryTest {
         assertFalse(statusData.has("serverUrl"))
         assertFalse(statusData.has("deviceId"))
         assertFalse(statusData.has("token"))
+        assertEquals("王律师", statusData.getString("accountName"))
         val pending = statusData.getJSONObject(
             "pendingDeviceRevocation",
         )
