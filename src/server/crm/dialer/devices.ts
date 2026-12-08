@@ -31,6 +31,8 @@ const PAIRING_CODE_DOMAIN =
   "lawlink:crm-dialer:pairing-code:v1:";
 const DEVICE_TOKEN_DOMAIN =
   "lawlink:crm-dialer:device-token:v1:";
+const PAIRING_QR_PREFIX = "lawlink-pair:v1:";
+const PAIRING_TOKEN_LENGTH = 24;
 const PAIRING_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const PAIR_TRANSACTION_MAX_ATTEMPTS = 3;
 const PAIR_TRANSACTION_MAX_WAIT_MS = 500;
@@ -197,7 +199,7 @@ export function hashDialDeviceToken(token: string) {
 }
 
 function randomPairingCode() {
-  const bytes = randomBytes(12);
+  const bytes = randomBytes(PAIRING_TOKEN_LENGTH);
   return Array.from(
     bytes,
     (byte) => PAIRING_CODE_ALPHABET[byte % PAIRING_CODE_ALPHABET.length],
@@ -286,7 +288,10 @@ export async function createDialDevicePairingCode(
     },
   });
 
-  return { code, expiresAt };
+  return {
+    qrPayload: `${PAIRING_QR_PREFIX}${code}`,
+    expiresAt,
+  };
 }
 
 const publicDeviceSelect = {

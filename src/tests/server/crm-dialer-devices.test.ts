@@ -19,6 +19,15 @@ const database = vi.hoisted(() => ({
   $transaction: vi.fn(),
 }));
 
+const crmSession = vi.hoisted(() => ({
+  requireCrmSession: vi.fn(),
+}));
+
+vi.mock("@/lib/prisma", () => ({ prisma: database }));
+vi.mock("@/lib/crm/session", () => ({
+  requireCrmSession: crmSession.requireCrmSession,
+}));
+
 import {
   authenticateDialDevice,
   createDialDevicePairingCode,
@@ -31,6 +40,7 @@ import {
   DIAL_DEVICE_ONLINE_TTL_MS,
   PAIRING_CODE_TTL_MS,
 } from "@/server/crm/dialer/devices";
+import { createDialDevicePairingCodeAction } from "@/server/crm/dialer/actions";
 import {
   advanceDialCommandCompletion,
   advanceDialCommandStatus,
@@ -44,6 +54,8 @@ import {
 
 const NOW = new Date("2026-12-05T10:00:00+08:00");
 const TOKEN = "test-device-token-with-at-least-32-bytes";
+const PAIRING_TOKEN = "ABCD2345EFGH6789JKLMNPQR";
+const QR_PAIRING_PREFIX = "lawlink-pair:v1:";
 const FINGERPRINT_A = "a".repeat(64);
 const FINGERPRINT_B = "b".repeat(64);
 
@@ -178,24 +190,31 @@ describe("外呼设备配对与鉴权", () => {
     );
   });
 
-  it("配对码只以域隔离哈希落库并设置短时有效期", async () => {
+  it("二维码载荷只含一次性令牌且服务端只落域隔离哈希", async () => {
     database.crmOperationReceipt.create.mockResolvedValue({ id: "pair-1" });
 
     const result = await createDialDevicePairingCode(database as never, {
       userId: "user-a",
       now: NOW,
-      generateCode: () => "abcd-2345-efgh",
+      generateCode: () => PAIRING_TOKEN,
     });
 
-    expect(result.code).toBe("ABCD2345EFGH");
-    expect(result.expiresAt).toEqual(
-      new Date(NOW.getTime() + PAIRING_CODE_TTL_MS),
+    expect(result).toEqual({
+      qrPayload: `${QR_PAIRING_PREFIX}${PAIRING_TOKEN}`,
+      expiresAt: new Date(NOW.getTime() + PAIRING_CODE_TTL_MS),
+    });
+    expect(result).not.toHaveProperty("code");
+    const serializedResult = JSON.stringify(result);
+    expect(serializedResult).not.toContain("lawlink.hlhlawyer.cn");
+    expect(serializedResult).not.toContain("user-a");
+    expect(serializedResult).not.toContain(
+      hashDialDevicePairingCode(PAIRING_TOKEN),
     );
     expect(database.crmOperationReceipt.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         actorId: "user-a",
         action: "CRM_DIAL_DEVICE_PAIR",
-        operationId: hashDialDevicePairingCode("ABCD2345EFGH"),
+        operationId: hashDialDevicePairingCode(PAIRING_TOKEN),
         status: "PENDING",
         expiresAt: new Date(NOW.getTime() + PAIRING_CODE_TTL_MS),
       }),
@@ -204,7 +223,42 @@ describe("外呼设备配对与鉴权", () => {
       JSON.stringify(
         database.crmOperationReceipt.create.mock.calls[0],
       ),
-    ).not.toContain("abcd-2345-efgh");
+    ).not.toContain(PAIRING_TOKEN);
+  });
+
+  it("销售端配对 action 只返回不透明二维码载荷", async () => {
+    crmSession.requireCrmSession.mockResolvedValue({
+      session: { user: { id: "user-a" } },
+      scope: "OWN",
+    });
+    database.crmOperationReceipt.create.mockResolvedValue({ id: "pair-1" });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+
+    try {
+      const result = await createDialDevicePairingCodeAction();
+
+      expect(Object.keys(result).sort()).toEqual([
+        "expiresAt",
+        "qrPayload",
+      ]);
+      expect(result.qrPayload).toMatch(
+        /^lawlink-pair:v1:[A-Z0-9]{24}$/,
+      );
+      expect(result.expiresAt).toEqual(
+        new Date(NOW.getTime() + PAIRING_CODE_TTL_MS),
+      );
+      const serializedResult = JSON.stringify(result);
+      expect(serializedResult).not.toContain("lawlink.hlhlawyer.cn");
+      expect(serializedResult).not.toContain("user-a");
+      expect(serializedResult).not.toContain(
+        hashDialDevicePairingCode(
+          result.qrPayload.slice(QR_PAIRING_PREFIX.length),
+        ),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("兑换时只存设备令牌哈希，明文令牌仅在返回值出现一次", async () => {

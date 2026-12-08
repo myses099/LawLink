@@ -24,9 +24,13 @@ const deviceIdSchema = z.string().cuid();
 
 export async function createDialDevicePairingCodeAction() {
   const { session } = await requireCrmSession("crm.write");
-  return createDialDevicePairingCode(prisma, {
+  const pairing = await createDialDevicePairingCode(prisma, {
     userId: session.user.id,
   });
+  return {
+    qrPayload: pairing.qrPayload,
+    expiresAt: pairing.expiresAt,
+  };
 }
 
 export async function revokeDialDeviceAction(input: {
