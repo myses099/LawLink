@@ -1023,6 +1023,100 @@ describe("外呼会话状态机", () => {
     },
   );
 
+  it.each([
+    [
+      "P2010 meta.code=40001",
+      {
+        code: "P2010",
+        meta: { code: "40001" },
+      },
+    ],
+    [
+      "P2010 meta.code=40P01",
+      {
+        code: "P2010",
+        meta: { code: "40P01" },
+      },
+    ],
+    [
+      "nested cause SQLSTATE 40001",
+      {
+        code: "P2010",
+        cause: {
+          meta: { code: "40001" },
+        },
+      },
+    ],
+    [
+      "string Code 40001",
+      new Error(
+        "Raw query failed. Code: `40001`. Message: could not serialize access",
+      ),
+    ],
+    [
+      "meta.message SQLSTATE 40P01",
+      {
+        code: "P2010",
+        meta: {
+          message:
+            "ERROR: deadlock detected (SQLSTATE 40P01)",
+        },
+      },
+    ],
+  ])(
+    "Serializable %s 按可重试冲突处理",
+    async (_label, conflict) => {
+      const transaction = vi.fn(async () => {
+        throw conflict;
+      });
+
+      await expect(
+        controlDeviceDialSession(
+          { $transaction: transaction } as never,
+          {
+            token: DEVICE_TOKEN,
+            action: "pause",
+          },
+        ),
+      ).rejects.toMatchObject<DialerApiError>({
+        name: "DialerApiError",
+        code: "SESSION_CONFLICT",
+        status: 409,
+        retryable: true,
+      });
+      expect(transaction).toHaveBeenCalledTimes(
+        DIAL_SESSION_TRANSACTION_MAX_ATTEMPTS,
+      );
+    },
+  );
+
+  it("普通 Prisma P2010 不按并发冲突重试", async () => {
+    const ordinaryP2010 = Object.assign(
+      new Error("Raw query failed"),
+      {
+        code: "P2010",
+        meta: {
+          code: "P2010",
+          message: "column 40001 does not exist",
+        },
+      },
+    );
+    const transaction = vi.fn(async () => {
+      throw ordinaryP2010;
+    });
+
+    await expect(
+      controlDeviceDialSession(
+        { $transaction: transaction } as never,
+        {
+          token: DEVICE_TOKEN,
+          action: "pause",
+        },
+      ),
+    ).rejects.toBe(ordinaryP2010);
+    expect(transaction).toHaveBeenCalledOnce();
+  });
+
   it("设备离线继续返回明确 retryable DEVICE_OFFLINE", async () => {
     const now = new Date("2026-12-07T03:01:05.000Z");
     const paused = sessionRow({

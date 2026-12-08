@@ -15,6 +15,10 @@ import {
   DialerApiError,
   invalidDeviceError,
 } from "./errors";
+import {
+  collectDialerErrorSignals,
+  hasDialerErrorCode,
+} from "./error-chain";
 import { lockDialerStateTx } from "./locks";
 
 export type DialSessionAction = "PAUSE" | "RESUME" | "END";
@@ -30,6 +34,13 @@ export const DIAL_SESSION_TRANSACTION_RETRY_BUDGET_MS = 12_000;
 
 const DIAL_SESSION_TRANSACTION_TIMEOUT_MS = 15_000;
 const DIAL_SESSION_RETRY_BASE_DELAY_MS = 25;
+const DIAL_SESSION_TRANSACTION_RETRY_CODES = new Set([
+  "P2034",
+  "P2028",
+  "55P03",
+  "40001",
+  "40P01",
+]);
 const OPEN_DIAL_SESSION_STATUSES: CrmDialSessionStatus[] = [
   "ACTIVE",
   "PAUSED",
@@ -716,51 +727,10 @@ async function cancelPendingSessionCommandsTx(
   await tx.crmCompanyLease.deleteMany({ where: { sessionId } });
 }
 
-function dialSessionTransactionErrorCodes(error: unknown) {
-  const codes = new Set<string>();
-  const queue: Array<{ value: unknown; depth: number }> = [
-    { value: error, depth: 0 },
-  ];
-  const seen = new Set<object>();
-  while (queue.length > 0) {
-    const current = queue.shift();
-    if (!current || current.depth > 4) continue;
-    const { value, depth } = current;
-    if (typeof value !== "object" || value === null) continue;
-    if (seen.has(value)) continue;
-    seen.add(value);
-    const record = value as Record<string, unknown>;
-    for (const key of ["code", "errorCode", "sqlState"]) {
-      const code = record[key];
-      if (
-        typeof code === "string" ||
-        typeof code === "number"
-      ) {
-        codes.add(String(code));
-      }
-    }
-    for (const key of [
-      "meta",
-      "cause",
-      "originalError",
-      "error",
-      "innerError",
-    ]) {
-      const nested = record[key];
-      if (nested !== undefined) {
-        queue.push({ value: nested, depth: depth + 1 });
-      }
-    }
-  }
-  return codes;
-}
-
 function isDialSessionTransactionRetry(error: unknown) {
-  const codes = dialSessionTransactionErrorCodes(error);
-  return (
-    codes.has("P2034") ||
-    codes.has("P2028") ||
-    codes.has("55P03")
+  return hasDialerErrorCode(
+    collectDialerErrorSignals(error),
+    DIAL_SESSION_TRANSACTION_RETRY_CODES,
   );
 }
 
