@@ -25,10 +25,10 @@ import {
   resumeDialSession,
   startDialSession,
 } from "@/server/crm/dialer/sessions";
+import { lockDialerStateTx } from "@/server/crm/dialer/locks";
 import { syncPermanentDialBlocks } from "@/server/crm/dialer/blocks";
 
-const configuredUrl =
-  process.env.CRM_DIALER_TEST_DATABASE_URL?.trim() ?? "";
+const configuredUrl = process.env.CRM_DIALER_TEST_DATABASE_URL?.trim() ?? "";
 const isolatedSchema = /^crm_dialer_test_[a-z0-9_]+$/;
 let prisma: PrismaClient;
 
@@ -235,6 +235,48 @@ describe.skipIf(!configuredUrl)(
         }),
       ).resolves.toMatchObject({ status: "ENDED" });
     });
+
+    it("设备长轮询持有全局锁时，暂停仍通过会话行优先完成", async () => {
+      const actor = await createActor();
+      const device = await createDevice(actor.id, "锁竞争暂停手机");
+      const session = await startDialSession(prisma, {
+        actorId: actor.id,
+        deviceId: device.id,
+        now: NOW,
+      });
+
+      let releaseLock = () => {};
+      let markLocked = () => {};
+      const lockHeld = new Promise<void>((resolve) => {
+        markLocked = resolve;
+      });
+      const release = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+      const holder = prisma.$transaction(
+        async (tx) => {
+          await lockDialerStateTx(tx);
+          markLocked();
+          await release;
+        },
+        { timeout: 10_000 },
+      );
+
+      await lockHeld;
+      try {
+        await expect(
+          pauseDialSession(prisma, {
+            actorId: actor.id,
+            sessionId: session.id,
+            pauseReason: "全局锁竞争下的高优先级暂停",
+            now: new Date(NOW.getTime() + 1_000),
+          }),
+        ).resolves.toMatchObject({ status: "PAUSED" });
+      } finally {
+        releaseLock();
+        await holder;
+      }
+    }, 15_000);
 
     it("通话进行中禁止结束会话，避免遗留活动指令和提前释放企业锁", async () => {
       const actor = await createActor();
@@ -508,9 +550,7 @@ describe.skipIf(!configuredUrl)(
       expect(lead).toMatchObject({
         ownerId: actor.id,
         poolStatus: "OWNED",
-        nextFollowUpAt: new Date(
-          NOW.getTime() + 20_000 + 3 * 86_400_000,
-        ),
+        nextFollowUpAt: new Date(NOW.getTime() + 20_000 + 3 * 86_400_000),
       });
       expect(
         await prisma.clientFollowUp.count({
@@ -898,9 +938,7 @@ describe.skipIf(!configuredUrl)(
       });
       expect(block.type).toBe("TEMPORARY");
       expect(block.expiresAt?.getTime()).toBe(
-        new Date(
-          NOW.getTime() + 60_500 + 14 * 86_400_000,
-        ).getTime(),
+        new Date(NOW.getTime() + 60_500 + 14 * 86_400_000).getTime(),
       );
     }, 30_000);
 
@@ -1081,9 +1119,7 @@ describe.skipIf(!configuredUrl)(
       );
       expect(
         permanent.some(
-          (block) =>
-            block.scope === "PHONE" &&
-            block.scopeKey.length === 64,
+          (block) => block.scope === "PHONE" && block.scopeKey.length === 64,
         ),
       ).toBe(true);
     }, 30_000);
@@ -1130,9 +1166,9 @@ describe.skipIf(!configuredUrl)(
         select: { status: true },
       });
       expect(canceled).toHaveLength(2);
-      expect(
-        canceled.every((command) => command.status === "CANCELED"),
-      ).toBe(true);
+      expect(canceled.every((command) => command.status === "CANCELED")).toBe(
+        true,
+      );
       expect(
         await prisma.crmCompanyLease.count({
           where: {
@@ -1149,27 +1185,19 @@ describe.skipIf(!configuredUrl)(
         select: { status: true },
       });
       expect(paused).toHaveLength(2);
-      expect(
-        paused.every((session) => session.status === "PAUSED"),
-      ).toBe(true);
+      expect(paused.every((session) => session.status === "PAUSED")).toBe(true);
     }, 30_000);
 
     it("已解除的永久禁呼再次同步时不会取消新的待拨指令", async () => {
       const firstActor = await createActor();
-      const firstDevice = await createDevice(
-        firstActor.id,
-        "解除禁呼设备甲",
-      );
+      const firstDevice = await createDevice(firstActor.id, "解除禁呼设备甲");
       const phone = "13900001010";
       const firstCandidate = await createCandidate({
         actorId: firstActor.id,
         name: "解除禁呼企业甲",
         phone,
       });
-      const firstCommand = await getCommand(
-        firstActor.id,
-        firstDevice,
-      );
+      const firstCommand = await getCommand(firstActor.id, firstDevice);
       expect(firstCommand.phone).toBe(phone);
       const sourceId = `clear-${randomUUID()}`;
       await syncPermanentDialBlocks(prisma, {
@@ -1203,19 +1231,13 @@ describe.skipIf(!configuredUrl)(
       });
 
       const secondActor = await createActor();
-      const secondDevice = await createDevice(
-        secondActor.id,
-        "解除禁呼设备乙",
-      );
+      const secondDevice = await createDevice(secondActor.id, "解除禁呼设备乙");
       await createCandidate({
         actorId: secondActor.id,
         name: "解除禁呼企业乙",
         phone,
       });
-      const secondCommand = await getCommand(
-        secondActor.id,
-        secondDevice,
-      );
+      const secondCommand = await getCommand(secondActor.id, secondDevice);
       expect(secondCommand.phone).toBe(phone);
       await syncPermanentDialBlocks(prisma, {
         phoneValues: [phone],
@@ -1293,12 +1315,8 @@ describe.skipIf(!configuredUrl)(
       const [completion, end] = results;
       expect(completion.status).toBe("fulfilled");
       if (end.status === "rejected") {
-        expect(String(end.reason)).toContain(
-          "当前通话尚未结束",
-        );
-        expect(String(end.reason)).not.toMatch(
-          /deadlock|P2034|serialization/i,
-        );
+        expect(String(end.reason)).toContain("当前通话尚未结束");
+        expect(String(end.reason)).not.toMatch(/deadlock|P2034|serialization/i);
       }
       expect(
         await prisma.crmDialCommand.findUniqueOrThrow({

@@ -64,9 +64,14 @@ const IN_PROGRESS_COMMAND_STATUSES = new Set<CrmDialCommandStatus>([
 ]);
 
 function errorMessage(caught: unknown, fallback: string) {
-  return caught instanceof ActionError
-    ? caught.message
-    : actionErrorMessage(caught) || fallback;
+  if (caught instanceof ActionError) return caught.message;
+  if (
+    caught instanceof Error &&
+    ("digest" in caught || caught.message.includes("Minified React error #441"))
+  ) {
+    return "外呼状态更新未完成，请刷新页面后重试。";
+  }
+  return actionErrorMessage(caught) || fallback;
 }
 
 export function CallConsole({

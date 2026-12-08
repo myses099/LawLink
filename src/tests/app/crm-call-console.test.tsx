@@ -142,6 +142,27 @@ describe("电脑端自动外呼控制台", () => {
     expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
   });
 
+  it("服务端动作失败时不向销售暴露 React 内部错误码", async () => {
+    mocks.pauseDialSessionAction.mockRejectedValue(
+      Object.assign(new Error("Minified React error #441"), {
+        digest: "test-digest",
+      }),
+    );
+    render(
+      <CallConsole canWrite devices={[DEVICE]} session={SESSION} call={CALL} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "暂停" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "外呼状态更新未完成，请刷新页面后重试。",
+      ),
+    );
+    expect(
+      screen.queryByText(/Minified React error #441/),
+    ).not.toBeInTheDocument();
+  });
+
   it("未选择在线手机时禁止开始自动外呼", () => {
     render(
       <CallConsole

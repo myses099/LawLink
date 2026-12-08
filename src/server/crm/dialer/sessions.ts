@@ -4,19 +4,12 @@ import {
   type PrismaClient,
 } from "@prisma/client";
 import { ActionError } from "@/lib/action-error";
-import {
-  crmScopeFor,
-  validGrants,
-  type RoleUser,
-} from "@/lib/roles/catalog";
+import { crmScopeFor, validGrants, type RoleUser } from "@/lib/roles/catalog";
 import { auditTx } from "@/server/audit";
 import { isDeviceOnline } from "./devices";
 import { lockDialerStateTx } from "./locks";
 
-export type DialSessionAction =
-  | "PAUSE"
-  | "RESUME"
-  | "END";
+export type DialSessionAction = "PAUSE" | "RESUME" | "END";
 
 export type DialSessionDto = {
   id: string;
@@ -161,6 +154,15 @@ async function loadSessionForActorTx(
     actorId: string;
   },
 ) {
+  const locked = await tx.$queryRaw<Array<{ id: string }>>(
+    Prisma.sql`
+      SELECT "id"
+      FROM "CrmDialSession"
+      WHERE "id" = ${input.sessionId}
+      FOR UPDATE
+    `,
+  );
+  if (locked.length === 0) throw new ActionError("外呼会话不存在");
   const row = await tx.crmDialSession.findUnique({
     where: { id: input.sessionId },
     select: sessionSelect,
@@ -222,16 +224,11 @@ export async function startDialSessionTx(
     select: sessionSelect,
   });
   if (current) {
-    if (
-      current.deviceId === device.id &&
-      current.status === "ACTIVE"
-    ) {
+    if (current.deviceId === device.id && current.status === "ACTIVE") {
       return toDto(current);
     }
     if (current.deviceId !== device.id) {
-      throw new ActionError(
-        "已有未结束的外呼会话，请先在原设备继续或结束",
-      );
+      throw new ActionError("已有未结束的外呼会话，请先在原设备继续或结束");
     }
     throw new ActionError("已有暂停中的外呼会话，请选择继续或结束");
   }
@@ -264,10 +261,13 @@ export async function changeDialSessionTx(
     action: DialSessionAction;
     pauseReason?: string | null;
     now?: Date;
+    lockGlobalState?: boolean;
   },
 ) {
   const now = input.now ?? new Date();
-  await lockDialerStateTx(tx);
+  if (input.lockGlobalState !== false) {
+    await lockDialerStateTx(tx);
+  }
   await loadAuthorizedActorTx(tx, input.actorId);
   const current = await loadSessionForActorTx(tx, input);
   if (input.action === "RESUME") {
@@ -281,9 +281,7 @@ export async function changeDialSessionTx(
       select: { id: true },
     });
     if (activeCommand) {
-      throw new ActionError(
-        "当前通话尚未结束，不能继续下一条外呼",
-      );
+      throw new ActionError("当前通话尚未结束，不能继续下一条外呼");
     }
     const device = await tx.crmDialDevice.findUnique({
       where: { id: current.deviceId },
@@ -311,15 +309,10 @@ export async function changeDialSessionTx(
       select: { id: true, status: true },
     });
     if (activeCommand) {
-      throw new ActionError(
-        "当前通话尚未结束，请先完成通话结果再结束外呼会话",
-      );
+      throw new ActionError("当前通话尚未结束，请先完成通话结果再结束外呼会话");
     }
   }
-  const next = transitionDialSessionStatus(
-    current.status,
-    input.action,
-  );
+  const next = transitionDialSessionStatus(current.status, input.action);
   if (next === current.status) {
     if (input.action === "END") {
       await cancelPendingSessionCommandsTx(tx, current.id);
@@ -335,8 +328,7 @@ export async function changeDialSessionTx(
       ...(next === "PAUSED"
         ? {
             pausedAt: now,
-            pauseReason:
-              input.pauseReason?.trim() || "MANUAL_PAUSE",
+            pauseReason: input.pauseReason?.trim() || "MANUAL_PAUSE",
           }
         : {}),
       ...(next === "ACTIVE"
@@ -419,6 +411,7 @@ export async function pauseDialSession(
     changeDialSessionTx(tx, {
       ...input,
       action: "PAUSE",
+      lockGlobalState: false,
     }),
   );
 }
@@ -451,6 +444,7 @@ export async function endDialSession(
     changeDialSessionTx(tx, {
       ...input,
       action: "END",
+      lockGlobalState: false,
     }),
   );
 }
