@@ -17,6 +17,10 @@ import {
   applyEnterpriseImport,
   previewEnterpriseImport,
 } from "@/server/enterprise/importer";
+import {
+  AiqichaImportError,
+  type AiqichaImportErrorCode,
+} from "@/server/enterprise/import-security";
 import { requireEnterpriseImportAdmin } from "@/server/enterprise/access";
 
 async function requireEnterpriseImporter() {
@@ -32,6 +36,33 @@ const pollEnterpriseImportSchema = z
   })
   .strict();
 
+const IMPORT_STRUCTURE_MESSAGE =
+  "该文件不是爱企查企业版原始导出文件，请在爱企查使用「企业查询导出数据」重新下载 XLSX 后导入";
+const IMPORT_LIMIT_MESSAGE =
+  "文件内容超过企业导入的安全处理上限，请拆分文件后重新导入";
+const IMPORT_FILE_MESSAGE =
+  "文件无法作为爱企查 XLSX 安全读取，请重新从爱企查导出后重试";
+
+function previewImportErrorMessage(code: AiqichaImportErrorCode): string {
+  switch (code) {
+    case "INVALID_HEADER":
+    case "INVALID_XLSX_STRUCTURE":
+    case "INVALID_XML":
+      return IMPORT_STRUCTURE_MESSAGE;
+    case "WORKBOOK_LIMIT_EXCEEDED":
+      return IMPORT_LIMIT_MESSAGE;
+    case "INVALID_BATCH_SIZE":
+    case "INVALID_WORKSPACE_CONFIGURATION":
+    case "WORKBOOK_CLEANUP_FAILED":
+      return "企业导入暂存服务暂不可用，请稍后重试";
+    case "UNSUPPORTED_FILE_TYPE":
+    case "INVALID_MIME_TYPE":
+    case "INVALID_FILE_TYPE":
+    case "INVALID_XLSX":
+      return IMPORT_FILE_MESSAGE;
+  }
+}
+
 export async function previewEnterpriseImportAction(formData: FormData) {
   const session = await requireEnterpriseImporter();
   const file = formData.get("file");
@@ -42,12 +73,20 @@ export async function previewEnterpriseImportAction(formData: FormData) {
     throw new ActionError(ENTERPRISE_IMPORT_FILE_TOO_LARGE_MESSAGE);
   }
 
-  const summary = await previewEnterpriseImport({
-    bytes: Buffer.from(await file.arrayBuffer()),
-    fileName: file.name,
-    mimeType: file.type,
-    importedById: session.user.id,
-  });
+  let summary: Awaited<ReturnType<typeof previewEnterpriseImport>>;
+  try {
+    summary = await previewEnterpriseImport({
+      bytes: Buffer.from(await file.arrayBuffer()),
+      fileName: file.name,
+      mimeType: file.type,
+      importedById: session.user.id,
+    });
+  } catch (error) {
+    if (error instanceof AiqichaImportError) {
+      throw new ActionError(previewImportErrorMessage(error.code));
+    }
+    throw error;
+  }
   return toPublicEnterpriseImportSummary(summary);
 }
 

@@ -22,7 +22,7 @@ export default async function EnterpriseImportPage() {
         title="企业档案导入"
         sub="上传爱企查企业版官方 XLSX，先预检再二次确认导入；预检只生成批次，不会写企业档案。"
       />
-      <EnterpriseImportView initialHistory={history} />
+      <EnterpriseImportView initialHistory={history} enableBatch />
     </div>
   );
 }

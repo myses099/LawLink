@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionError } from "@/lib/action-error";
+import { AiqichaImportError } from "@/server/enterprise/import-security";
 
 const mocks = vi.hoisted(() => ({
   requireSystemAdmin: vi.fn(),
@@ -134,5 +135,32 @@ describe("企业导入 Action 权限", () => {
       batchId: "batch-1",
     });
     expect(mocks.getEnterpriseImportBatchStatus).toHaveBeenCalledOnce();
+  });
+
+  it("非爱企查原始工作簿返回可读业务错误，不暴露 React 441", async () => {
+    mocks.requireSystemAdmin.mockResolvedValue({
+      user: {
+        id: "admin-1",
+        role: "CUSTOM",
+        systemRole: "SUPER_ADMIN",
+      },
+    });
+    mocks.previewEnterpriseImport.mockRejectedValueOnce(
+      new AiqichaImportError(
+        "INVALID_XLSX_STRUCTURE",
+        "OOXML 内部结构不应直接展示",
+      ),
+    );
+    const formData = new FormData();
+    formData.append(
+      "file",
+      new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], "企业汇总.xlsx"),
+    );
+
+    await expect(
+      previewEnterpriseImportAction(formData),
+    ).rejects.toThrow(
+      "该文件不是爱企查企业版原始导出文件",
+    );
   });
 });

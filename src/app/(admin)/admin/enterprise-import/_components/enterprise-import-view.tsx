@@ -24,6 +24,7 @@ import {
   normalizeEnterpriseImportFile,
   validateEnterpriseImportFile,
 } from "./import-file-validation";
+import { EnterpriseBatchImportView } from "./enterprise-batch-import-view";
 import { ImportHistory } from "./import-history";
 import { ImportPreview } from "./import-preview";
 import { ImportUploader } from "./import-uploader";
@@ -47,6 +48,19 @@ function countsOf(summary: PublicEnterpriseImportSummary) {
 }
 
 export function EnterpriseImportView({
+  initialHistory,
+  enableBatch = false,
+}: {
+  initialHistory: EnterpriseImportBatchSummary[];
+  enableBatch?: boolean;
+}) {
+  if (enableBatch) {
+    return <EnterpriseBatchImportView initialHistory={initialHistory} />;
+  }
+  return <SingleEnterpriseImportView initialHistory={initialHistory} />;
+}
+
+function SingleEnterpriseImportView({
   initialHistory,
 }: {
   initialHistory: EnterpriseImportBatchSummary[];
