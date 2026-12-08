@@ -9,7 +9,6 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
@@ -231,6 +230,8 @@ class OutboundDialService : Service() {
         } finally {
             stopCallHeartbeat()
             activeCommandId.compareAndSet(command.id, null)
+            CallLaunchCoordinator.clear(command.id)
+            cancelOutgoingCallNotification()
         }
     }
 
@@ -268,22 +269,20 @@ class OutboundDialService : Service() {
             message = "正在拉起系统电话",
             startedAtMillis = startedAtMillis,
         )
-        val callIntent = Intent(
-            Intent.ACTION_CALL,
-            Uri.fromParts("tel", normalizedPhone, null),
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try {
-            startActivity(callIntent)
-        } catch (_: Exception) {
-            completeWithRetry(
+        CallLaunchCoordinator.prepare(
+            commandId = command.id,
+            phone = normalizedPhone,
+        )
+        if (!postOutgoingCallNotification(command)) {
+            failBeforeCallStarts(
                 api = api,
                 credentials = credentials,
-                commandId = command.id,
-                technicalResult = "FAILED",
-                startedAt = iso(startedAtMillis),
-                endedAt = isoNow(),
-                durationSeconds = 0,
-                failureCode = "DIAL_FAILED",
+                command = command,
+                failureCode =
+                    OutgoingCallActivity
+                        .BACKGROUND_ACTIVITY_PERMISSION_REQUIRED,
+                message =
+                    "无法显示全屏拨号通知，请开启通知和后台弹出界面权限",
             )
             return
         }
@@ -324,6 +323,18 @@ class OutboundDialService : Service() {
         var observedActive = false
         val waitStartedAtElapsed = SystemClock.elapsedRealtime()
         while (running.get()) {
+            val launchFailure =
+                CallLaunchCoordinator.consumeFailure(command.id)
+            if (launchFailure != null) {
+                failBeforeCallStarts(
+                    api = api,
+                    credentials = credentials,
+                    command = command,
+                    failureCode = launchFailure.errorCode,
+                    message = launchFailure.message,
+                )
+                return
+            }
             val state = runCatching {
                 telephonyManager.callState
             }.getOrDefault(TelephonyManager.CALL_STATE_IDLE)
@@ -337,6 +348,7 @@ class OutboundDialService : Service() {
             when (decision) {
                 CallStartDecision.Active -> {
                     observedActive = true
+                    cancelOutgoingCallNotification()
                     DialerRuntimeState.update(
                         commandId = command.id,
                         phase = "IN_CALL",
@@ -455,21 +467,39 @@ class OutboundDialService : Service() {
         command: DialCommand,
         timeout: CallStartDecision.Timeout,
     ) {
+        failBeforeCallStarts(
+            api = api,
+            credentials = credentials,
+            command = command,
+            failureCode = timeout.failureCode,
+            message = timeout.message,
+        )
+    }
+
+    private fun failBeforeCallStarts(
+        api: DialerApi,
+        credentials: DeviceCredentials,
+        command: DialCommand,
+        failureCode: String,
+        message: String,
+    ) {
+        CallLaunchCoordinator.clear(command.id)
+        cancelOutgoingCallNotification()
         completeWithRetry(
             api = api,
             credentials = credentials,
             commandId = command.id,
-            technicalResult = timeout.technicalResult,
+            technicalResult = "FAILED",
             startedAt = null,
             endedAt = isoNow(),
-            durationSeconds = timeout.durationSeconds,
-            failureCode = timeout.failureCode,
+            durationSeconds = 0,
+            failureCode = failureCode,
         )
         DialerRuntimeState.failed(
             command.id,
-            timeout.message,
+            message,
         )
-        updateNotification(timeout.message)
+        updateNotification(message)
     }
 
     private fun waitForCallLogMatch(
@@ -858,7 +888,7 @@ class OutboundDialService : Service() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager =
             getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(
+        val serviceChannel = NotificationChannel(
             CHANNEL_ID,
             "LawLink 外呼服务",
             NotificationManager.IMPORTANCE_LOW,
@@ -866,7 +896,114 @@ class OutboundDialService : Service() {
             description = "保持受控外呼服务和当前通话状态"
             setShowBadge(false)
         }
-        manager.createNotificationChannel(channel)
+        val outgoingCallChannel = NotificationChannel(
+            OUTGOING_CALL_CHANNEL_ID,
+            "LawLink 系统电话启动",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "从后台显示受控全屏通知并拉起系统电话"
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
+        }
+        manager.createNotificationChannel(serviceChannel)
+        manager.createNotificationChannel(outgoingCallChannel)
+    }
+
+    private fun postOutgoingCallNotification(
+        command: DialCommand,
+    ): Boolean {
+        if (backgroundActivityPermissionStatus(this) == false) {
+            return false
+        }
+        val manager = NotificationManagerCompat.from(this)
+        if (!canUseOutgoingCallNotification(manager)) return false
+
+        val launchIntent = Intent(this, OutgoingCallActivity::class.java)
+            .setAction(OutgoingCallActivity.ACTION_LAUNCH_CALL)
+            .putExtra(
+                OutgoingCallActivity.EXTRA_COMMAND_ID,
+                command.id,
+            )
+            .addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP,
+            )
+        val launchPendingIntent = PendingIntent.getActivity(
+            this,
+            OUTGOING_CALL_NOTIFICATION_ID,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(
+            this,
+            OUTGOING_CALL_CHANNEL_ID,
+        )
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("正在启动系统电话")
+            .setContentText("手机尾号 ${command.phoneLast4} · 点击继续")
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setSound(null)
+            .setAutoCancel(true)
+            .setOngoing(false)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(launchPendingIntent)
+            .setFullScreenIntent(launchPendingIntent, true)
+            .setTimeoutAfter(
+                CallStartPolicy.IDLE_TIMEOUT_MILLIS + 2_000L,
+            )
+            .build()
+        return try {
+            manager.notify(
+                OUTGOING_CALL_NOTIFICATION_ID,
+                notification,
+            )
+            true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun canUseOutgoingCallNotification(
+        manager: NotificationManagerCompat,
+    ): Boolean {
+        if (!manager.areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = manager.getNotificationChannel(
+                OUTGOING_CALL_CHANNEL_ID,
+            ) ?: return false
+            if (
+                channel.importance ==
+                NotificationManager.IMPORTANCE_NONE
+            ) {
+                return false
+            }
+        }
+        if (
+            Build.VERSION.SDK_INT >=
+            Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        ) {
+            val notificationManager =
+                getSystemService(NotificationManager::class.java)
+                    ?: return false
+            if (!notificationManager.canUseFullScreenIntent()) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun cancelOutgoingCallNotification() {
+        runCatching {
+            NotificationManagerCompat.from(this)
+                .cancel(OUTGOING_CALL_NOTIFICATION_ID)
+        }
     }
 
     private fun startForegroundSafely(notification: Notification) {
@@ -960,7 +1097,10 @@ class OutboundDialService : Service() {
         const val ACTION_START = "cn.hlhlawyer.lawlink.dialer.START"
         const val ACTION_STOP = "cn.hlhlawyer.lawlink.dialer.STOP"
         private const val CHANNEL_ID = "lawlink_outbound_calls"
+        private const val OUTGOING_CALL_CHANNEL_ID =
+            "lawlink_outgoing_call"
         private const val NOTIFICATION_ID = 1701
+        private const val OUTGOING_CALL_NOTIFICATION_ID = 1702
         private const val HEARTBEAT_INTERVAL_MS = 20_000L
         private const val CALL_LOG_LOOKUP_ATTEMPTS = 6
         private val CHINA_MOBILE_PATTERN =

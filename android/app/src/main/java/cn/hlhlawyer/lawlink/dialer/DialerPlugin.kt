@@ -338,12 +338,21 @@ internal object DialerPairingCompensationState {
     }
 
     fun markRetryFailed() {
-        pending.updateAndGet { record ->
-            record?.copy(
-                attempts = record.attempts + 1,
-                errorCode = DialErrorPolicy.PENDING_DEVICE_REVOCATION,
-                retryable = true,
-            )
+        while (true) {
+            val record = pending.get() ?: return
+            if (
+                pending.compareAndSet(
+                    record,
+                    record.copy(
+                        attempts = record.attempts + 1,
+                        errorCode =
+                            DialErrorPolicy.PENDING_DEVICE_REVOCATION,
+                        retryable = true,
+                    ),
+                )
+            ) {
+                return
+            }
         }
     }
 

@@ -42,7 +42,7 @@ object DialerRuntimeState {
         startedAtMillis: Long? = null,
         endedAtMillis: Long? = null,
     ) {
-        current.updateAndGet { previous ->
+        updateCurrent { previous ->
             if (previous.commandId != commandId) previous
             else previous.copy(
                 phase = phase,
@@ -62,7 +62,7 @@ object DialerRuntimeState {
         message: String,
         endedAtMillis: Long,
     ) {
-        current.updateAndGet { previous ->
+        updateCurrent { previous ->
             if (previous.commandId != commandId) previous
             else previous.copy(
                 phase = "COMPLETED",
@@ -75,7 +75,7 @@ object DialerRuntimeState {
     }
 
     fun failed(commandId: String, message: String) {
-        current.updateAndGet { previous ->
+        updateCurrent { previous ->
             if (previous.commandId != commandId) previous
             else previous.copy(
                 phase = "FAILED",
@@ -83,6 +83,16 @@ object DialerRuntimeState {
                 endedAtMillis = System.currentTimeMillis(),
                 updatedAtMillis = System.currentTimeMillis(),
             )
+        }
+    }
+
+    private inline fun updateCurrent(
+        transform: (DialerRuntimeSnapshot) -> DialerRuntimeSnapshot,
+    ) {
+        while (true) {
+            val previous = current.get()
+            val next = transform(previous)
+            if (current.compareAndSet(previous, next)) return
         }
     }
 }
