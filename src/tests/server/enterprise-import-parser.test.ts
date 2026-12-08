@@ -425,6 +425,33 @@ describe("parseAiqichaWorkbook", () => {
     );
   });
 
+  it("将不足四个 ASCII 字母或数字的邮箱标记为 INVALID_EMAIL", async () => {
+    const buffer = await workbookBuffer({
+      rows: [
+        validRow({
+          [COLUMN.email]: "a@b.c",
+        }),
+      ],
+    });
+
+    const result = await parseAiqichaWorkbook(buffer);
+
+    expect(result.rows[0]).toMatchObject({
+      emails: [],
+      primaryEmail: null,
+    });
+    expect(result.errors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          row: 4,
+          column: 14,
+          header: "邮箱",
+          reason: "INVALID_EMAIL",
+        }),
+      ]),
+    );
+  });
+
   it("严格拒绝表头名称、顺序或额外列不一致的工作簿", async () => {
     const wrongOrder = [...EXPECTED_HEADERS];
     [wrongOrder[0], wrongOrder[1]] = [wrongOrder[1], wrongOrder[0]];

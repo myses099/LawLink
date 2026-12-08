@@ -431,6 +431,10 @@ function normalizedEmail(value: string): string | null {
   ) {
     return null;
   }
+  const asciiAlphanumericCount = [...normalized].filter((character) =>
+    /^[A-Za-z0-9]$/.test(character),
+  ).length;
+  if (asciiAlphanumericCount < 4) return null;
   return normalized;
 }
 
