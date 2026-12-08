@@ -1008,9 +1008,9 @@ class DialerPlugin : Plugin() {
             call.reject("请先完成设备配对", "NOT_PAIRED")
             return
         }
-        if (!allRequiredPermissionsGranted()) {
+        if (!phonePermissionsGranted()) {
             call.reject(
-                "请先授予电话和通知权限",
+                "请先授予电话和通话状态权限",
                 "PERMISSION_REQUIRED",
             )
             return
@@ -1026,6 +1026,22 @@ class DialerPlugin : Plugin() {
             call.reject(
                 "请先开启小米“后台弹出界面”权限，允许 App 从后台拉起系统电话",
                 "BACKGROUND_ACTIVITY_PERMISSION_REQUIRED",
+            )
+            return
+        }
+        val notificationFailure =
+            OutgoingCallNotifications.preflight(context)
+        if (notificationFailure != null) {
+            call.reject(
+                notificationFailure.message,
+                notificationFailure.errorCode,
+                pairingFailureData(
+                    DialerPairingFailure(
+                        message = notificationFailure.message,
+                        errorCode = notificationFailure.errorCode,
+                        retryable = false,
+                    ),
+                ),
             )
             return
         }
@@ -1121,6 +1137,13 @@ class DialerPlugin : Plugin() {
             required += Manifest.permission.POST_NOTIFICATIONS
         }
         return required.all(::isPermissionGranted)
+    }
+
+    private fun phonePermissionsGranted(): Boolean {
+        return listOf(
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_PHONE_STATE,
+        ).all(::isPermissionGranted)
     }
 
     private fun runSessionRequest(

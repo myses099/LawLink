@@ -10,29 +10,35 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.telecom.PhoneAccountHandle
+import android.telecom.TelecomManager
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 internal data class PendingCallLaunch(
     val commandId: String,
     val phone: String,
-)
-
-internal data class CallLaunchFailure(
-    val errorCode: String,
-    val message: String,
+    val phoneAccountHandle: PhoneAccountHandle,
 )
 
 internal object CallLaunchCoordinator {
     private val lock = Any()
     private var expectedCommandId: String? = null
     private var pending: PendingCallLaunch? = null
-    private var failure: CallLaunchFailure? = null
+    private var failure: CallSetupFailure? = null
 
-    fun prepare(commandId: String, phone: String) {
+    fun prepare(
+        commandId: String,
+        phone: String,
+        phoneAccountHandle: PhoneAccountHandle,
+    ) {
         synchronized(lock) {
             expectedCommandId = commandId
-            pending = PendingCallLaunch(commandId, phone)
+            pending = PendingCallLaunch(
+                commandId = commandId,
+                phone = phone,
+                phoneAccountHandle = phoneAccountHandle,
+            )
             failure = null
         }
     }
@@ -53,11 +59,11 @@ internal object CallLaunchCoordinator {
     ) {
         synchronized(lock) {
             if (expectedCommandId != commandId) return
-            failure = CallLaunchFailure(errorCode, message)
+            failure = CallSetupFailure(errorCode, message)
         }
     }
 
-    fun consumeFailure(commandId: String): CallLaunchFailure? {
+    fun consumeFailure(commandId: String): CallSetupFailure? {
         synchronized(lock) {
             if (expectedCommandId != commandId) return null
             val current = failure ?: return null
@@ -120,14 +126,20 @@ class OutgoingCallActivity : AppCompatActivity() {
                 Intent(
                     Intent.ACTION_CALL,
                     Uri.fromParts("tel", normalizedPhone, null),
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                    .putExtra(
+                        TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE,
+                        launch.phoneAccountHandle,
+                    )
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            val failure =
+                CallLaunchExceptionPolicy.classify(error)
             failAndFinish(
                 commandId = commandId,
-                errorCode = BACKGROUND_ACTIVITY_PERMISSION_REQUIRED,
-                message =
-                    "系统电话未打开，请开启小米“后台弹出界面”权限",
+                errorCode = failure.errorCode,
+                message = failure.message,
             )
             return
         } finally {
@@ -135,7 +147,7 @@ class OutgoingCallActivity : AppCompatActivity() {
         }
     }
 
-    private fun callLaunchPermissionFailure(): CallLaunchFailure? {
+    private fun callLaunchPermissionFailure(): CallSetupFailure? {
         val phonePermissionsGranted = listOf(
             Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_PHONE_STATE,
@@ -144,8 +156,9 @@ class OutgoingCallActivity : AppCompatActivity() {
                 PackageManager.PERMISSION_GRANTED
         }
         if (!phonePermissionsGranted) {
-            return CallLaunchFailure(
-                errorCode = PERMISSION_REQUIRED,
+            return CallSetupFailure(
+                errorCode =
+                    CallSetupErrorCodes.CALL_PERMISSION_REQUIRED,
                 message = "请授予电话和通话状态权限后重试",
             )
         }
@@ -164,7 +177,12 @@ class OutgoingCallActivity : AppCompatActivity() {
                 notificationManager == null ||
                 !notificationManager.canUseFullScreenIntent()
             ) {
-                return backgroundActivityPermissionFailure()
+                return CallSetupFailure(
+                    errorCode = CallSetupErrorCodes
+                        .FULL_SCREEN_INTENT_PERMISSION_REQUIRED,
+                    message =
+                        "请在系统设置中允许 LawLink 使用全屏通知",
+                )
             }
         }
         if (backgroundActivityPermissionStatus(this) == false) {
@@ -174,8 +192,9 @@ class OutgoingCallActivity : AppCompatActivity() {
     }
 
     private fun backgroundActivityPermissionFailure() =
-        CallLaunchFailure(
-            errorCode = BACKGROUND_ACTIVITY_PERMISSION_REQUIRED,
+        CallSetupFailure(
+            errorCode = CallSetupErrorCodes
+                .BACKGROUND_ACTIVITY_PERMISSION_REQUIRED,
             message =
                 "系统电话未打开，请开启小米“后台弹出界面”权限",
         )
@@ -214,9 +233,7 @@ class OutgoingCallActivity : AppCompatActivity() {
             "cn.hlhlawyer.lawlink.dialer.LAUNCH_CALL"
         const val EXTRA_COMMAND_ID = "outgoing_call_command_id"
         const val BACKGROUND_ACTIVITY_PERMISSION_REQUIRED =
-            "BACKGROUND_ACTIVITY_PERMISSION_REQUIRED"
-        private const val PERMISSION_REQUIRED =
-            "PERMISSION_REQUIRED"
+            CallSetupErrorCodes.BACKGROUND_ACTIVITY_PERMISSION_REQUIRED
         private const val INVALID_CALL_LAUNCH =
             "INVALID_CALL_LAUNCH"
         private val CHINA_MOBILE_PATTERN =

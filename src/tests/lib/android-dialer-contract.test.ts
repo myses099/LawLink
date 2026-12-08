@@ -107,6 +107,7 @@ describe("Android 外呼终端工程契约", () => {
       "android.permission.READ_PHONE_STATE",
       "android.permission.READ_CALL_LOG",
       "android.permission.POST_NOTIFICATIONS",
+      "android.permission.USE_FULL_SCREEN_INTENT",
       "android.permission.SYSTEM_ALERT_WINDOW",
       "android.permission.FOREGROUND_SERVICE",
       "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
@@ -175,6 +176,12 @@ describe("Android 外呼终端工程契约", () => {
     const service = read(
       "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/OutboundDialService.kt",
     );
+    const outgoingCallActivity = read(
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/OutgoingCallActivity.kt",
+    );
+    const callSetupPolicy = read(
+      "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/CallSetupPolicy.kt",
+    );
     expect(service).toContain('event = "DIALING"');
     expect(service).toContain('event = "CALL_ENDED"');
     expect(service).not.toContain(
@@ -224,6 +231,10 @@ describe("Android 外呼终端工程契约", () => {
     expect(plugin).toContain("sessionStatus(credentials)");
     expect(plugin).toContain("pauseSession(credentials)");
     expect(plugin).toContain("resumeSession(credentials)");
+    expect(plugin).toContain(
+      "OutgoingCallNotifications.preflight(context)",
+    );
+    expect(plugin).toContain("notificationFailure.errorCode");
     expect(plugin).toContain("dialSessionStatusData(");
     expect(plugin).toContain("deviceOnline");
     for (const forbiddenInput of [
@@ -267,6 +278,21 @@ describe("Android 外呼终端工程契约", () => {
     expect(plugin).toContain("Build.VERSION.RELEASE");
     expect(plugin).toContain("result.accountName");
     expect(plugin).toContain("credentials?.accountName");
+    expect(service).toContain(
+      "getDefaultOutgoingPhoneAccount(\"tel\")",
+    );
+    expect(outgoingCallActivity).toContain(
+      "TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE",
+    );
+    expect(service).toContain("CallStartPolicy.evaluateInitial(");
+    expect(service).toContain("stopAfterCallSetupFailure()");
+    expect(outgoingCallActivity).toContain(
+      "CallLaunchExceptionPolicy.classify(error)",
+    );
+    expect(callSetupPolicy).toContain("NO_DIALER_HANDLER");
+    expect(callSetupPolicy).toContain(
+      "CALL_PERMISSION_REQUIRED",
+    );
     const mobileApp = read("src/mobile/dialer/app.js");
     expect(mobileApp).toContain(
       "clearPairing",

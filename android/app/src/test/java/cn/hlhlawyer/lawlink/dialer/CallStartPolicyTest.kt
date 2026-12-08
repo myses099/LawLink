@@ -5,30 +5,79 @@ import org.junit.Test
 
 class CallStartPolicyTest {
     @Test
-    fun `十秒后系统电话仍空闲时提交零时长明确失败`() {
-        val decision = CallStartPolicy.evaluate(
-            isIdle = true,
-            elapsedMillis = CallStartPolicy.IDLE_TIMEOUT_MILLIS,
-        )
+    fun `初始呼叫状态非空闲时立即线路忙失败`() {
+        for (state in listOf(
+            CallLineState.RINGING,
+            CallLineState.OFFHOOK,
+        )) {
+            assertEquals(
+                CallStartDecision.Failed(
+                    failure = CallSetupFailure(
+                        errorCode = "LINE_BUSY",
+                        message = "线路正忙，已暂停防止连拨",
+                    ),
+                    durationSeconds = 0,
+                ),
+                CallStartPolicy.evaluateInitial(state),
+            )
+        }
+    }
 
+    @Test
+    fun `只有初始空闲后观察到 OFFHOOK 才认定本次外呼接管`() {
         assertEquals(
-            CallStartDecision.Timeout(
-                technicalResult = "FAILED",
-                failureCode = "SYSTEM_DIALER_NOT_OPENED",
-                durationSeconds = 0,
-                message =
-                    "系统电话未打开，请开启小米“后台弹出界面”权限",
+            CallStartDecision.Wait,
+            CallStartPolicy.evaluateInitial(CallLineState.IDLE),
+        )
+        assertEquals(
+            CallStartDecision.Active,
+            CallStartPolicy.evaluateAfterLaunch(
+                state = CallLineState.OFFHOOK,
+                elapsedMillis = 500L,
             ),
-            decision,
         )
     }
 
     @Test
-    fun `十秒内仍空闲时继续等待系统电话`() {
+    fun `初始空闲后出现 RINGING 立即失败`() {
+        assertEquals(
+            CallStartDecision.Failed(
+                failure = CallSetupFailure(
+                    errorCode = "LINE_BUSY",
+                    message = "线路正忙，已暂停防止连拨",
+                ),
+                durationSeconds = 0,
+            ),
+            CallStartPolicy.evaluateAfterLaunch(
+                state = CallLineState.RINGING,
+                elapsedMillis = 500L,
+            ),
+        )
+    }
+
+    @Test
+    fun `十秒未观察到 OFFHOOK 时零时长失败并暂停防止连拨`() {
+        assertEquals(
+            CallStartDecision.Failed(
+                failure = CallSetupFailure(
+                    errorCode = "SYSTEM_DIALER_NOT_OPENED",
+                    message = "未确认启动，已暂停防止连拨",
+                ),
+                durationSeconds = 0,
+            ),
+            CallStartPolicy.evaluateAfterLaunch(
+                state = CallLineState.IDLE,
+                elapsedMillis = CallStartPolicy.IDLE_TIMEOUT_MILLIS,
+            ),
+        )
+    }
+
+    @Test
+    fun `等待系统电话时未到十秒仍保持等待`() {
         assertEquals(
             CallStartDecision.Wait,
-            CallStartPolicy.evaluate(
-                isIdle = true,
+            CallStartPolicy.evaluateAfterLaunch(
+                state = CallLineState.IDLE,
                 elapsedMillis =
                     CallStartPolicy.IDLE_TIMEOUT_MILLIS - 1,
             ),
@@ -36,18 +85,11 @@ class CallStartPolicyTest {
     }
 
     @Test
-    fun `任意非空闲状态都取消失败路径`() {
+    fun `OFFHOOK 接管后即使超过十秒也不会再触发启动超时`() {
         assertEquals(
             CallStartDecision.Active,
-            CallStartPolicy.evaluate(
-                isIdle = false,
-                elapsedMillis = 0L,
-            ),
-        )
-        assertEquals(
-            CallStartDecision.Active,
-            CallStartPolicy.evaluate(
-                isIdle = false,
+            CallStartPolicy.evaluateAfterLaunch(
+                state = CallLineState.OFFHOOK,
                 elapsedMillis =
                     CallStartPolicy.IDLE_TIMEOUT_MILLIS * 3,
             ),

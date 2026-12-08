@@ -157,6 +157,41 @@ describe("电脑端自动外呼控制台", () => {
     expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
   });
 
+  it.each([
+    [
+      "SYSTEM_DIALER_NOT_OPENED",
+      "检查小米“后台弹出界面”、悬浮窗、全屏通知和通知权限",
+    ],
+    [
+      "BACKGROUND_ACTIVITY_PERMISSION_REQUIRED",
+      "检查小米“后台弹出界面”、悬浮窗、全屏通知和通知权限",
+    ],
+    ["LINE_BUSY", "结束现有通话后再继续"],
+    ["DEFAULT_CALL_ACCOUNT_REQUIRED", "设置默认拨号卡"],
+    ["FULL_SCREEN_INTENT_PERMISSION_REQUIRED", "全屏通知和通知权限"],
+    ["CALL_PERMISSION_REQUIRED", "电话权限"],
+    ["NO_DIALER_HANDLER", "系统电话应用"],
+  ])("设备电话启动失败 %s 显示安全处理指引", (failureCode, guide) => {
+    render(
+      <CallConsole
+        canWrite
+        devices={[DEVICE]}
+        session={{ ...SESSION, status: "PAUSED" }}
+        call={null}
+        setupFailure={{
+          deviceId: DEVICE.id,
+          failureCode,
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent(guide);
+    expect(
+      screen.queryByText("示例科技有限公司"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("138****0001")).not.toBeInTheDocument();
+  });
+
   it("服务端动作失败时不向销售暴露 React 内部错误码", async () => {
     mocks.pauseDialSessionAction.mockRejectedValue(
       Object.assign(new Error("Minified React error #441"), {
@@ -405,6 +440,33 @@ describe("电脑端自动外呼控制台", () => {
     expect(source).not.toContain('from "qrcode"');
     expect(source).not.toContain("toDataURL");
     expect(source).not.toContain("qrPayload");
+  });
+
+  it("电脑端只查询最近电话启动失败码和安全字段", () => {
+    const source = readFileSync(
+      path.join(
+        process.cwd(),
+        "src/app/(app)/crm/call-console/page.tsx",
+      ),
+      "utf8",
+    );
+    const queryStart = source.indexOf(
+      "const setupFailureRow = await prisma.crmDialCommand.findFirst",
+    );
+    const queryEnd = source.indexOf(
+      "const wechatPauseSeconds",
+      queryStart,
+    );
+    expect(queryStart).toBeGreaterThan(-1);
+    expect(queryEnd).toBeGreaterThan(queryStart);
+    const query = source.slice(queryStart, queryEnd);
+
+    expect(query).toContain("DIAL_SETUP_FAILURE_CODES");
+    expect(query).toContain("failureCode");
+    expect(query).toContain("deviceId: true");
+    expect(query).not.toContain("clientNameSnapshot");
+    expect(query).not.toContain("normalizedPhone");
+    expect(query).not.toContain("legalRepresentative");
   });
 
   it("撤销设备先使用统一确认框，确认后再调用服务", async () => {

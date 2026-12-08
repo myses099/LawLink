@@ -1,34 +1,56 @@
 package cn.hlhlawyer.lawlink.dialer
 
+internal enum class CallLineState {
+    IDLE,
+    RINGING,
+    OFFHOOK,
+}
+
 internal sealed interface CallStartDecision {
     data object Wait : CallStartDecision
     data object Active : CallStartDecision
 
-    data class Timeout(
-        val technicalResult: String,
-        val failureCode: String,
-        val durationSeconds: Int,
-        val message: String,
+    data class Failed(
+        val failure: CallSetupFailure,
+        val durationSeconds: Int = 0,
     ) : CallStartDecision
 }
 
 internal object CallStartPolicy {
     const val IDLE_TIMEOUT_MILLIS = 10_000L
 
-    fun evaluate(
-        isIdle: Boolean,
+    fun evaluateInitial(state: CallLineState): CallStartDecision {
+        if (state == CallLineState.IDLE) {
+            return CallStartDecision.Wait
+        }
+        return CallStartDecision.Failed(lineBusyFailure())
+    }
+
+    fun evaluateAfterLaunch(
+        state: CallLineState,
         elapsedMillis: Long,
     ): CallStartDecision {
-        if (!isIdle) return CallStartDecision.Active
-        if (elapsedMillis >= IDLE_TIMEOUT_MILLIS) {
-            return CallStartDecision.Timeout(
-                technicalResult = "FAILED",
-                failureCode = "SYSTEM_DIALER_NOT_OPENED",
-                durationSeconds = 0,
-                message =
-                    "系统电话未打开，请开启小米“后台弹出界面”权限",
-            )
+        return when (state) {
+            CallLineState.OFFHOOK -> CallStartDecision.Active
+            CallLineState.RINGING ->
+                CallStartDecision.Failed(lineBusyFailure())
+            CallLineState.IDLE ->
+                if (elapsedMillis >= IDLE_TIMEOUT_MILLIS) {
+                    CallStartDecision.Failed(
+                        failure = CallSetupFailure(
+                            errorCode = CallSetupErrorCodes
+                                .SYSTEM_DIALER_NOT_OPENED,
+                            message = "未确认启动，已暂停防止连拨",
+                        ),
+                    )
+                } else {
+                    CallStartDecision.Wait
+                }
         }
-        return CallStartDecision.Wait
     }
+
+    private fun lineBusyFailure() = CallSetupFailure(
+        errorCode = CallSetupErrorCodes.LINE_BUSY,
+        message = "线路正忙，已暂停防止连拨",
+    )
 }

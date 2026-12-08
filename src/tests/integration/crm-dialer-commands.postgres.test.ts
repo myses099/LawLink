@@ -11,6 +11,8 @@ import {
 } from "vitest";
 import { companyKeyFromClientId } from "@/lib/crm/dialer/company-key";
 import { deriveDialPhoneKey } from "@/lib/crm/dialer/phone";
+import { DIAL_SETUP_FAILURE_CODES } from "@/lib/crm/dialer/setup-failure";
+import { createDialerCommandHooks } from "@/server/crm/dialer/hooks";
 import {
   ackDialCommand,
   completeDialCommand,
@@ -726,6 +728,132 @@ describe.skipIf(!configuredUrl)(
           where: { commandId: dialingCommandId },
         }),
       ).toBeNull();
+    }, 30_000);
+
+    it.each(DIAL_SETUP_FAILURE_CODES)(
+      "电话启动失败 %s 自动暂停会话并阻止后续指令",
+      async (failureCode) => {
+        const actor = await createActor();
+        const device = await createDevice({
+          userId: actor.id,
+          name: `电话启动失败设备-${failureCode}`,
+        });
+        const session = await createSession({
+          userId: actor.id,
+          deviceId: device.id,
+        });
+        await createPoolCandidate({
+          actorId: actor.id,
+          name: `电话启动失败甲-${failureCode}-${randomUUID()}`,
+          phone: mobile("1"),
+        });
+        await createPoolCandidate({
+          actorId: actor.id,
+          name: `电话启动失败乙-${failureCode}-${randomUUID()}`,
+          phone: mobile("2"),
+        });
+
+        const next = await getNextDialCommand(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          maxWaitMs: 0,
+          now: () => NOW,
+        });
+        const command = next!.command;
+        await ackDialCommand(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          commandId: command.id,
+          now: NOW,
+        });
+        const completed = await completeDialCommand(prisma, {
+          deviceId: device.id,
+          token: device.token,
+          commandId: command.id,
+          technicalResult: "FAILED",
+          durationSeconds: 0,
+          failureCode,
+          now: NOW,
+          hooks: createDialerCommandHooks(),
+        });
+
+        expect(completed.command).toMatchObject({
+          status: "COMPLETED",
+          failureCode,
+        });
+        expect(
+          await prisma.crmDialSession.findUniqueOrThrow({
+            where: { id: session.id },
+            select: {
+              status: true,
+              pauseReason: true,
+              currentCommandId: true,
+            },
+          }),
+        ).toEqual({
+          status: "PAUSED",
+          pauseReason: "DEVICE_CALL_SETUP_FAILED",
+          currentCommandId: null,
+        });
+        expect(
+          await getNextDialCommand(prisma, {
+            deviceId: device.id,
+            token: device.token,
+            maxWaitMs: 0,
+            now: () => NOW,
+          }),
+        ).toBeNull();
+      },
+      30_000,
+    );
+
+    it("普通拨号失败不误暂停会话", async () => {
+      const actor = await createActor();
+      const device = await createDevice({
+        userId: actor.id,
+        name: "普通失败设备",
+      });
+      const session = await createSession({
+        userId: actor.id,
+        deviceId: device.id,
+      });
+      await createPoolCandidate({
+        actorId: actor.id,
+        name: `普通失败企业-${randomUUID()}`,
+        phone: mobile("3"),
+      });
+      const next = await getNextDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        maxWaitMs: 0,
+        now: () => NOW,
+      });
+      const command = next!.command;
+      await ackDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        now: NOW,
+      });
+      await completeDialCommand(prisma, {
+        deviceId: device.id,
+        token: device.token,
+        commandId: command.id,
+        technicalResult: "FAILED",
+        failureCode: "DIAL_FAILED",
+        now: NOW,
+        hooks: createDialerCommandHooks(),
+      });
+
+      expect(
+        await prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: session.id },
+          select: { status: true, pauseReason: true },
+        }),
+      ).toEqual({
+        status: "ACTIVE",
+        pauseReason: null,
+      });
     }, 30_000);
 
     it("配对码一次性且过期失效，设备令牌只保存哈希", async () => {

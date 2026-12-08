@@ -27,15 +27,51 @@ class CallLaunchContractTest {
         val service = readMainFile(
             "java/cn/hlhlawyer/lawlink/dialer/OutboundDialService.kt",
         )
+        val setupPolicy = readMainFile(
+            "java/cn/hlhlawyer/lawlink/dialer/CallSetupPolicy.kt",
+        )
 
         assertTrue(
             service.contains(
                 "Intent(this, OutgoingCallActivity::class.java)",
             ),
         )
+        assertTrue(
+            service.contains(
+                "getDefaultOutgoingPhoneAccount(\"tel\")",
+            ),
+        )
+        assertTrue(
+            service.contains(
+                "CallStartPolicy.evaluateInitial(",
+            ),
+        )
+        assertTrue(service.contains("stopAfterCallSetupFailure()"))
         assertTrue(service.contains("PendingIntent.FLAG_IMMUTABLE"))
         assertTrue(service.contains("setFullScreenIntent("))
-        assertTrue(service.contains("IMPORTANCE_HIGH"))
+        assertTrue(setupPolicy.contains("IMPORTANCE_HIGH"))
+        assertTrue(setupPolicy.contains("canUseFullScreenIntent()"))
+        assertTrue(
+            service.contains(
+                "CallSetupFailurePolicy.isFencingFailure",
+            ),
+        )
+        val acknowledgeIndex =
+            service.indexOf("api.acknowledge(credentials, command.id)")
+        val initialIndex =
+            service.indexOf("CallStartPolicy.evaluateInitial(")
+        val dialingIndex = service.indexOf(
+            "event = \"DIALING\"",
+            initialIndex,
+        )
+        val notificationIndex = service.indexOf(
+            "postOutgoingCallNotification(command)",
+            dialingIndex,
+        )
+        assertTrue(acknowledgeIndex >= 0)
+        assertTrue(initialIndex > acknowledgeIndex)
+        assertTrue(dialingIndex > initialIndex)
+        assertTrue(notificationIndex > dialingIndex)
         assertFalse(service.contains("Intent.ACTION_CALL"))
         assertFalse(service.contains("Uri.fromParts(\"tel\""))
     }
@@ -45,8 +81,16 @@ class CallLaunchContractTest {
         val activity = readMainFile(
             "java/cn/hlhlawyer/lawlink/dialer/OutgoingCallActivity.kt",
         )
+        val setupPolicy = readMainFile(
+            "java/cn/hlhlawyer/lawlink/dialer/CallSetupPolicy.kt",
+        )
 
         assertTrue(activity.contains("Intent.ACTION_CALL"))
+        assertTrue(
+            activity.contains(
+                "TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE",
+            ),
+        )
         assertTrue(activity.contains("Manifest.permission.CALL_PHONE"))
         assertTrue(activity.contains("Settings.canDrawOverlays"))
         assertTrue(
@@ -54,6 +98,8 @@ class CallLaunchContractTest {
                 "BACKGROUND_ACTIVITY_PERMISSION_REQUIRED",
             ),
         )
+        assertTrue(activity.contains("CALL_PERMISSION_REQUIRED"))
+        assertTrue(setupPolicy.contains("NO_DIALER_HANDLER"))
         assertTrue(activity.contains("finish()"))
     }
 

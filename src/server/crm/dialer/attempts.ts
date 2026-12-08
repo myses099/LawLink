@@ -9,6 +9,10 @@ import {
   loadPoolAllocationPolicyTx,
   lockLeadAllocationUserTx,
 } from "@/server/crm/pool-limits";
+import {
+  DEVICE_CALL_SETUP_FAILED_PAUSE_REASON,
+  isDialSetupFailureCode,
+} from "@/lib/crm/dialer/setup-failure";
 import { lockDialClientsTx, lockDialerStateTx } from "./locks";
 
 const completionCommandSelect = {
@@ -412,6 +416,9 @@ export async function applyDialCompletionTx(
   const pauseForDeviceRecovery =
     command.session.status === "ACTIVE" &&
     input.failureCode === "DEVICE_RECONNECT_TIMEOUT";
+  const pauseForCallSetupFailure =
+    command.session.status === "ACTIVE" &&
+    isDialSetupFailureCode(input.failureCode);
   const endForComplaint =
     existing?.businessResult === "COMPLAINT" &&
     command.session.status !== "ENDED";
@@ -445,6 +452,14 @@ export async function applyDialCompletionTx(
         ? {
             status: "PAUSED",
             pauseReason: "DEVICE_OFFLINE",
+            pausedAt: now,
+          }
+        : {}),
+      ...(pauseForCallSetupFailure
+        ? {
+            status: "PAUSED",
+            pauseReason:
+              DEVICE_CALL_SETUP_FAILED_PAUSE_REASON,
             pausedAt: now,
           }
         : {}),

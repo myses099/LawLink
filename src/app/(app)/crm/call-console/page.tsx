@@ -2,6 +2,10 @@ import { ChevronDown, PhoneOutgoing } from "lucide-react";
 import type { Prisma } from "@prisma/client";
 import { PageHeader } from "@/components/patterns/moan";
 import { maskPhone } from "@/lib/crm/display";
+import {
+  DIAL_SETUP_FAILURE_CODES,
+  isDialSetupFailureCode,
+} from "@/lib/crm/dialer/setup-failure";
 import { requireCrmSession } from "@/lib/crm/session";
 import { prisma } from "@/lib/prisma";
 import { crmScopeFor } from "@/lib/roles/catalog";
@@ -94,6 +98,35 @@ export default async function CrmCallConsolePage() {
       select: { wechatPauseSeconds: true },
     }),
   ]);
+  const setupFailureRow = await prisma.crmDialCommand.findFirst({
+    where: {
+      requestedById: login.user.id,
+      status: "COMPLETED",
+      failureCode: {
+        in: [...DIAL_SETUP_FAILURE_CODES],
+      },
+      ...(dialSession
+        ? { sessionId: dialSession.id }
+        : {
+            deviceId: {
+              in: deviceRows.map((device) => device.id),
+            },
+          }),
+    },
+    orderBy: [{ completedAt: "desc" }, { id: "desc" }],
+    select: {
+      deviceId: true,
+      failureCode: true,
+    },
+  });
+  const setupFailure =
+    setupFailureRow &&
+    isDialSetupFailureCode(setupFailureRow.failureCode)
+      ? {
+          deviceId: setupFailureRow.deviceId,
+          failureCode: setupFailureRow.failureCode,
+        }
+      : null;
   const wechatPauseSeconds = dialSettings?.wechatPauseSeconds ?? 60;
 
   // Commands are scoped to the same displayed session so controls can never
@@ -293,6 +326,7 @@ export default async function CrmCallConsolePage() {
         call={call}
         pendingOutcome={secondaryPending}
         decisionMakerCandidate={secondaryDecisionMaker}
+        setupFailure={setupFailure}
       />
       <details className="group rounded-[12px] border border-dashed border-[var(--bd-default)] bg-card">
         <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-medium text-foreground marker:hidden [&::-webkit-details-marker]:hidden">

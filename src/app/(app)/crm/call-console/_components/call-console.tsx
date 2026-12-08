@@ -3,6 +3,7 @@
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
+  AlertTriangle,
   ChevronDown,
   CirclePause,
   CirclePlay,
@@ -14,6 +15,10 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ActionError, actionErrorMessage } from "@/lib/action-error";
+import {
+  dialSetupFailureGuidance,
+  type DialSetupFailureCode,
+} from "@/lib/crm/dialer/setup-failure";
 import {
   CRM_DIAL_COMMAND_STATUS_LABELS,
   CRM_DIAL_SESSION_STATUS_LABELS,
@@ -62,6 +67,11 @@ export type DialConsoleCall = {
   intentLevel: DialIntentLevel | null;
 };
 
+export type DialConsoleSetupFailure = {
+  deviceId: string;
+  failureCode: DialSetupFailureCode;
+};
+
 const IN_PROGRESS_COMMAND_STATUSES = new Set<CrmDialCommandStatus>([
   "PENDING",
   "RECEIVED",
@@ -87,6 +97,7 @@ export function CallConsole({
   call,
   pendingOutcome = null,
   decisionMakerCandidate = null,
+  setupFailure = null,
 }: {
   canWrite: boolean;
   devices: DialConsoleDevice[];
@@ -94,6 +105,7 @@ export function CallConsole({
   call: DialConsoleCall | null;
   pendingOutcome?: DialConsoleCall | null;
   decisionMakerCandidate?: DialConsoleCall | null;
+  setupFailure?: DialConsoleSetupFailure | null;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -170,6 +182,10 @@ export function CallConsole({
     decisionMakerCandidate.commandId !== call?.commandId &&
     decisionMakerCandidate.commandId !== secondaryPending?.commandId
       ? decisionMakerCandidate
+      : null;
+  const visibleSetupFailure =
+    setupFailure && setupFailure.deviceId === deviceId
+      ? dialSetupFailureGuidance(setupFailure.failureCode)
       : null;
 
   return (
@@ -329,6 +345,29 @@ export function CallConsole({
           ) : null}
         </div>
       </section>
+
+      {visibleSetupFailure ? (
+        <section
+          role="alert"
+          className="rounded-[12px] border border-[var(--red-line)] bg-[var(--red-bg)] p-4 text-[var(--red)]"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle
+              aria-hidden="true"
+              className="mt-0.5 shrink-0"
+              size={19}
+            />
+            <div>
+              <p className="text-sm font-semibold">
+                {visibleSetupFailure.title}
+              </p>
+              <p className="mt-1 text-xs leading-5">
+                {visibleSetupFailure.detail}
+              </p>
+            </div>
+          </div>
+        </section>
+      ) : null}
 
       <section className="card">
         <div className="panel-head">
