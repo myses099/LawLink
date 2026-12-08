@@ -7,6 +7,32 @@ import org.junit.Test
 
 class DialerSecureStoreTest {
     @Test
+    fun `预检不覆盖已有凭证且写读探针失败时抛错`() {
+        val backend = InMemoryDialerSecureStoreBackend()
+        val store = DialerSecureStore(backend)
+        store.save(
+            DeviceCredentials(
+                "https://crm.example.com",
+                "device-a",
+                "existing-token",
+            ),
+        )
+
+        store.preflight()
+        assertEquals("existing-token", store.load()?.token)
+
+        backend.probeSucceeds = false
+        val error = assertThrows(DialerSecureStoreException::class.java) {
+            store.preflight()
+        }
+        assertEquals(
+            DialErrorPolicy.LOCAL_STATE_UNAVAILABLE,
+            error.code,
+        )
+        assertEquals("existing-token", store.load()?.token)
+    }
+
+    @Test
     fun `absent 与读取故障必须区分`() {
         val backend = InMemoryDialerSecureStoreBackend()
         val store = DialerSecureStore(backend)
@@ -72,6 +98,7 @@ internal class InMemoryDialerSecureStoreBackend :
     var raw = RawDialerCredentials()
     var readFailure: Exception? = null
     var writeSucceeds = true
+    var probeSucceeds = true
     var clearSucceeds = true
     var resetSucceeds = true
 
@@ -89,6 +116,8 @@ internal class InMemoryDialerSecureStoreBackend :
         )
         return true
     }
+
+    override fun probe(): Boolean = probeSucceeds
 
     override fun clear(): Boolean {
         if (!clearSucceeds) return false

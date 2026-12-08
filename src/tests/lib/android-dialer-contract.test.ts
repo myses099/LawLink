@@ -116,6 +116,7 @@ describe("Android 外呼终端工程契约", () => {
       "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/CallMonitorPolicyTest.kt",
       "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/CallTimingTest.kt",
       "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialerApiTest.kt",
+      "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialerBindingRecoveryTest.kt",
       "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialerSecureStoreTest.kt",
       "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialErrorPolicyTest.kt",
       "android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialerRuntimeStateTest.kt",
@@ -199,6 +200,11 @@ describe("Android 外呼终端工程契约", () => {
     expect(secureStore).toContain("clearIfTokenMatches");
     expect(service).toContain("clearIfTokenMatches");
     expect(service).toContain("AUTH_CONFIGURATION_ERROR");
+    expect(service).toContain("DEVICE_REVOKE_PENDING");
+    expect(plugin).toContain("PAIRING_LOCAL_STORAGE_FAILED");
+    expect(plugin).toContain(
+      "PAIRING_LOCAL_STORAGE_FAILED_REVOKE_PENDING",
+    );
     const mobileApp = read("src/mobile/dialer/app.js");
     expect(mobileApp).toContain(
       "clearPairing",

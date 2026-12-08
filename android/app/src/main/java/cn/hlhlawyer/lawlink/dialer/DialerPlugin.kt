@@ -17,6 +17,7 @@ import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 internal fun pairWithDeviceIdentity(
     fingerprintProvider: () -> String,
@@ -60,7 +61,8 @@ internal fun pairingFailureFrom(
             message = error.message
                 ?.takeIf(String::isNotBlank)
                 ?: "本地设备凭证不可用",
-            errorCode = error.code,
+            errorCode = DialErrorPolicy
+                .PAIRING_LOCAL_STORAGE_FAILED,
             retryable = false,
         )
         else -> DialerPairingFailure(
@@ -187,6 +189,140 @@ internal fun awaitServiceStopped(
     return true
 }
 
+internal fun pairAfterStoragePreflight(
+    storagePreflight: () -> Unit,
+    pairRequest: () -> PairResult,
+): PairResult {
+    storagePreflight()
+    return pairRequest()
+}
+
+internal data class PairingCompensationDiagnostic(
+    val serverUrl: String,
+    val deviceId: String,
+    val attempts: Int,
+    val errorCode: String,
+)
+
+internal object DialerPairingCompensationState {
+    private val pending =
+        AtomicReference<PairingCompensationDiagnostic?>(null)
+
+    fun snapshot(): PairingCompensationDiagnostic? = pending.get()
+
+    fun recordPending(
+        credentials: DeviceCredentials,
+        attempts: Int,
+    ) {
+        pending.set(
+            PairingCompensationDiagnostic(
+                serverUrl = credentials.serverUrl,
+                deviceId = credentials.deviceId,
+                attempts = attempts,
+                errorCode = DialErrorPolicy
+                    .PAIRING_LOCAL_STORAGE_FAILED_REVOKE_PENDING,
+            ),
+        )
+    }
+
+    fun clear() {
+        pending.set(null)
+    }
+}
+
+internal enum class PairingSaveCompensationStatus {
+    REVOKED,
+    REVOKE_PENDING,
+}
+
+internal data class PairingSaveCompensationResult(
+    val status: PairingSaveCompensationStatus,
+    val attempts: Int,
+)
+
+internal fun compensatePairingSaveFailure(
+    credentials: DeviceCredentials,
+    revoke: (DeviceCredentials) -> Unit,
+    maxAttempts: Int = 3,
+    retryDelays: List<Long> = listOf(100L, 250L),
+    sleep: (Long) -> Unit = { Thread.sleep(it) },
+): PairingSaveCompensationResult {
+    val limit = maxAttempts.coerceAtLeast(1)
+    var attempts = 0
+    while (attempts < limit) {
+        attempts += 1
+        try {
+            revoke(credentials)
+            DialerPairingCompensationState.clear()
+            return PairingSaveCompensationResult(
+                status = PairingSaveCompensationStatus.REVOKED,
+                attempts = attempts,
+            )
+        } catch (error: DialerApiException) {
+            if (error.errorCode == "INVALID_DEVICE") {
+                DialerPairingCompensationState.clear()
+                return PairingSaveCompensationResult(
+                    status = PairingSaveCompensationStatus.REVOKED,
+                    attempts = attempts,
+                )
+            }
+        } catch (_: Exception) {
+            // Bounded retry below; preserve a diagnostic if all attempts fail.
+        }
+        if (attempts < limit) {
+            val delay = retryDelays.getOrElse(attempts - 1) {
+                retryDelays.lastOrNull() ?: 100L
+            }
+            sleep(delay)
+        }
+    }
+    DialerPairingCompensationState.recordPending(
+        credentials = credentials,
+        attempts = attempts,
+    )
+    return PairingSaveCompensationResult(
+        status = PairingSaveCompensationStatus.REVOKE_PENDING,
+        attempts = attempts,
+    )
+}
+
+internal fun savePairingOrCompensate(
+    credentials: DeviceCredentials,
+    save: (DeviceCredentials) -> Unit,
+    revoke: (DeviceCredentials) -> Unit,
+    maxAttempts: Int = 3,
+    sleep: (Long) -> Unit = { Thread.sleep(it) },
+): DialerPairingFailure? {
+    try {
+        save(credentials)
+        DialerPairingCompensationState.clear()
+        return null
+    } catch (_: Exception) {
+        val compensation = compensatePairingSaveFailure(
+            credentials = credentials,
+            revoke = revoke,
+            maxAttempts = maxAttempts,
+            sleep = sleep,
+        )
+        return when (compensation.status) {
+            PairingSaveCompensationStatus.REVOKED ->
+                DialerPairingFailure(
+                    message = "设备配对已取消，本地安全存储不可用",
+                    errorCode = DialErrorPolicy
+                        .PAIRING_LOCAL_STORAGE_FAILED,
+                    retryable = false,
+                )
+            PairingSaveCompensationStatus.REVOKE_PENDING ->
+                DialerPairingFailure(
+                    message = "本地安全存储不可用，服务器设备撤销待重试",
+                    errorCode = DialErrorPolicy
+                        .PAIRING_LOCAL_STORAGE_FAILED_REVOKE_PENDING,
+                    retryable = true,
+                )
+        }
+    }
+}
+
 internal fun revokeThenClearPairing(
     credentials: DeviceCredentials?,
     revoke: (DeviceCredentials) -> Unit,
@@ -274,26 +410,65 @@ class DialerPlugin : Plugin() {
                 )
                 return@execute
             }
+            dialerPairingGate.blockForUnbind()
+            val secureStore = DialerSecureStore(context)
             try {
-                val result = pairWithDeviceIdentity(
-                    fingerprintProvider = {
-                        DeviceIdentity.fingerprint(context)
+                val result = pairAfterStoragePreflight(
+                    storagePreflight = {
+                        secureStore.preflight()
                     },
-                    pairRequest = { fingerprintHash ->
-                        DialerApi(serverUrl).pair(
-                            code = code,
-                            deviceName = deviceName,
-                            appVersion = BuildConfig.VERSION_NAME,
-                            fingerprintHash = fingerprintHash,
+                    pairRequest = {
+                        pairWithDeviceIdentity(
+                            fingerprintProvider = {
+                                DeviceIdentity.fingerprint(context)
+                            },
+                            pairRequest = { fingerprintHash ->
+                                DialerApi(serverUrl).pair(
+                                    code = code,
+                                    deviceName = deviceName,
+                                    appVersion =
+                                        BuildConfig.VERSION_NAME,
+                                    fingerprintHash = fingerprintHash,
+                                )
+                            },
                         )
                     },
                 )
-                DialerSecureStore(context).save(result.credentials)
+                val saveFailure = savePairingOrCompensate(
+                    credentials = result.credentials,
+                    save = secureStore::save,
+                    revoke = { credentials ->
+                        DialerApi(credentials.serverUrl)
+                            .revoke(credentials)
+                    },
+                )
+                if (saveFailure != null) {
+                    if (
+                        saveFailure.errorCode !=
+                        DialErrorPolicy
+                            .PAIRING_LOCAL_STORAGE_FAILED_REVOKE_PENDING
+                    ) {
+                        runCatching {
+                            secureStore.clearIfTokenMatches(
+                                result.credentials.token,
+                            )
+                        }
+                        dialerPairingGate.releaseAfterUnbind()
+                    }
+                    call.reject(
+                        saveFailure.message,
+                        saveFailure.errorCode,
+                        pairingFailureData(saveFailure),
+                    )
+                    return@execute
+                }
+                dialerPairingGate.releaseAfterUnbind()
                 val payload = JSObject()
                 payload.put("deviceId", result.credentials.deviceId)
                 payload.put("deviceName", result.deviceName)
                 call.resolve(payload)
             } catch (error: Exception) {
+                dialerPairingGate.releaseAfterUnbind()
                 val failure = pairingFailureFrom(error)
                 call.reject(
                     failure.message,
@@ -334,6 +509,16 @@ class DialerPlugin : Plugin() {
         )
         backgroundActivityPermissionStatus()?.let {
             payload.put("backgroundActivityGranted", it)
+        }
+        DialerPairingCompensationState.snapshot()?.let {
+            payload.put(
+                "pendingDeviceRevocation",
+                JSObject()
+                    .put("serverUrl", it.serverUrl)
+                    .put("deviceId", it.deviceId)
+                    .put("attempts", it.attempts)
+                    .put("errorCode", it.errorCode),
+            )
         }
         val runtime = DialerRuntimeState.snapshot()
         if (runtime.commandId != null) {

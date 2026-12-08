@@ -718,35 +718,50 @@ class OutboundDialService : Service() {
             DialErrorPolicy.authenticationFailureAction(error)
         ) {
             DialerAuthFailureAction.INVALID_DEVICE -> {
-                try {
-                    when (
-                        secureStore.clearIfTokenMatches(
-                            credentials.token,
+                when (
+                    compensateInvalidDevice(
+                        credentials = credentials,
+                        revoke = {
+                            DialerApi(it.serverUrl).revoke(it)
+                        },
+                        clearIfTokenMatches = {
+                            secureStore.clearIfTokenMatches(it)
+                        },
+                    )
+                ) {
+                    DeviceRevokeResolution.DEVICE_CLEARED -> {
+                        updateNotification(
+                            "设备已失效，请重新配对",
                         )
-                    ) {
-                        ClearIfTokenMatchesResult.CLEARED,
-                        ClearIfTokenMatchesResult.ABSENT -> {
-                            updateNotification(
-                                "设备已失效，请重新配对",
-                            )
-                            AuthenticationFailureOutcome
-                                .DEVICE_INVALIDATED
-                        }
-                        ClearIfTokenMatchesResult.TOKEN_MISMATCH ->
-                            AuthenticationFailureOutcome
-                                .IGNORE_STALE_REQUEST
+                        AuthenticationFailureOutcome
+                            .DEVICE_INVALIDATED
                     }
-                } catch (_: Exception) {
-                    Log.e(
-                        LOG_TAG,
-                        DialErrorPolicy
-                            .REVOKE_LOCAL_STATE_UNAVAILABLE,
-                    )
-                    updateNotification(
-                        "设备已失效，但本地凭证清理失败",
-                    )
-                    AuthenticationFailureOutcome
-                        .LOCAL_STATE_UNAVAILABLE
+                    DeviceRevokeResolution.REVOKE_PENDING -> {
+                        Log.e(
+                            LOG_TAG,
+                            DialErrorPolicy.DEVICE_REVOKE_PENDING,
+                        )
+                        updateNotification(
+                            "设备撤销待重试，本地凭证已保留",
+                        )
+                        AuthenticationFailureOutcome
+                            .DEVICE_REVOKE_PENDING
+                    }
+                    DeviceRevokeResolution.IGNORE_STALE_REQUEST ->
+                        AuthenticationFailureOutcome
+                            .IGNORE_STALE_REQUEST
+                    DeviceRevokeResolution.LOCAL_STATE_UNAVAILABLE -> {
+                        Log.e(
+                            LOG_TAG,
+                            DialErrorPolicy
+                                .REVOKE_LOCAL_STATE_UNAVAILABLE,
+                        )
+                        updateNotification(
+                            "设备已失效，但本地凭证清理失败",
+                        )
+                        AuthenticationFailureOutcome
+                            .LOCAL_STATE_UNAVAILABLE
+                    }
                 }
             }
             DialerAuthFailureAction.AUTH_CONFIGURATION_ERROR -> {
@@ -892,6 +907,7 @@ class OutboundDialService : Service() {
         NOT_AUTHENTICATION,
         IGNORE_STALE_REQUEST,
         DEVICE_INVALIDATED,
+        DEVICE_REVOKE_PENDING,
         AUTH_CONFIGURATION_ERROR,
         LOCAL_STATE_UNAVAILABLE,
     }

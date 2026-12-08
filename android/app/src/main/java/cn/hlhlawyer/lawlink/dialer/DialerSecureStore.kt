@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.os.Build
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import java.util.UUID
 
 internal data class RawDialerCredentials(
     val serverUrl: String? = null,
@@ -15,6 +16,7 @@ internal data class RawDialerCredentials(
 internal interface DialerSecureStoreBackend {
     fun read(): RawDialerCredentials
     fun write(credentials: DeviceCredentials): Boolean
+    fun probe(): Boolean
     fun clear(): Boolean
     fun reset(): Boolean
 }
@@ -80,6 +82,24 @@ class DialerSecureStore internal constructor(
     fun clear() {
         locked {
             clearLocked()
+        }
+    }
+
+    fun preflight() {
+        locked {
+            try {
+                loadLocked()
+            } catch (error: DialerSecureStoreException) {
+                throw error
+            } catch (error: Exception) {
+                throw unavailable("设备凭证预检读取失败", error)
+            }
+            val writable = runCatching {
+                backend.probe()
+            }.getOrDefault(false)
+            if (!writable) {
+                throw unavailable("设备凭证预检写入失败")
+            }
         }
     }
 
@@ -195,13 +215,15 @@ class DialerSecureStore internal constructor(
 private class EncryptedDialerSecureStoreBackend(
     private val appContext: Context,
 ) : DialerSecureStoreBackend {
-    private fun openPreferences(): SharedPreferences {
+    private fun openPreferences(
+        fileName: String = FILE_NAME,
+    ): SharedPreferences {
         val masterKey = MasterKey.Builder(appContext)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
         return EncryptedSharedPreferences.create(
             appContext,
-            FILE_NAME,
+            fileName,
             masterKey,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
@@ -228,6 +250,21 @@ private class EncryptedDialerSecureStoreBackend(
             .commit()
     }
 
+    override fun probe(): Boolean {
+        val preferences = openPreferences(PROBE_FILE_NAME)
+        val marker = UUID.randomUUID().toString()
+        val written = preferences.edit()
+            .putString(PROBE_KEY, marker)
+            .commit()
+        if (!written) return false
+        val readable = preferences.getString(PROBE_KEY, null) == marker
+        val removed = preferences.edit()
+            .remove(PROBE_KEY)
+            .commit()
+        val verifiedRemoved = preferences.getString(PROBE_KEY, null) == null
+        return readable && removed && verifiedRemoved
+    }
+
     override fun clear(): Boolean {
         return openPreferences().edit().clear().commit()
     }
@@ -244,6 +281,9 @@ private class EncryptedDialerSecureStoreBackend(
 
     companion object {
         private const val FILE_NAME = "lawlink_dialer_secure"
+        private const val PROBE_FILE_NAME =
+            "lawlink_dialer_secure_probe"
+        private const val PROBE_KEY = "probe"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_TOKEN = "token"
