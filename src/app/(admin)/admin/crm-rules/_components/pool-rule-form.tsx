@@ -16,6 +16,10 @@ export type PoolRuleInitial = {
   graceDays: number;
   firstFollowUpHours: number;
   maxActiveLeads: number | null;
+  maxOwnershipDays: number | null;
+  dailySelfClaimLimit: number | null;
+  claimCooldownHours: number;
+  maxFutureFollowUpDays: number;
 };
 
 type PreviewCounts = {
@@ -38,6 +42,22 @@ export function PoolRuleForm({ initial }: { initial: PoolRuleInitial }) {
   const [maxActiveLeads, setMaxActiveLeads] = useState(
     initial.maxActiveLeads === null ? "" : String(initial.maxActiveLeads),
   );
+  const [maxOwnershipDays, setMaxOwnershipDays] = useState(
+    initial.maxOwnershipDays === null
+      ? ""
+      : String(initial.maxOwnershipDays),
+  );
+  const [dailySelfClaimLimit, setDailySelfClaimLimit] = useState(
+    initial.dailySelfClaimLimit === null
+      ? ""
+      : String(initial.dailySelfClaimLimit),
+  );
+  const [claimCooldownHours, setClaimCooldownHours] = useState(
+    initial.claimCooldownHours,
+  );
+  const [maxFutureFollowUpDays, setMaxFutureFollowUpDays] = useState(
+    initial.maxFutureFollowUpDays,
+  );
   const [preview, setPreview] = useState<PreviewCounts | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -54,6 +74,14 @@ export function PoolRuleForm({ initial }: { initial: PoolRuleInitial }) {
       maxActiveLeads: maxActiveLeads.trim()
         ? Number(maxActiveLeads)
         : null,
+      maxOwnershipDays: maxOwnershipDays.trim()
+        ? Number(maxOwnershipDays)
+        : null,
+      dailySelfClaimLimit: dailySelfClaimLimit.trim()
+        ? Number(dailySelfClaimLimit)
+        : null,
+      claimCooldownHours,
+      maxFutureFollowUpDays,
     };
   }
 
@@ -184,6 +212,60 @@ export function PoolRuleForm({ initial }: { initial: PoolRuleInitial }) {
               value={maxActiveLeads}
               onChange={(event) => setMaxActiveLeads(event.target.value)}
               placeholder="不限制"
+              className="mt-1 min-h-11 w-full rounded-[9px] border border-[var(--bd-default)] bg-[var(--bg-sunken)] px-3 text-sm"
+            />
+          </label>
+          <label className="text-xs font-medium text-[var(--t-secondary)]">
+            最长持有多少天未成交（可选）
+            <input
+              type="number"
+              min={1}
+              max={3650}
+              value={maxOwnershipDays}
+              onChange={(event) =>
+                setMaxOwnershipDays(event.target.value)
+              }
+              placeholder="不限制"
+              className="mt-1 min-h-11 w-full rounded-[9px] border border-[var(--bd-default)] bg-[var(--bg-sunken)] px-3 text-sm"
+            />
+          </label>
+          <label className="text-xs font-medium text-[var(--t-secondary)]">
+            每位销售每日自行领取上限（可选）
+            <input
+              type="number"
+              min={1}
+              max={1000}
+              value={dailySelfClaimLimit}
+              onChange={(event) =>
+                setDailySelfClaimLimit(event.target.value)
+              }
+              placeholder="不限制"
+              className="mt-1 min-h-11 w-full rounded-[9px] border border-[var(--bd-default)] bg-[var(--bg-sunken)] px-3 text-sm"
+            />
+          </label>
+          <label className="text-xs font-medium text-[var(--t-secondary)]">
+            原负责人再次领取冷却（小时）
+            <input
+              type="number"
+              min={0}
+              max={8760}
+              value={claimCooldownHours}
+              onChange={(event) =>
+                setClaimCooldownHours(Number(event.target.value))
+              }
+              className="mt-1 min-h-11 w-full rounded-[9px] border border-[var(--bd-default)] bg-[var(--bg-sunken)] px-3 text-sm"
+            />
+          </label>
+          <label className="text-xs font-medium text-[var(--t-secondary)]">
+            未来跟进最多可排多少天
+            <input
+              type="number"
+              min={1}
+              max={365}
+              value={maxFutureFollowUpDays}
+              onChange={(event) =>
+                setMaxFutureFollowUpDays(Number(event.target.value))
+              }
               className="mt-1 min-h-11 w-full rounded-[9px] border border-[var(--bd-default)] bg-[var(--bg-sunken)] px-3 text-sm"
             />
           </label>

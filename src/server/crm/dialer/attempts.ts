@@ -4,6 +4,11 @@ import {
 } from "@prisma/client";
 import { ActionError } from "@/lib/action-error";
 import { auditTx } from "@/server/audit";
+import {
+  checkOwnerLeadCapacityTx,
+  loadPoolAllocationPolicyTx,
+  lockLeadAllocationUserTx,
+} from "@/server/crm/pool-limits";
 import { lockDialClientsTx, lockDialerStateTx } from "./locks";
 
 const completionCommandSelect = {
@@ -47,7 +52,7 @@ export type DialCompletionResult = {
   technicalResult: CrmDialTechnicalResult;
   claimed: boolean;
   followUpAt: Date | null;
-  conflict: "CLOSED" | "OTHER_OWNER" | null;
+  conflict: "CAPACITY" | "CLOSED" | "OTHER_OWNER" | null;
 };
 
 export function isConnectedDialResult(
@@ -89,6 +94,22 @@ async function claimConnectedLeadTx(
     lead.ownerId === null &&
     lead.closedAt === null
   ) {
+    await lockLeadAllocationUserTx(
+      tx,
+      input.command.requestedById,
+    );
+    const policy = await loadPoolAllocationPolicyTx(tx);
+    const capacity = await checkOwnerLeadCapacityTx(tx, {
+      ownerId: input.command.requestedById,
+      maxActiveLeads: policy.maxActiveLeads,
+    });
+    if (!capacity.allowed) {
+      return {
+        claimed: false,
+        followUpAt: null,
+        conflict: "CAPACITY" as const,
+      };
+    }
     const changed = await tx.salesLead.updateMany({
       where: {
         id: input.command.salesLeadId,

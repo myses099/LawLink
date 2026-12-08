@@ -29,6 +29,10 @@ const keysetCursorMigrationPath = path.join(
   process.cwd(),
   "prisma/migrations/20261206040000_crm_dialer_candidate_cursor/migration.sql",
 );
+const sweepRoundMigrationPath = path.join(
+  process.cwd(),
+  "prisma/migrations/20261208140000_crm_dial_sweep_round/migration.sql",
+);
 
 const readOptional = async (filePath: string) => {
   try {
@@ -162,6 +166,10 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
         "commandTimeoutSeconds",
         "companyLeaseSeconds",
         "sessionIdleTimeoutMinutes",
+        "sweepRoundNumber",
+        "sweepRoundStartedAt",
+        "sweepCursorSortKey",
+        "sweepCursorClientId",
       ],
       CrmDialDevice: [
         "id",
@@ -467,10 +475,27 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
       ["commandTimeoutSeconds", 30],
       ["companyLeaseSeconds", 180],
       ["sessionIdleTimeoutMinutes", 30],
+      ["sweepRoundNumber", 1],
     ] as const;
 
     for (const [fieldName, expected] of defaults) {
       expect(field("CrmDialSettings", fieldName)?.default).toBe(expected);
+    }
+  });
+
+  it("全局轮次游标迁移包含持久字段与边界约束", async () => {
+    const sql = (
+      await fs.readFile(sweepRoundMigrationPath, "utf8")
+    ).replace(/\s+/g, " ");
+
+    for (const fragment of [
+      `ADD COLUMN "sweepRoundNumber" INTEGER NOT NULL DEFAULT 1`,
+      `ADD COLUMN "sweepRoundStartedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP`,
+      `ADD COLUMN "sweepCursorSortKey" TEXT`,
+      `ADD COLUMN "sweepCursorClientId" TEXT`,
+      `CHECK ("sweepRoundNumber" BETWEEN 1 AND 2147483647)`,
+    ]) {
+      expect(sql).toContain(fragment);
     }
   });
 

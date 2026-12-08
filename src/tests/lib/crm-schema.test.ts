@@ -129,6 +129,10 @@ const REQUIRED_FIELDS: Record<string, readonly string[]> = {
     "graceDays",
     "firstFollowUpHours",
     "maxActiveLeads",
+    "maxOwnershipDays",
+    "dailySelfClaimLimit",
+    "claimCooldownHours",
+    "maxFutureFollowUpDays",
     "timezone",
     "lastScannedAt",
     "updatedById",
@@ -381,6 +385,11 @@ describe("CRM Prisma 契约", () => {
       ["LeadPoolRule", "warningDays", 7],
       ["LeadPoolRule", "graceDays", 3],
       ["LeadPoolRule", "firstFollowUpHours", 24],
+      ["LeadPoolRule", "maxActiveLeads", 300],
+      ["LeadPoolRule", "maxOwnershipDays", 60],
+      ["LeadPoolRule", "dailySelfClaimLimit", 50],
+      ["LeadPoolRule", "claimCooldownHours", 24],
+      ["LeadPoolRule", "maxFutureFollowUpDays", 30],
       ["LeadPoolRule", "timezone", "Asia/Shanghai"],
     ] as const;
 
@@ -389,6 +398,14 @@ describe("CRM Prisma 契约", () => {
     }
     expect(field("LeadPoolRule", "maxActiveLeads")).toMatchObject({
       isRequired: false,
+    });
+    expect(field("LeadPoolRule", "maxOwnershipDays")).toMatchObject({
+      isRequired: false,
+      default: 60,
+    });
+    expect(field("LeadPoolRule", "dailySelfClaimLimit")).toMatchObject({
+      isRequired: false,
+      default: 50,
     });
     expect(field("SalesLead", "ownerId")).toMatchObject({
       isRequired: false,

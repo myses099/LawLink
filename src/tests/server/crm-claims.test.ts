@@ -5,15 +5,19 @@ import { assertClaimableLead } from "@/lib/crm/claims";
 
 const mocks = vi.hoisted(() => {
   const tx = {
+    $queryRaw: vi.fn(),
     leadPoolRule: {
       findUnique: vi.fn(),
     },
     salesLead: {
       findFirst: vi.fn(),
+      count: vi.fn(),
       updateMany: vi.fn(),
     },
     salesLeadOwnershipEvent: {
       create: vi.fn(),
+      count: vi.fn(),
+      findFirst: vi.fn(),
     },
     auditLog: {
       create: vi.fn(),
@@ -57,6 +61,7 @@ const poolLead = {
   revision: 4,
   poolStatus: "POOL" as const,
   ownerId: null,
+  lastOwnerId: null,
   closedAt: null,
 };
 
@@ -108,13 +113,21 @@ describe("公海领取服务", () => {
       replay: false,
       result: null,
     });
+    mocks.tx.$queryRaw.mockResolvedValue([{ id: USER_ID }]);
     mocks.tx.leadPoolRule.findUnique.mockResolvedValue({
       version: 3,
       firstFollowUpHours: 24,
+      maxActiveLeads: 300,
+      dailySelfClaimLimit: 50,
+      claimCooldownHours: 24,
+      maxFutureFollowUpDays: 30,
     });
     mocks.tx.salesLead.findFirst.mockResolvedValue(poolLead);
+    mocks.tx.salesLead.count.mockResolvedValue(0);
     mocks.tx.salesLead.updateMany.mockResolvedValue({ count: 1 });
     mocks.tx.salesLeadOwnershipEvent.create.mockResolvedValue({});
+    mocks.tx.salesLeadOwnershipEvent.count.mockResolvedValue(0);
+    mocks.tx.salesLeadOwnershipEvent.findFirst.mockResolvedValue(null);
     mocks.tx.auditLog.create.mockResolvedValue({});
     mocks.finishOperation.mockResolvedValue(undefined);
   });
@@ -202,5 +215,38 @@ describe("公海领取服务", () => {
     ).rejects.toThrow("该客户刚刚已被其他人领取");
     expect(mocks.tx.salesLeadOwnershipEvent.create).not.toHaveBeenCalled();
     expect(mocks.finishOperation).not.toHaveBeenCalled();
+  });
+
+  it("达到今日自行领取上限时拒绝领取", async () => {
+    mocks.tx.salesLeadOwnershipEvent.count.mockResolvedValue(50);
+
+    await expect(
+      claimSalesLead({ salesLeadId: LEAD_ID, operationId: OPERATION_ID }),
+    ).rejects.toThrow("每日上限为 50 个");
+    expect(mocks.tx.salesLead.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("达到单人持有上限时拒绝领取", async () => {
+    mocks.tx.salesLead.count.mockResolvedValue(300);
+
+    await expect(
+      claimSalesLead({ salesLeadId: LEAD_ID, operationId: OPERATION_ID }),
+    ).rejects.toThrow("单人在跟上限为 300 个");
+    expect(mocks.tx.salesLead.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("原负责人在冷却期内不能重新领取刚释放的客户", async () => {
+    mocks.tx.salesLead.findFirst.mockResolvedValue({
+      ...poolLead,
+      lastOwnerId: USER_ID,
+    });
+    mocks.tx.salesLeadOwnershipEvent.findFirst.mockResolvedValue({
+      id: "return-event",
+    });
+
+    await expect(
+      claimSalesLead({ salesLeadId: LEAD_ID, operationId: OPERATION_ID }),
+    ).rejects.toThrow("释放未满 24 小时");
+    expect(mocks.tx.salesLead.updateMany).not.toHaveBeenCalled();
   });
 });

@@ -932,7 +932,11 @@ model LeadPoolRule {
   warningDays        Int      @default(7)
   graceDays          Int      @default(3)
   firstFollowUpHours Int      @default(24)
-  maxActiveLeads     Int?
+  maxActiveLeads        Int?      @default(300)
+  maxOwnershipDays      Int?      @default(60)
+  dailySelfClaimLimit   Int?      @default(50)
+  claimCooldownHours    Int       @default(24)
+  maxFutureFollowUpDays Int       @default(30)
   timezone           String   @default("Asia/Shanghai")
   lastScannedAt      DateTime?
   updatedById        String?
@@ -1055,6 +1059,10 @@ model CrmDialSettings {
   commandTimeoutSeconds         Int      @default(30)
   companyLeaseSeconds           Int      @default(180)
   sessionIdleTimeoutMinutes     Int      @default(30)
+  sweepRoundNumber              Int      @default(1)
+  sweepRoundStartedAt           DateTime @default(now())
+  sweepCursorSortKey            String?
+  sweepCursorClientId           String?
   createdAt                     DateTime @default(now())
   updatedAt                     DateTime @default(now()) @updatedAt
 }

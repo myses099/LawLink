@@ -1,7 +1,14 @@
 // @vitest-environment node
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "vitest";
 import { companyKeyFromClientId } from "@/lib/crm/dialer/company-key";
 import { deriveDialPhoneKey } from "@/lib/crm/dialer/phone";
 import { createDialerCommandHooks } from "@/server/crm/dialer/hooks";
@@ -55,7 +62,7 @@ function databaseUrlFailure(value: string) {
 const configFailure = databaseUrlFailure(configuredUrl);
 if (configuredUrl && configFailure) throw new Error(configFailure);
 
-const NOW = new Date("2026-12-07T11:00:00+08:00");
+const NOW = new Date("2099-12-07T11:00:00+08:00");
 
 async function createActor() {
   const marker = randomUUID();
@@ -159,6 +166,18 @@ async function getCommand(
   return next.command;
 }
 
+async function resetSweepState() {
+  await prisma.crmDialSettings.update({
+    where: { id: "default" },
+    data: {
+      sweepRoundNumber: 1,
+      sweepRoundStartedAt: NOW,
+      sweepCursorSortKey: null,
+      sweepCursorClientId: null,
+    },
+  });
+}
+
 describe.skipIf(!configuredUrl)(
   "外呼会话与结果状态机 PostgreSQL",
   () => {
@@ -175,6 +194,28 @@ describe.skipIf(!configuredUrl)(
 
     afterAll(async () => {
       await prisma?.$disconnect();
+    });
+
+    beforeEach(async () => {
+      const isolationActor = await createActor();
+      await prisma.salesLead.updateMany({
+        where: { poolStatus: "POOL" },
+        data: {
+          poolStatus: "OWNED",
+          ownerId: isolationActor.id,
+          ownerAssignedAt: NOW,
+          poolEnteredAt: null,
+        },
+      });
+      await prisma.crmDialSettings.update({
+        where: { id: "default" },
+        data: {
+          sweepRoundNumber: 1,
+          sweepRoundStartedAt: NOW,
+          sweepCursorSortKey: null,
+          sweepCursorClientId: null,
+        },
+      });
     });
 
     it("会话开始、暂停、恢复、结束均校验设备归属", async () => {
@@ -380,6 +421,7 @@ describe.skipIf(!configuredUrl)(
         sessionId: expiredCommand.sessionId,
         now: NOW,
       });
+      await resetSweepState();
       await createCandidate({
         actorId: actor.id,
         name: "指针清理企业乙",
@@ -497,6 +539,7 @@ describe.skipIf(!configuredUrl)(
         sessionId: missedCommand.sessionId,
         now: NOW,
       });
+      await resetSweepState();
       const connected = await createCandidate({
         actorId: actor.id,
         name: "接通企业",
@@ -679,6 +722,7 @@ describe.skipIf(!configuredUrl)(
         sessionId: takenCommand.sessionId,
         now: new Date(NOW.getTime() + 21_000),
       });
+      await resetSweepState();
       const preowned = await createCandidate({
         actorId: actor.id,
         name: "同销售提前领取企业",
@@ -1232,6 +1276,7 @@ describe.skipIf(!configuredUrl)(
 
       const secondActor = await createActor();
       const secondDevice = await createDevice(secondActor.id, "解除禁呼设备乙");
+      await resetSweepState();
       await createCandidate({
         actorId: secondActor.id,
         name: "解除禁呼企业乙",

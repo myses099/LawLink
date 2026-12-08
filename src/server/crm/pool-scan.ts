@@ -17,6 +17,7 @@ const leadSelect = {
   firstFollowUpDueAt: true,
   protectionUntil: true,
   poolStatus: true,
+  stage: true,
   closedAt: true,
   client: { select: { name: true } },
   intake: {
@@ -92,7 +93,9 @@ async function handleReclaim(input: {
   const returnReason =
     decision.reason === "FOLLOW_UP_MISSED"
       ? "首次跟进逾期"
-      : `连续 ${decision.idleDays} 天无有效跟进`;
+      : decision.reason === "MAX_OWNERSHIP"
+        ? `持有 ${decision.idleDays} 天仍未成交`
+        : `连续 ${decision.idleDays} 天无有效跟进`;
 
   return prisma.$transaction(async (tx) => {
     const current = await tx.salesLead.findFirst({
@@ -183,11 +186,13 @@ export async function scanCrmLeadPool(now = new Date()) {
           warningDays: rule.warningDays,
           graceDays: rule.graceDays,
           firstFollowUpHours: rule.firstFollowUpHours,
+          maxOwnershipDays: rule.maxOwnershipDays,
           ownerAssignedAt: lead.ownerAssignedAt,
           lastEffectiveFollowUpAt: lead.lastEffectiveFollowUpAt,
           nextFollowUpAt: lead.nextFollowUpAt,
           protectionUntil: lead.protectionUntil,
           poolStatus: lead.poolStatus,
+          stage: lead.stage,
           firstFollowUpDueAt: lead.firstFollowUpDueAt,
           hasOpenIntake: Boolean(
             lead.intake &&

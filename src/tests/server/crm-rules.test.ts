@@ -71,7 +71,11 @@ function rule(overrides: Record<string, unknown> = {}) {
     warningDays: 7,
     graceDays: 3,
     firstFollowUpHours: 24,
-    maxActiveLeads: null,
+    maxActiveLeads: 300,
+    maxOwnershipDays: 60,
+    dailySelfClaimLimit: 50,
+    claimCooldownHours: 24,
+    maxFutureFollowUpDays: 30,
     timezone: "Asia/Shanghai",
     lastScannedAt: null,
     updatedById: null,
@@ -94,6 +98,7 @@ function lead(
     protectionUntil: null,
     firstFollowUpDueAt: null,
     poolStatus: "OWNED",
+    stage: "NEW",
     closedAt: null,
     intake: null,
     ...overrides,
@@ -110,6 +115,10 @@ describe("公海规则输入", () => {
         graceDays: 3,
         firstFollowUpHours: 24,
         maxActiveLeads: null,
+        maxOwnershipDays: null,
+        dailySelfClaimLimit: null,
+        claimCooldownHours: 24,
+        maxFutureFollowUpDays: 30,
       }).success,
     ).toBe(true);
   });
@@ -122,6 +131,8 @@ describe("公海规则输入", () => {
         warningDays: 0,
         graceDays: 3,
         firstFollowUpHours: 24,
+        claimCooldownHours: 24,
+        maxFutureFollowUpDays: 30,
       }).success,
     ).toBe(false);
     expect(
@@ -131,6 +142,8 @@ describe("公海规则输入", () => {
         warningDays: 7,
         graceDays: 3,
         firstFollowUpHours: 721,
+        claimCooldownHours: 24,
+        maxFutureFollowUpDays: 30,
       }).success,
     ).toBe(false);
   });
@@ -175,6 +188,10 @@ describe("公海规则服务端行为", () => {
         graceDays: 3,
         firstFollowUpHours: 24,
         maxActiveLeads: null,
+        maxOwnershipDays: null,
+        dailySelfClaimLimit: null,
+        claimCooldownHours: 24,
+        maxFutureFollowUpDays: 30,
       }),
     ).rejects.toThrow("规则已被其他人更新，请刷新后重试");
     expect(mocks.tx.leadPoolRule.updateMany).not.toHaveBeenCalled();
@@ -189,6 +206,10 @@ describe("公海规则服务端行为", () => {
         graceDays: 5,
         firstFollowUpHours: 48,
         maxActiveLeads: 80,
+        maxOwnershipDays: 90,
+        dailySelfClaimLimit: 20,
+        claimCooldownHours: 48,
+        maxFutureFollowUpDays: 45,
       }),
     ).resolves.toEqual({ ok: true, version: 5 });
 
@@ -200,6 +221,10 @@ describe("公海规则服务端行为", () => {
         graceDays: 5,
         firstFollowUpHours: 48,
         maxActiveLeads: 80,
+        maxOwnershipDays: 90,
+        dailySelfClaimLimit: 20,
+        claimCooldownHours: 48,
+        maxFutureFollowUpDays: 45,
         updatedById: USER_ID,
         version: { increment: 1 },
       },
@@ -216,7 +241,11 @@ describe("公海规则服务端行为", () => {
             warningDays: 7,
             graceDays: 3,
             firstFollowUpHours: 24,
-            maxActiveLeads: null,
+            maxActiveLeads: 300,
+            maxOwnershipDays: 60,
+            dailySelfClaimLimit: 50,
+            claimCooldownHours: 24,
+            maxFutureFollowUpDays: 30,
           },
           after: {
             version: 5,
@@ -225,6 +254,10 @@ describe("公海规则服务端行为", () => {
             graceDays: 5,
             firstFollowUpHours: 48,
             maxActiveLeads: 80,
+            maxOwnershipDays: 90,
+            dailySelfClaimLimit: 20,
+            claimCooldownHours: 48,
+            maxFutureFollowUpDays: 45,
           },
         },
       }),
@@ -245,6 +278,9 @@ describe("公海规则服务端行为", () => {
       lead("lead-intake", new Date("2026-12-01T09:00:00+08:00"), {
         intake: { status: "INTAKE", matter: null },
       }),
+      lead("lead-converted", new Date("2026-12-01T09:00:00+08:00"), {
+        stage: "CONVERTED",
+      }),
     ]);
 
     await expect(
@@ -255,6 +291,10 @@ describe("公海规则服务端行为", () => {
         graceDays: 3,
         firstFollowUpHours: 24,
         maxActiveLeads: null,
+        maxOwnershipDays: null,
+        dailySelfClaimLimit: null,
+        claimCooldownHours: 24,
+        maxFutureFollowUpDays: 30,
       }),
     ).resolves.toEqual({
       OWNED: 1,
@@ -262,7 +302,7 @@ describe("公海规则服务端行为", () => {
       POOL: 1,
       PROTECTED: 1,
       SCHEDULED: 1,
-      EXCLUDED: 1,
+      EXCLUDED: 2,
     });
 
     expect(mocks.prisma.salesLead.findMany).toHaveBeenCalledTimes(1);

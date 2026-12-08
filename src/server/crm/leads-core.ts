@@ -8,6 +8,7 @@ import { isConvertedSalesLeadStage } from "./conversion";
 import { syncPermanentDialBlocksForSalesLeadWon } from "./dialer/blocks";
 import { syncPhoneInventoryForClient } from "./dialer/phone-inventory";
 import { lockDialerStateTx } from "./dialer/locks";
+import { assertFutureFollowUpWithinPolicyTx } from "./pool-limits";
 
 export type CreateSalesLeadCoreInput = {
   clientId: string;
@@ -33,6 +34,11 @@ export async function createSalesLeadCore(
   input: CreateSalesLeadCoreInput,
 ) {
   await lockDialerStateTx(tx);
+  const now = new Date();
+  await assertFutureFollowUpWithinPolicyTx(tx, {
+    dueAt: input.nextFollowUpAt,
+    now,
+  });
   const lead = await tx.salesLead.create({
     data: {
       clientId: input.clientId,
@@ -45,7 +51,7 @@ export async function createSalesLeadCore(
       createdById: input.createdById,
       stage: input.stage,
       intentLevel: input.intentLevel ?? null,
-      ownerAssignedAt: new Date(),
+      ownerAssignedAt: now,
       firstFollowUpDueAt: null,
       nextFollowUpAt: input.nextFollowUpAt ?? null,
       poolStatus: "OWNED",

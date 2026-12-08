@@ -706,16 +706,11 @@ describe("外呼长轮询", () => {
     expect(timestamp).toBe(30_000);
   });
 
-  it("maxWait 为 0 时仍连续消费 keyset 页但不进入等待", async () => {
-    let pages = 0;
-    const transaction = vi.fn(async () => {
-      pages += 1;
-      return {
-        kind: "empty" as const,
-        nextCursor:
-          pages < 3 ? `cursor-${pages}` : null,
-      };
-    });
+  it("maxWait 为 0 时只执行一次事务且不进入等待", async () => {
+    const transaction = vi.fn(async () => ({
+      kind: "empty" as const,
+      nextCursor: null,
+    }));
     const sleep = vi.fn(async () => undefined);
 
     await expect(
@@ -731,7 +726,7 @@ describe("外呼长轮询", () => {
       ),
     ).resolves.toBeNull();
 
-    expect(transaction).toHaveBeenCalledTimes(3);
+    expect(transaction).toHaveBeenCalledTimes(1);
     expect(sleep).not.toHaveBeenCalled();
   });
 

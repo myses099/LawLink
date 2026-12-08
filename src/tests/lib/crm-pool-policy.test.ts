@@ -99,6 +99,36 @@ describe("公海规则", () => {
     });
   });
 
+  it("超过最长持有时即使有未来跟进也进入公海", () => {
+    const ownerAssignedAt = new Date(
+      "2026-10-01T09:00:00+08:00",
+    );
+    expect(
+      evaluateLeadPool({
+        ...base,
+        maxOwnershipDays: 60,
+        ownerAssignedAt,
+        nextFollowUpAt: new Date("2026-12-22T09:00:00+08:00"),
+      }),
+    ).toEqual({
+      status: "POOL",
+      anchor: ownerAssignedAt,
+      idleDays: 80,
+      reason: "MAX_OWNERSHIP",
+    });
+  });
+
+  it("已成交销售机会永不回收", () => {
+    expect(
+      evaluateLeadPool({
+        ...base,
+        stage: "CONVERTED",
+        maxOwnershipDays: 1,
+        ownerAssignedAt: new Date("2026-01-01T09:00:00+08:00"),
+      }),
+    ).toEqual({ status: "EXCLUDED", reason: "CONVERTED" });
+  });
+
   it("正式收案或案件存在时不进入公海", () => {
     expect(
       evaluateLeadPool({

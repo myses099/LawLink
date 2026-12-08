@@ -35,7 +35,7 @@ function databaseUrlFailure(value: string) {
 const configFailure = databaseUrlFailure(configuredUrl);
 if (configuredUrl && configFailure) throw new Error(configFailure);
 
-const NOW = new Date("2026-12-07T11:00:00+08:00");
+const NOW = new Date(Date.now() + 5 * 60_000);
 
 async function createActor() {
   const marker = randomUUID();
@@ -71,6 +71,18 @@ async function createSession(userId: string, deviceId: string) {
       status: "ACTIVE",
     },
     select: { id: true },
+  });
+}
+
+async function resetSweepState() {
+  await prisma.crmDialSettings.update({
+    where: { id: "default" },
+    data: {
+      sweepRoundNumber: 1,
+      sweepRoundStartedAt: NOW,
+      sweepCursorSortKey: null,
+      sweepCursorClientId: null,
+    },
   });
 }
 
@@ -199,9 +211,19 @@ describe.skipIf(!configuredUrl)(
       await prisma?.$disconnect();
     });
 
-    it("设备 A 离线后，设备 B 可清理过期 lease 并取得同企业", async () => {
+    it("设备 A 离线后本轮不回退，轮末才从下一轮重新取得同企业", async () => {
+      await resetSweepState();
       const actorA = await createActor();
       const actorB = await createActor();
+      await prisma.salesLead.updateMany({
+        where: { poolStatus: "POOL" },
+        data: {
+          poolStatus: "OWNED",
+          ownerId: actorA.id,
+          ownerAssignedAt: NOW,
+          poolEnteredAt: null,
+        },
+      });
       const deviceA = await createDevice(actorA.id, "离线设备 A");
       const deviceB = await createDevice(actorB.id, "在线设备 B");
       await createSession(actorA.id, deviceA.id);
@@ -229,7 +251,7 @@ describe.skipIf(!configuredUrl)(
         now: () => new Date(NOW.getTime() + 31_000),
       });
 
-      expect(second?.command.clientId).toBe(candidate.clientId);
+      expect(second).toBeNull();
       expect(
         await prisma.crmDialCommand.findUniqueOrThrow({
           where: { id: first!.command.id },
@@ -241,10 +263,28 @@ describe.skipIf(!configuredUrl)(
           where: { commandId: first!.command.id },
         }),
       ).toBeNull();
+
+      const nextRound = await getNextDialCommand(prisma, {
+        deviceId: deviceB.id,
+        token: deviceB.token,
+        maxWaitMs: 0,
+        now: () => new Date(NOW.getTime() + 32_000),
+      });
+      expect(nextRound?.command.clientId).toBe(candidate.clientId);
     }, 30_000);
 
     it("超过 200 条首批全淘汰时轮转到后页，最终全淘汰后安全结束", async () => {
+      await resetSweepState();
       const actor = await createActor();
+      await prisma.salesLead.updateMany({
+        where: { poolStatus: "POOL" },
+        data: {
+          poolStatus: "OWNED",
+          ownerId: actor.id,
+          ownerAssignedAt: NOW,
+          poolEnteredAt: null,
+        },
+      });
       const device = await createDevice(actor.id, "轮转设备");
       await createSession(actor.id, device.id);
       const records = await createLargeCandidateWindow(actor.id);

@@ -49,6 +49,10 @@ export default async function CrmRulesPage() {
           graceDays: rule.graceDays,
           firstFollowUpHours: rule.firstFollowUpHours,
           maxActiveLeads: rule.maxActiveLeads,
+          maxOwnershipDays: rule.maxOwnershipDays,
+          dailySelfClaimLimit: rule.dailySelfClaimLimit,
+          claimCooldownHours: rule.claimCooldownHours,
+          maxFutureFollowUpDays: rule.maxFutureFollowUpDays,
         }}
       />
 

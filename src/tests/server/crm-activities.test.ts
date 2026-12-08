@@ -15,6 +15,9 @@ const mocks = vi.hoisted(() => {
       findFirst: vi.fn(),
       updateMany: vi.fn(),
     },
+    leadPoolRule: {
+      findUnique: vi.fn(),
+    },
     auditLog: {
       create: vi.fn(),
     },
@@ -158,6 +161,9 @@ describe("SalesLead 有效跟进", () => {
       id: FOLLOW_UP_ID,
     });
     mocks.tx.clientFollowUp.updateMany.mockResolvedValue({ count: 1 });
+    mocks.tx.leadPoolRule.findUnique.mockResolvedValue({
+      maxFutureFollowUpDays: 30,
+    });
     mocks.tx.auditLog.create.mockResolvedValue({});
     mocks.replayOrReserveOperation.mockResolvedValue({
       replay: false,
@@ -297,6 +303,17 @@ describe("SalesLead 有效跟进", () => {
         }),
       }),
     );
+  });
+
+  it("未来跟进超过规则天数时拒绝记录沟通", async () => {
+    await expect(
+      recordSalesLeadActivity(
+        input({
+          nextFollowUpAt: new Date("2099-01-01T09:00:00+08:00"),
+        }),
+      ),
+    ).rejects.toThrow("未来跟进时间最多可安排 30 天");
+    expect(mocks.tx.clientActivity.create).not.toHaveBeenCalled();
   });
 
   it("完成关联跟进任务并填写结果与完成时间", async () => {

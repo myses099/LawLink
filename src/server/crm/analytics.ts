@@ -114,6 +114,7 @@ export async function getCrmAnalytics(input: {
           firstFollowUpDueAt: true,
           protectionUntil: true,
           poolStatus: true,
+          stage: true,
           closedAt: true,
           intake: {
             select: {
@@ -167,6 +168,7 @@ export async function getCrmAnalytics(input: {
           warningDays: true,
           graceDays: true,
           firstFollowUpHours: true,
+          maxOwnershipDays: true,
         },
       }),
     ]);
@@ -224,11 +226,13 @@ export async function getCrmAnalytics(input: {
           warningDays: rule.warningDays,
           graceDays: rule.graceDays,
           firstFollowUpHours: rule.firstFollowUpHours,
+          maxOwnershipDays: rule.maxOwnershipDays,
           ownerAssignedAt: lead.ownerAssignedAt,
           lastEffectiveFollowUpAt: lead.lastEffectiveFollowUpAt,
           nextFollowUpAt: lead.nextFollowUpAt,
           protectionUntil: lead.protectionUntil,
           poolStatus: lead.poolStatus,
+          stage: lead.stage,
           firstFollowUpDueAt: lead.firstFollowUpDueAt,
           hasOpenIntake: Boolean(
             lead.intake &&

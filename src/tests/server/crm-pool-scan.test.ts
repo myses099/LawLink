@@ -54,7 +54,11 @@ function rule(overrides: Record<string, unknown> = {}) {
     warningDays: 7,
     graceDays: 3,
     firstFollowUpHours: 24,
-    maxActiveLeads: null,
+    maxActiveLeads: 300,
+    maxOwnershipDays: 60,
+    dailySelfClaimLimit: 50,
+    claimCooldownHours: 24,
+    maxFutureFollowUpDays: 30,
     timezone: "Asia/Shanghai",
     lastScannedAt: null,
     ...overrides,
@@ -72,6 +76,7 @@ function lead(overrides: Record<string, unknown> = {}) {
     firstFollowUpDueAt: null,
     protectionUntil: null,
     poolStatus: "OWNED",
+    stage: "NEW",
     closedAt: null,
     client: { name: "示例科技有限公司" },
     intake: null,
@@ -201,6 +206,44 @@ describe("公海定时扫描", () => {
       where: { id: "default" },
       data: { lastScannedAt: NOW },
     });
+  });
+
+  it("持有满 60 天未成交时按最长持有规则回收", async () => {
+    mocks.prisma.salesLead.findMany.mockResolvedValue([
+      lead({
+        ownerAssignedAt: new Date("2026-10-01T09:00:00+08:00"),
+      }),
+    ]);
+
+    await expect(scanCrmLeadPool()).resolves.toMatchObject({
+      warnings: 0,
+      reclaimed: 1,
+      failed: 0,
+    });
+    expect(mocks.tx.salesLead.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          returnReason: expect.stringContaining("未成交"),
+        }),
+      }),
+    );
+  });
+
+  it("已成交销售机会不会被公海扫描回收", async () => {
+    mocks.prisma.salesLead.findMany.mockResolvedValue([
+      lead({
+        stage: "CONVERTED",
+        ownerAssignedAt: new Date("2026-01-01T09:00:00+08:00"),
+      }),
+    ]);
+
+    await expect(scanCrmLeadPool()).resolves.toEqual({
+      warnings: 0,
+      reclaimed: 0,
+      skipped: 0,
+      failed: 0,
+    });
+    expect(mocks.tx.salesLead.updateMany).not.toHaveBeenCalled();
   });
 
   it("回收前 revision 变化时跳过而不误收回", async () => {

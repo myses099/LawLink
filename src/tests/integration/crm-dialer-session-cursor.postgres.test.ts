@@ -35,7 +35,7 @@ function databaseUrlFailure(value: string) {
 const configFailure = databaseUrlFailure(configuredUrl);
 if (configuredUrl && configFailure) throw new Error(configFailure);
 
-const NOW = new Date("2026-12-07T11:00:00+08:00");
+const NOW = new Date(Date.now() + 5 * 60_000);
 
 async function createActor() {
   const marker = randomUUID();
@@ -71,6 +71,18 @@ async function createSession(userId: string, deviceId: string) {
       status: "ACTIVE",
     },
     select: { id: true },
+  });
+}
+
+async function resetSweepState() {
+  await prisma.crmDialSettings.update({
+    where: { id: "default" },
+    data: {
+      sweepRoundNumber: 1,
+      sweepRoundStartedAt: NOW,
+      sweepCursorSortKey: null,
+      sweepCursorClientId: null,
+    },
   });
 }
 
@@ -225,7 +237,7 @@ async function createExpiredPrefix(input: {
 }
 
 describe.skipIf(!configuredUrl)(
-  "外呼会话游标与当前设备过期指令 PostgreSQL",
+  "全局外呼轮次与当前设备过期指令 PostgreSQL",
   () => {
     beforeAll(async () => {
       prisma = new PrismaClient({
@@ -242,10 +254,19 @@ describe.skipIf(!configuredUrl)(
       await prisma?.$disconnect();
     });
 
-    it("2600 条无效前缀后按 keyset 命中第 2601 条并在空页重置", async () => {
+    it("2600 条无效前缀后继续向后命中第 2601 条，轮末才进入下一轮", async () => {
+      await resetSweepState();
       const actor = await createActor();
+      await prisma.salesLead.updateMany({
+        where: { poolStatus: "POOL" },
+        data: {
+          poolStatus: "OWNED",
+          ownerId: actor.id,
+          poolEnteredAt: null,
+        },
+      });
       const device = await createDevice(actor.id, "持久游标设备");
-      const session = await createSession(actor.id, device.id);
+      await createSession(actor.id, device.id);
       const records = await createCursorWindow(actor.id);
 
       await expect(
@@ -258,12 +279,16 @@ describe.skipIf(!configuredUrl)(
         }),
       ).resolves.toBeNull();
       expect(
-        await prisma.crmDialSession.findUniqueOrThrow({
-          where: { id: session.id },
-          select: { candidateCursor: true },
+        await prisma.crmDialSettings.findUniqueOrThrow({
+          where: { id: "default" },
+          select: {
+            sweepCursorSortKey: true,
+            sweepCursorClientId: true,
+          },
         }),
       ).toEqual({
-        candidateCursor: expect.any(String),
+        sweepCursorSortKey: expect.any(String),
+        sweepCursorClientId: expect.any(String),
       });
 
       const selected = await getNextDialCommand(prisma, {
@@ -277,12 +302,16 @@ describe.skipIf(!configuredUrl)(
         records.at(-1)?.clientId,
       );
       expect(
-        await prisma.crmDialSession.findUniqueOrThrow({
-          where: { id: session.id },
-          select: { candidateCursor: true },
+        await prisma.crmDialSettings.findUniqueOrThrow({
+          where: { id: "default" },
+          select: {
+            sweepCursorSortKey: true,
+            sweepCursorClientId: true,
+          },
         }),
       ).toEqual({
-        candidateCursor: expect.any(String),
+        sweepCursorSortKey: expect.any(String),
+        sweepCursorClientId: expect.any(String),
       });
 
       await prisma.crmDialCommand.update({
@@ -305,11 +334,19 @@ describe.skipIf(!configuredUrl)(
         }),
       ).resolves.toBeNull();
       expect(
-        await prisma.crmDialSession.findUniqueOrThrow({
-          where: { id: session.id },
-          select: { candidateCursor: true },
+        await prisma.crmDialSettings.findUniqueOrThrow({
+          where: { id: "default" },
+          select: {
+            sweepRoundNumber: true,
+            sweepCursorSortKey: true,
+            sweepCursorClientId: true,
+          },
         }),
-      ).toEqual({ candidateCursor: null });
+      ).toEqual({
+        sweepRoundNumber: 2,
+        sweepCursorSortKey: null,
+        sweepCursorClientId: null,
+      });
       await prisma.salesLead.updateMany({
         where: {
           clientId: {
@@ -325,7 +362,16 @@ describe.skipIf(!configuredUrl)(
     }, 90_000);
 
     it("当前设备过期 PENDING 不在全局首批时仍定向过期并接管企业", async () => {
+      await resetSweepState();
       const bulkActor = await createActor();
+      await prisma.salesLead.updateMany({
+        where: { poolStatus: "POOL" },
+        data: {
+          poolStatus: "OWNED",
+          ownerId: bulkActor.id,
+          poolEnteredAt: null,
+        },
+      });
       const bulkDevice = await createDevice(
         bulkActor.id,
         "过期前缀设备",
@@ -483,10 +529,11 @@ describe.skipIf(!configuredUrl)(
       expect(selected?.command.clientId).toBe(clientId);
     }, 60_000);
 
-    it("无候选时 cursor 从 null 到 null 不更新 session", async () => {
+    it("首轮没有候选时不重复推进轮次", async () => {
+      await resetSweepState();
       const actor = await createActor();
       const device = await createDevice(actor.id, "无变化游标设备");
-      const session = await createSession(actor.id, device.id);
+      await createSession(actor.id, device.id);
       await prisma.salesLead.updateMany({
         where: { poolStatus: "POOL" },
         data: {
@@ -495,10 +542,12 @@ describe.skipIf(!configuredUrl)(
           poolEnteredAt: null,
         },
       });
-      const before = await prisma.crmDialSession.findUniqueOrThrow({
-        where: { id: session.id },
+      const before = await prisma.crmDialSettings.findUniqueOrThrow({
+        where: { id: "default" },
         select: {
-          candidateCursor: true,
+          sweepRoundNumber: true,
+          sweepCursorSortKey: true,
+          sweepCursorClientId: true,
           updatedAt: true,
         },
       });
@@ -510,15 +559,16 @@ describe.skipIf(!configuredUrl)(
         now: () => NOW,
       });
 
-      const after = await prisma.crmDialSession.findUniqueOrThrow({
-        where: { id: session.id },
+      const after = await prisma.crmDialSettings.findUniqueOrThrow({
+        where: { id: "default" },
         select: {
-          candidateCursor: true,
+          sweepRoundNumber: true,
+          sweepCursorSortKey: true,
+          sweepCursorClientId: true,
           updatedAt: true,
         },
       });
-      expect(before.candidateCursor).toBeNull();
-      expect(after.candidateCursor).toBeNull();
+      expect(after).toEqual(before);
       expect(after.updatedAt).toEqual(before.updatedAt);
     }, 30_000);
   },

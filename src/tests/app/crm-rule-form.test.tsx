@@ -20,6 +20,10 @@ const INITIAL = {
   graceDays: 3,
   firstFollowUpHours: 24,
   maxActiveLeads: null,
+  maxOwnershipDays: 60,
+  dailySelfClaimLimit: 50,
+  claimCooldownHours: 24,
+  maxFutureFollowUpDays: 30,
 };
 
 describe("公海规则表单", () => {

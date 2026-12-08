@@ -154,6 +154,10 @@ export const leadPoolRuleSchema = z.object({
   graceDays: z.number().int().min(1).max(90),
   firstFollowUpHours: z.number().int().min(1).max(720),
   maxActiveLeads: z.number().int().min(1).max(1000).nullable().optional(),
+  maxOwnershipDays: z.number().int().min(1).max(3650).nullable().optional(),
+  dailySelfClaimLimit: z.number().int().min(1).max(1000).nullable().optional(),
+  claimCooldownHours: z.number().int().min(0).max(8760),
+  maxFutureFollowUpDays: z.number().int().min(1).max(365),
 });
 
 export type LeadPoolRuleInput = z.infer<typeof leadPoolRuleSchema>;

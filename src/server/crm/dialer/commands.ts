@@ -6,7 +6,6 @@ import {
   type PrismaClient,
 } from "@prisma/client";
 import { maskPhone } from "@/lib/crm/display";
-import { queryDialCandidates } from "./candidates";
 import {
   authenticateDialDevice,
   type AuthenticatedDialDevice,
@@ -17,6 +16,12 @@ import {
   illegalCommandTransitionError,
 } from "./errors";
 import { lockDialerStateTx } from "./locks";
+import {
+  advanceDialSweepRound,
+  queryDialSweepPage,
+  updateDialSweepCursor,
+  type DialSweepState,
+} from "./sweep";
 
 export const DIALER_COMMAND_TTL_MS = 30_000;
 export const DIALER_COMMAND_LEASE_SAFETY_MS = 30_000;
@@ -68,7 +73,7 @@ function databaseTimestamp(now: Date) {
 
 type NextDialAttempt =
   | { kind: "command"; command: DialerCommandDto }
-  | { kind: "empty"; nextCursor: string | null }
+  | { kind: "empty"; continueScan: boolean }
   | { kind: "retry" };
 
 export function advanceDialCommandStatus(
@@ -534,12 +539,12 @@ export async function getNextDialCommand(
               endedAt: null,
             },
             orderBy: [{ startedAt: "desc" }, { id: "asc" }],
-            select: { id: true, candidateCursor: true },
+            select: { id: true },
           });
           if (!session) {
             return {
               kind: "empty" as const,
-              nextCursor: null,
+              continueScan: false,
             };
           }
 
@@ -548,31 +553,25 @@ export async function getNextDialCommand(
             select: {
               commandTimeoutSeconds: true,
               companyLeaseSeconds: true,
+              sweepRoundNumber: true,
+              sweepCursorSortKey: true,
+              sweepCursorClientId: true,
             },
           });
           if (!settings) {
             throw new Error("外呼规则尚未初始化，自动外呼已停止");
           }
           const timing = resolveDialCommandTiming(settings);
-
-          const snapshot = await queryDialCandidates(tx, {
+          const sweepState: DialSweepState = {
+            roundNumber: settings.sweepRoundNumber,
+            cursorSortKey: settings.sweepCursorSortKey,
+            cursorClientId: settings.sweepCursorClientId,
+          };
+          const sweepPage = await queryDialSweepPage(tx, {
             now: attemptNow,
-            leadLimit: input.candidateLeadLimit,
-            cursor: session.candidateCursor,
+            state: sweepState,
+            companyLimit: input.candidateLeadLimit,
           });
-          if (snapshot.nextCursor !== session.candidateCursor) {
-            await tx.crmDialSession.update({
-              where: { id: session.id },
-              data: { candidateCursor: snapshot.nextCursor },
-            });
-          }
-          const candidate = snapshot.candidates[0];
-          if (!candidate) {
-            return {
-              kind: "empty" as const,
-              nextCursor: snapshot.nextCursor,
-            };
-          }
           const lockedSession = await tx.$queryRaw<Array<{ status: string }>>(
             Prisma.sql`
               SELECT "status"::text AS "status"
@@ -584,9 +583,29 @@ export async function getNextDialCommand(
           if (lockedSession[0]?.status !== "ACTIVE") {
             return {
               kind: "empty" as const,
-              nextCursor: snapshot.nextCursor,
+              continueScan: false,
             };
           }
+
+          if (!sweepPage.candidate) {
+            if (sweepPage.exhausted) {
+              if (sweepState.cursorSortKey && sweepState.cursorClientId) {
+                await advanceDialSweepRound(tx, attemptNow);
+              }
+              return {
+                kind: "empty" as const,
+                continueScan: false,
+              };
+            }
+            await updateDialSweepCursor(tx, sweepPage.nextCursor);
+            return {
+              kind: "empty" as const,
+              continueScan: sweepPage.hasRows,
+            };
+          }
+
+          await updateDialSweepCursor(tx, sweepPage.nextCursor);
+          const candidate = sweepPage.candidate;
 
           const expiresAt = new Date(
             attemptNow.getTime() + timing.commandTtlMs,
@@ -665,7 +684,7 @@ export async function getNextDialCommand(
     if (attempt.kind === "command") {
       return input.signal?.aborted ? null : { command: attempt.command };
     }
-    if (attempt.kind === "empty" && attempt.nextCursor !== null) {
+    if (attempt.kind === "empty" && attempt.continueScan) {
       const elapsed = clock().getTime() - startedAt;
       if (elapsed >= paginationDeadlineMs) return null;
       continue;

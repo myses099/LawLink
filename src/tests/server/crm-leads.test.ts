@@ -16,6 +16,9 @@ const mocks = vi.hoisted(() => {
     salesLeadOwnershipEvent: {
       create: vi.fn(),
     },
+    leadPoolRule: {
+      findUnique: vi.fn(),
+    },
     auditLog: {
       create: vi.fn(),
     },
@@ -241,6 +244,9 @@ describe("SalesLead 服务端行为", () => {
       clientId: CLIENT_ID,
     });
     mocks.tx.salesLeadOwnershipEvent.create.mockResolvedValue({});
+    mocks.tx.leadPoolRule.findUnique.mockResolvedValue({
+      maxFutureFollowUpDays: 30,
+    });
     mocks.tx.auditLog.create.mockResolvedValue({});
     mocks.ensureClientSource.mockResolvedValue({ id: "source-1" });
   });
@@ -320,6 +326,18 @@ describe("SalesLead 服务端行为", () => {
         stage: "NEW",
       }),
     ).rejects.toThrow("该客户已有进行中的销售机会");
+    expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
+  });
+
+  it("未来跟进超过规则天数时拒绝创建", async () => {
+    await expect(
+      createSalesLead({
+        clientId: CLIENT_ID,
+        title: "远期跟进",
+        stage: "NEW",
+        nextFollowUpAt: "2099-01-01T09:00:00+08:00",
+      }),
+    ).rejects.toThrow("未来跟进时间最多可安排 30 天");
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
   });
 

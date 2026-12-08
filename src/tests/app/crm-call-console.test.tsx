@@ -229,6 +229,9 @@ describe("电脑端自动外呼控制台", () => {
       }),
     );
 
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "结束" })).toBeEnabled(),
+    );
     fireEvent.click(screen.getByRole("button", { name: "结束" }));
     await waitFor(() =>
       expect(mocks.endDialSessionAction).toHaveBeenCalledWith({

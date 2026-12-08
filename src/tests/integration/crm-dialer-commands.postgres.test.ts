@@ -4,6 +4,7 @@ import { PrismaClient, type UserRole } from "@prisma/client";
 import {
   afterAll,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -62,7 +63,7 @@ if (configuredUrl && configFailure) {
   throw new Error(configFailure);
 }
 
-const NOW = new Date("2026-12-07T11:00:00+08:00");
+const NOW = new Date("2099-12-07T11:00:00+08:00");
 let prisma: PrismaClient;
 
 async function createActor(input: {
@@ -253,6 +254,28 @@ describe.skipIf(!configuredUrl)(
 
     afterAll(async () => {
       await prisma?.$disconnect();
+    });
+
+    beforeEach(async () => {
+      const isolationActor = await createActor();
+      await prisma.salesLead.updateMany({
+        where: { poolStatus: "POOL" },
+        data: {
+          poolStatus: "OWNED",
+          ownerId: isolationActor.id,
+          ownerAssignedAt: NOW,
+          poolEnteredAt: null,
+        },
+      });
+      await prisma.crmDialSettings.update({
+        where: { id: "default" },
+        data: {
+          sweepRoundNumber: 1,
+          sweepRoundStartedAt: NOW,
+          sweepCursorSortKey: null,
+          sweepCursorClientId: null,
+        },
+      });
     });
 
     it("同一企业被两台设备并发轮询时只能生成一个 lease 和指令", async () => {

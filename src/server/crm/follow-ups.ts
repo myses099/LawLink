@@ -17,6 +17,7 @@ import {
   type CompleteFollowUpInput,
   type CreateFollowUpInput,
 } from "./schemas";
+import { assertFutureFollowUpWithinPolicyTx } from "./pool-limits";
 
 function notificationPriority(priority: number) {
   if (priority === 2) return "HIGH" as const;
@@ -28,6 +29,7 @@ export async function createSalesFollowUp(input: CreateFollowUpInput) {
   const { session } = await requireCrmSession("crm.write");
   const data = createFollowUpSchema.parse(input);
   const assigneeId = data.assigneeId ?? session.user.id;
+  const now = new Date();
 
   const followUp = await prisma.$transaction(async (tx) => {
     const lead = await tx.salesLead.findFirst({
@@ -83,6 +85,10 @@ export async function createSalesFollowUp(input: CreateFollowUpInput) {
       }
     }
 
+    await assertFutureFollowUpWithinPolicyTx(tx, {
+      dueAt: data.dueAt,
+      now,
+    });
     const created = await tx.clientFollowUp.create({
       data: {
         salesLeadId: data.salesLeadId,

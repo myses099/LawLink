@@ -9,6 +9,12 @@ import { requireCrmSession } from "@/lib/crm/session";
 import { prisma } from "@/lib/prisma";
 import { auditTx } from "@/server/audit";
 import {
+  assertOwnerLeadCapacityTx,
+  assertSelfClaimAllowedTx,
+  loadPoolAllocationPolicyTx,
+  lockLeadAllocationUserTx,
+} from "./pool-limits";
+import {
   finishOperation,
   replayOrReserveOperation,
 } from "./operation-receipt";
@@ -62,19 +68,28 @@ export async function claimSalesLead(input: {
             revision: true,
             poolStatus: true,
             ownerId: true,
+            lastOwnerId: true,
             closedAt: true,
           },
         });
         if (!lead) throw new ActionError("销售机会不存在");
         assertClaimableLead(lead);
 
-        const rule = await tx.leadPoolRule.findUnique({
-          where: { id: "default" },
-          select: { version: true, firstFollowUpHours: true },
+        await lockLeadAllocationUserTx(tx, session.user.id);
+        const policy = await loadPoolAllocationPolicyTx(tx);
+        await assertSelfClaimAllowedTx(tx, {
+          userId: session.user.id,
+          salesLeadId: data.salesLeadId,
+          lastOwnerId: lead.lastOwnerId,
+          policy,
+          now,
         });
-        if (!rule) throw new ActionError("公海规则尚未初始化");
+        await assertOwnerLeadCapacityTx(tx, {
+          ownerId: session.user.id,
+          maxActiveLeads: policy.maxActiveLeads,
+        });
         const firstFollowUpDueAt = new Date(
-          now.getTime() + rule.firstFollowUpHours * 3_600_000,
+          now.getTime() + policy.firstFollowUpHours * 3_600_000,
         );
         const changed = await tx.salesLead.updateMany({
           where: {
@@ -104,7 +119,7 @@ export async function claimSalesLead(input: {
             fromOwnerId: null,
             toOwnerId: session.user.id,
             actorId: session.user.id,
-            ruleVersion: rule.version,
+            ruleVersion: policy.version,
             reason: "自行领取公海客户",
           },
         });
@@ -115,7 +130,7 @@ export async function claimSalesLead(input: {
           targetId: data.salesLeadId,
           detail: {
             previousRevision: lead.revision,
-            ruleVersion: rule.version,
+            ruleVersion: policy.version,
             firstFollowUpDueAt: firstFollowUpDueAt.toISOString(),
           },
         });

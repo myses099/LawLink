@@ -20,6 +20,10 @@ function ruleValues(input: LeadPoolRuleInput) {
     graceDays: input.graceDays,
     firstFollowUpHours: input.firstFollowUpHours,
     maxActiveLeads: input.maxActiveLeads ?? null,
+    maxOwnershipDays: input.maxOwnershipDays ?? null,
+    dailySelfClaimLimit: input.dailySelfClaimLimit ?? null,
+    claimCooldownHours: input.claimCooldownHours,
+    maxFutureFollowUpDays: input.maxFutureFollowUpDays,
   };
 }
 
@@ -74,6 +78,10 @@ export async function saveLeadPoolRule(input: LeadPoolRuleInput) {
           graceDays: before.graceDays,
           firstFollowUpHours: before.firstFollowUpHours,
           maxActiveLeads: before.maxActiveLeads,
+          maxOwnershipDays: before.maxOwnershipDays,
+          dailySelfClaimLimit: before.dailySelfClaimLimit,
+          claimCooldownHours: before.claimCooldownHours,
+          maxFutureFollowUpDays: before.maxFutureFollowUpDays,
         },
         after: {
           version: nextVersion,
@@ -119,6 +127,7 @@ export async function previewLeadPoolRule(input: LeadPoolRuleInput) {
         firstFollowUpDueAt: true,
         protectionUntil: true,
         poolStatus: true,
+        stage: true,
         closedAt: true,
         intake: {
           select: {
@@ -135,11 +144,13 @@ export async function previewLeadPoolRule(input: LeadPoolRuleInput) {
         warningDays: rule.warningDays,
         graceDays: rule.graceDays,
         firstFollowUpHours: rule.firstFollowUpHours,
+        maxOwnershipDays: rule.maxOwnershipDays,
         ownerAssignedAt: row.ownerAssignedAt,
         lastEffectiveFollowUpAt: row.lastEffectiveFollowUpAt,
         nextFollowUpAt: row.nextFollowUpAt,
         protectionUntil: row.protectionUntil,
         poolStatus: row.poolStatus,
+        stage: row.stage,
         firstFollowUpDueAt: row.firstFollowUpDueAt,
         hasOpenIntake: Boolean(
           row.intake &&

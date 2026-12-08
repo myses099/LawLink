@@ -6,6 +6,7 @@ import { companyKeyFromClientId } from "@/lib/crm/dialer/company-key";
 import { deriveDialPhoneKey } from "@/lib/crm/dialer/phone";
 import { getNextDialCommand } from "@/server/crm/dialer/commands";
 import { hashDialDeviceToken } from "@/server/crm/dialer/devices";
+import { queryDialSweepPage } from "@/server/crm/dialer/sweep";
 
 const configuredUrl =
   process.env.CRM_DIALER_TEST_DATABASE_URL?.trim() ?? "";
@@ -35,7 +36,7 @@ function databaseUrlFailure(value: string) {
 const configFailure = databaseUrlFailure(configuredUrl);
 if (configuredUrl && configFailure) throw new Error(configFailure);
 
-const NOW = new Date("2026-12-07T11:00:00+08:00");
+const NOW = new Date(Date.now() + 5 * 60_000);
 
 async function createDeviceAndSession(userId: string) {
   const token = `global-order-${randomUUID()}-${randomUUID()}`;
@@ -71,6 +72,44 @@ async function finishCommandWithoutAttempt(commandId: string) {
   });
 }
 
+async function finishCommandWithNoAnswer(input: {
+  commandId: string;
+  actorId: string;
+  now: Date;
+}) {
+  await prisma.$transaction(async (tx) => {
+    const command = await tx.crmDialCommand.findUniqueOrThrow({
+      where: { id: input.commandId },
+      select: {
+        companyKey: true,
+        phoneKey: true,
+      },
+    });
+    await tx.crmDialAttempt.create({
+      data: {
+        commandId: input.commandId,
+        companyKey: command.companyKey,
+        phoneKey: command.phoneKey,
+        technicalResult: "NO_ANSWER",
+        startedAt: input.now,
+        endedAt: input.now,
+        durationSeconds: 0,
+        operatorId: input.actorId,
+      },
+    });
+    await tx.crmDialCommand.update({
+      where: { id: input.commandId },
+      data: {
+        status: "COMPLETED",
+        completedAt: input.now,
+      },
+    });
+    await tx.crmCompanyLease.deleteMany({
+      where: { commandId: input.commandId },
+    });
+  });
+}
+
 describe.skipIf(!configuredUrl)(
   "外呼连续取指令的全局游标",
   () => {
@@ -89,7 +128,16 @@ describe.skipIf(!configuredUrl)(
       await prisma?.$disconnect();
     });
 
-    it("第一次选甲最优号码后第二次选乙，而不是跳到跨页的甲次优号码", async () => {
+    it("选过甲后即使重启会话也继续乙，全部企业轮完才回到甲次优号码", async () => {
+      await prisma.crmDialSettings.update({
+        where: { id: "default" },
+        data: {
+          sweepRoundNumber: 1,
+          sweepRoundStartedAt: NOW,
+          sweepCursorSortKey: null,
+          sweepCursorClientId: null,
+        },
+      });
       const marker = randomUUID();
       const actor = await prisma.user.create({
         data: {
@@ -99,6 +147,15 @@ describe.skipIf(!configuredUrl)(
           role: "CLIENT_ADVISOR",
         },
         select: { id: true },
+      });
+      await prisma.salesLead.updateMany({
+        where: { poolStatus: "POOL" },
+        data: {
+          poolStatus: "OWNED",
+          ownerId: actor.id,
+          ownerAssignedAt: NOW,
+          poolEnteredAt: null,
+        },
       });
       const clientA = await prisma.client.create({
         data: {
@@ -178,7 +235,50 @@ describe.skipIf(!configuredUrl)(
         now: () => NOW,
       });
       expect(first?.command.phone).toBe("13900001111");
-      await finishCommandWithoutAttempt(first!.command.id);
+      await finishCommandWithNoAnswer({
+        commandId: first!.command.id,
+        actorId: actor.id,
+        now: NOW,
+      });
+
+      const sweepState =
+        await prisma.crmDialSettings.findUniqueOrThrow({
+          where: { id: "default" },
+          select: {
+            sweepRoundNumber: true,
+            sweepCursorSortKey: true,
+            sweepCursorClientId: true,
+          },
+        });
+      const nextPage = await queryDialSweepPage(prisma, {
+        now: NOW,
+        state: {
+          roundNumber: sweepState.sweepRoundNumber,
+          cursorSortKey: sweepState.sweepCursorSortKey,
+          cursorClientId: sweepState.sweepCursorClientId,
+        },
+        companyLimit: 2,
+      });
+      expect(nextPage.candidate?.clientId).toBe(clientB.id);
+
+      await prisma.crmDialSession.updateMany({
+        where: {
+          deviceId: device.deviceId,
+          status: "ACTIVE",
+        },
+        data: {
+          status: "ENDED",
+          endedAt: NOW,
+        },
+      });
+      await prisma.crmDialSession.create({
+        data: {
+          startedById: actor.id,
+          deviceId: device.deviceId,
+          status: "ACTIVE",
+          startedAt: NOW,
+        },
+      });
 
       const second = await getNextDialCommand(prisma, {
         deviceId: device.deviceId,
@@ -189,6 +289,26 @@ describe.skipIf(!configuredUrl)(
       });
       expect(second?.command.phone).toBe("13900002222");
       expect(second?.command.phone).not.toBe("13900003333");
+      await finishCommandWithoutAttempt(second!.command.id);
+
+      await expect(
+        getNextDialCommand(prisma, {
+          deviceId: device.deviceId,
+          token: device.token,
+          maxWaitMs: 0,
+          candidateLeadLimit: 2,
+          now: () => NOW,
+        }),
+      ).resolves.toBeNull();
+
+      const nextRound = await getNextDialCommand(prisma, {
+        deviceId: device.deviceId,
+        token: device.token,
+        maxWaitMs: 0,
+        candidateLeadLimit: 2,
+        now: () => new Date(NOW.getTime() + 61 * 60_000),
+      });
+      expect(nextRound?.command.phone).toBe("13900003333");
     }, 60_000);
   },
   60_000,

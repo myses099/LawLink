@@ -26,6 +26,9 @@ const mocks = vi.hoisted(() => {
     auditLog: {
       create: vi.fn(),
     },
+    leadPoolRule: {
+      findUnique: vi.fn(),
+    },
   };
   const prisma = {
     $transaction: vi.fn(),
@@ -173,6 +176,9 @@ describe("销售跟进任务服务端行为", () => {
     });
     mocks.tx.notification.create.mockResolvedValue({});
     mocks.tx.auditLog.create.mockResolvedValue({});
+    mocks.tx.leadPoolRule.findUnique.mockResolvedValue({
+      maxFutureFollowUpDays: 30,
+    });
   });
 
   it("OWN 顾问不能给其他负责人的销售机会创建任务", async () => {
@@ -280,6 +286,17 @@ describe("销售跟进任务服务端行为", () => {
     await expect(
       createSalesFollowUp(createInput({ assigneeId: OTHER_USER_ID })),
     ).rejects.toThrow("目标账号无客户经营权限");
+    expect(mocks.tx.clientFollowUp.create).not.toHaveBeenCalled();
+  });
+
+  it("未来跟进超过规则天数时拒绝创建任务", async () => {
+    await expect(
+      createSalesFollowUp(
+        createInput({
+          dueAt: new Date("2099-01-01T09:00:00+08:00"),
+        }),
+      ),
+    ).rejects.toThrow("未来跟进时间最多可安排 30 天");
     expect(mocks.tx.clientFollowUp.create).not.toHaveBeenCalled();
   });
 

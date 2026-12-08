@@ -43,6 +43,8 @@ export type DialCandidateLeadRecord = {
   salesLeadId: string;
   clientId: string;
   clientName: string;
+  clientType?: FuzzyCompanyConflictSource["type"];
+  clientIdNumberBlind?: string | null;
   companyKey: string;
   fuzzyCompanyConflict: boolean;
   phoneNumbers: DialCandidatePhoneRecord[];
@@ -414,6 +416,174 @@ function candidateCursorPredicate(cursor: DialCandidateCursor) {
       )
     )
   `;
+}
+
+export async function evaluateDialCandidateLeads(
+  db: DialerDatabase,
+  input: {
+    now: Date;
+    leads: DialCandidateLeadRecord[];
+  },
+): Promise<DialCandidateQuerySnapshot> {
+  const settings = await loadDialPolicySettings(db);
+  const capCooldownMs =
+    settings.rateLimitCooldownDays * 86_400_000;
+  const phoneHistoryStart = new Date(
+    input.now.getTime() - capCooldownMs - 72 * 3_600_000,
+  );
+  const companyHistoryStart = new Date(
+    input.now.getTime() - capCooldownMs - 24 * 3_600_000,
+  );
+  const companyKeys = [
+    ...new Set(input.leads.map((lead) => lead.companyKey)),
+  ];
+  const phoneKeys = [
+    ...new Set(
+      input.leads.flatMap((lead) =>
+        lead.phoneNumbers.map((phone) => phone.phoneKey),
+      ),
+    ),
+  ];
+
+  const [blockRows, attemptRows, leaseRows, conflicts] =
+    await Promise.all([
+      companyKeys.length === 0 && phoneKeys.length === 0
+        ? []
+        : db.crmDialBlock.findMany({
+            where: {
+              clearedAt: null,
+              effectiveFrom: { lte: input.now },
+              OR: [
+                ...(companyKeys.length > 0
+                  ? [
+                      {
+                        scope: "COMPANY" as const,
+                        scopeKey: { in: companyKeys },
+                      },
+                    ]
+                  : []),
+                ...(phoneKeys.length > 0
+                  ? [
+                      {
+                        scope: "PHONE" as const,
+                        scopeKey: { in: phoneKeys },
+                      },
+                    ]
+                  : []),
+              ],
+            },
+            select: {
+              scope: true,
+              scopeKey: true,
+              type: true,
+              reason: true,
+              effectiveFrom: true,
+              expiresAt: true,
+              clearedAt: true,
+            },
+          }),
+      companyKeys.length === 0 && phoneKeys.length === 0
+        ? []
+        : db.crmDialAttempt.findMany({
+            where: {
+              OR: [
+                {
+                  phoneKey: { in: phoneKeys },
+                  OR: [
+                    { technicalResult: "CONNECTED" },
+                    {
+                      startedAt: {
+                        gte: phoneHistoryStart,
+                      },
+                    },
+                    {
+                      createdAt: {
+                        gte: phoneHistoryStart,
+                      },
+                    },
+                  ],
+                },
+                {
+                  companyKey: { in: companyKeys },
+                  OR: [
+                    {
+                      startedAt: {
+                        gte: companyHistoryStart,
+                      },
+                    },
+                    {
+                      createdAt: {
+                        gte: companyHistoryStart,
+                      },
+                    },
+                    {
+                      endedAt: {
+                        gt: new Date(
+                          input.now.getTime() - 24 * 3_600_000,
+                        ),
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+            orderBy: [
+              { startedAt: "asc" },
+              { createdAt: "asc" },
+              { id: "asc" },
+            ],
+            select: {
+              companyKey: true,
+              phoneKey: true,
+              technicalResult: true,
+              startedAt: true,
+              endedAt: true,
+              createdAt: true,
+            },
+          }),
+      companyKeys.length === 0
+        ? []
+        : db.crmCompanyLease.findMany({
+            where: {
+              companyKey: { in: companyKeys },
+              expiresAt: { gt: input.now },
+            },
+            select: {
+              companyKey: true,
+              expiresAt: true,
+            },
+          }),
+      findFuzzyCompanyDialConflictClientIds(
+        input.leads.map((lead) => ({
+          id: lead.clientId,
+          name: lead.clientName,
+          type: lead.clientType ?? "COMPANY",
+          idNumberBlind: lead.clientIdNumberBlind ?? null,
+          deletedAt: null,
+        })),
+        db,
+      ),
+    ]);
+
+  return buildDialCandidateSnapshot({
+    now: input.now,
+    settings,
+    source: {
+      leads: input.leads.map((lead) => ({
+        ...lead,
+        fuzzyCompanyConflict: conflicts.has(lead.clientId),
+      })),
+      blocks: blockRows,
+      attempts: attemptRows.map((attempt) => ({
+        companyKey: attempt.companyKey,
+        phoneKey: attempt.phoneKey,
+        technicalResult: attempt.technicalResult,
+        occurredAt: attempt.startedAt ?? attempt.createdAt,
+        endedAt: attempt.endedAt,
+      })),
+      leases: leaseRows,
+    },
+  });
 }
 
 export async function queryDialCandidates(

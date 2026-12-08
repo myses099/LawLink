@@ -118,12 +118,16 @@ describe.skipIf(postgresConfig.mode !== "run")(
         FROM "_prisma_migrations"
         WHERE "migration_name" IN (
           '20261203140000_client_crm_mobile_pool',
-          '20261203150000_client_crm_invariants'
+          '20261203150000_client_crm_invariants',
+          '20261208140000_crm_dial_sweep_round',
+          '20261208141000_crm_pool_safeguards'
         )
       `;
       expect(migrations.map((item) => item.migration_name).sort()).toEqual([
         "20261203140000_client_crm_mobile_pool",
         "20261203150000_client_crm_invariants",
+        "20261208140000_crm_dial_sweep_round",
+        "20261208141000_crm_pool_safeguards",
       ]);
       expect(
         migrations.every((item) => item.finished_at !== null),
@@ -137,6 +141,11 @@ describe.skipIf(postgresConfig.mode !== "run")(
         warningDays: 7,
         graceDays: 3,
         firstFollowUpHours: 24,
+        maxActiveLeads: 300,
+        maxOwnershipDays: 60,
+        dailySelfClaimLimit: 50,
+        claimCooldownHours: 24,
+        maxFutureFollowUpDays: 30,
         timezone: "Asia/Shanghai",
       });
     });
@@ -272,6 +281,26 @@ describe.skipIf(postgresConfig.mode !== "run")(
             "maxActiveLeads",
             1001,
             "LeadPoolRule_max_active_leads_range",
+          ],
+          [
+            "maxOwnershipDays",
+            0,
+            "LeadPoolRule_maxOwnershipDays_check",
+          ],
+          [
+            "dailySelfClaimLimit",
+            1001,
+            "LeadPoolRule_dailySelfClaimLimit_check",
+          ],
+          [
+            "claimCooldownHours",
+            8761,
+            "LeadPoolRule_claimCooldownHours_check",
+          ],
+          [
+            "maxFutureFollowUpDays",
+            366,
+            "LeadPoolRule_maxFutureFollowUpDays_check",
           ],
           ["timezone", "   ", "LeadPoolRule_timezone_nonempty"],
         ] as const) {

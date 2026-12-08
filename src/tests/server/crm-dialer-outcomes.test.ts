@@ -494,4 +494,90 @@ describe("外呼结果映射", () => {
     expect(clientFollowUpCreate).not.toHaveBeenCalled();
     expect(clientActivityCreate).not.toHaveBeenCalled();
   });
+
+  it("销售达到持有上限时接通通话保持公海且不归属", async () => {
+    const now = new Date("2026-12-07T03:00:20.000Z");
+    const salesLeadUpdate = vi.fn();
+    const clientFollowUpCreate = vi.fn();
+    const clientActivityCreate = vi.fn();
+    const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "client-a" }]),
+      crmDialCommand: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "command-a",
+          sessionId: "session-a",
+          requestedById: "actor-a",
+          clientId: "client-a",
+          salesLeadId: "lead-a",
+          phoneNumberId: "phone-a",
+          companyKey: "company-a",
+          phoneKey: "phone-key-a",
+          phoneLast4: "0001",
+          phoneRoleSnapshot: "CONTACT",
+          operationId: "operation-a",
+          dialingAt: new Date(now.getTime() - 20_000),
+          callEndedAt: now,
+          session: { id: "session-a", status: "ACTIVE" },
+          salesLead: {
+            id: "lead-a",
+            revision: 2,
+            poolStatus: "POOL",
+            ownerId: null,
+            closedAt: null,
+            stage: "NEW",
+          },
+        }),
+      },
+      crmDialAttempt: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue({ id: "attempt-a" }),
+      },
+      crmPhoneNumber: { update: vi.fn() },
+      crmDialSettings: {
+        findUnique: vi.fn().mockResolvedValue({
+          defaultFollowUpDays: 3,
+          wechatPauseSeconds: 60,
+        }),
+      },
+      leadPoolRule: {
+        findUnique: vi.fn().mockResolvedValue({
+          version: 1,
+          firstFollowUpHours: 24,
+          maxActiveLeads: 1,
+          dailySelfClaimLimit: 50,
+          claimCooldownHours: 24,
+          maxFutureFollowUpDays: 30,
+        }),
+      },
+      salesLead: {
+        count: vi.fn().mockResolvedValue(1),
+        updateMany: salesLeadUpdate,
+        findUnique: vi.fn(),
+      },
+      salesLeadOwnershipEvent: { create: vi.fn() },
+      clientFollowUp: { create: clientFollowUpCreate },
+      clientActivity: {
+        findFirst: vi.fn(),
+        create: clientActivityCreate,
+      },
+      crmDialSession: { update: vi.fn() },
+      auditLog: { create: vi.fn() },
+    };
+
+    await expect(
+      applyDialCompletionTx(tx as never, {
+        commandId: "command-a",
+        technicalResult: "CONNECTED",
+        now,
+      }),
+    ).resolves.toMatchObject({
+      conflict: "CAPACITY",
+      claimed: false,
+      followUpAt: null,
+    });
+    expect(salesLeadUpdate).not.toHaveBeenCalled();
+    expect(clientFollowUpCreate).not.toHaveBeenCalled();
+    expect(clientActivityCreate).not.toHaveBeenCalled();
+  });
 });

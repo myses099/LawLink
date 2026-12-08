@@ -10,6 +10,7 @@ import {
   finishOperation,
   replayOrReserveOperation,
 } from "@/server/crm/operation-receipt";
+import { assertFutureFollowUpWithinPolicyTx } from "@/server/crm/pool-limits";
 import type { RecordActivityInput } from "@/server/crm/schemas";
 
 const EFFECTIVE_OUTCOMES = new Set([
@@ -101,6 +102,10 @@ export async function recordSalesLeadActivityTx(
     }
   }
 
+  await assertFutureFollowUpWithinPolicyTx(tx, {
+    dueAt: data.nextFollowUpAt,
+    now,
+  });
   const activity = await tx.clientActivity.create({
     data: {
       salesLeadId: data.salesLeadId,
