@@ -740,6 +740,9 @@ class DialerPlugin : Plugin() {
                     )
                     return@execute
                 }
+                runCatching {
+                    CallDispatchMarkerStore(context).clear()
+                }
                 dialerPairingGate.releaseAfterUnbind()
                 val payload = JSObject()
                 payload.put("deviceId", result.credentials.deviceId)
@@ -871,6 +874,9 @@ class DialerPlugin : Plugin() {
             )
             when (result.status) {
                 PendingRevocationRetryStatus.RESOLVED -> {
+                    runCatching {
+                        CallDispatchMarkerStore(context).clear()
+                    }
                     call.resolve(JSObject().put("resolved", true))
                 }
                 PendingRevocationRetryStatus.PENDING -> {
@@ -1108,7 +1114,12 @@ class DialerPlugin : Plugin() {
                             }
                         }.getOrDefault(false)
                     },
-                    clearLocal = { secureStore.clear() },
+                    clearLocal = {
+                        secureStore.clear()
+                        runCatching {
+                            CallDispatchMarkerStore(context).clear()
+                        }
+                    },
                     releasePairing = {
                         dialerPairingGate.releaseAfterUnbind()
                     },

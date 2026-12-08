@@ -179,6 +179,7 @@ describe("电脑端自动外呼控制台", () => {
     ["CALL_PERMISSION_REQUIRED", "电话权限"],
     ["NO_DIALER_HANDLER", "系统电话应用"],
     ["CALL_STATE_UNAVAILABLE", "通话状态权限"],
+    ["CALL_DISPATCH_UNCERTAIN", "派发状态不确定"],
   ])("设备电话启动失败 %s 显示安全处理指引", (failureCode, guide) => {
     render(
       <CallConsole

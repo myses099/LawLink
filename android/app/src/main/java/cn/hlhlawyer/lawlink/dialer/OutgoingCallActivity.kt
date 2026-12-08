@@ -154,7 +154,30 @@ class OutgoingCallActivity : AppCompatActivity() {
             return
         }
 
-        val dispatchMarkerStore = CallDispatchMarkerStore(this)
+        val dispatchMarkerStore = runCatching {
+            CallDispatchMarkerStore(this)
+        }.getOrNull()
+        if (dispatchMarkerStore == null) {
+            failAndFinish(
+                commandId = commandId,
+                errorCode =
+                    CallSetupErrorCodes.CALL_STATE_UNAVAILABLE,
+                message = "无法创建派发凭据，系统电话未打开",
+            )
+            return
+        }
+        val dispatchingMarker = runCatching {
+            dispatchMarkerStore.begin(commandId, normalizedPhone)
+        }.getOrNull()
+        if (dispatchingMarker == null) {
+            failAndFinish(
+                commandId = commandId,
+                errorCode =
+                    CallSetupErrorCodes.CALL_STATE_UNAVAILABLE,
+                message = "无法保存派发凭据，系统电话未打开",
+            )
+            return
+        }
         try {
             startActivity(
                 Intent(
@@ -167,26 +190,27 @@ class OutgoingCallActivity : AppCompatActivity() {
                     )
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-            val marker = CallDispatchMarker(
-                commandId = commandId,
-                dispatchedAtMillis = System.currentTimeMillis(),
-                phone = normalizedPhone,
-            )
-            val persisted = runCatching {
-                dispatchMarkerStore.save(marker)
-            }.getOrDefault(false)
-            if (!persisted) {
+            val dispatchedMarker = runCatching {
+                dispatchMarkerStore.markDispatched(
+                    dispatchingMarker,
+                )
+            }.getOrNull()
+            if (dispatchedMarker == null) {
                 failAndFinish(
                     commandId = commandId,
                     errorCode =
-                        CallSetupErrorCodes.CALL_STATE_UNAVAILABLE,
+                        CallSetupErrorCodes
+                            .CALL_DISPATCH_UNCERTAIN,
                     message =
-                        "系统电话已受理，但无法保存派发凭据，已暂停自动外呼",
+                        "系统电话已受理，但无法确认派发状态，已暂停自动外呼",
                 )
                 return
             }
-            CallLaunchCoordinator.reportDispatched(marker)
+            CallLaunchCoordinator.reportDispatched(
+                dispatchedMarker,
+            )
         } catch (error: Exception) {
+            runCatching { dispatchMarkerStore.clear() }
             val failure =
                 CallLaunchExceptionPolicy.classify(error)
             failAndFinish(

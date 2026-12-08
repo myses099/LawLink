@@ -33,6 +33,9 @@ class CallLaunchContractTest {
         val dispatchPolicy = readMainFile(
             "java/cn/hlhlawyer/lawlink/dialer/CallDispatchPolicy.kt",
         )
+        val dialerPlugin = readMainFile(
+            "java/cn/hlhlawyer/lawlink/dialer/DialerPlugin.kt",
+        )
 
         assertTrue(
             service.contains(
@@ -53,6 +56,17 @@ class CallLaunchContractTest {
         assertTrue(
             service.contains("awaitDispatchConfirmation("),
         )
+        assertTrue(service.contains("CALL_DISPATCH_UNCERTAIN"))
+        assertTrue(service.contains("restartDecision("))
+        assertTrue(
+            service.contains(
+                "CallDispatchWaitPolicy.shouldRecheckMarker(",
+            ),
+        )
+        assertTrue(
+            service.contains("resolveDispatchedIdleTimeout("),
+        )
+        assertTrue(service.contains("CallStartPolicy.evaluateHangupWait("))
         assertTrue(
             service.contains("dispatchMarkerStore.load()"),
         )
@@ -100,14 +114,36 @@ class CallLaunchContractTest {
         assertTrue(setupPolicy.contains("IMPORTANCE_HIGH"))
         assertTrue(setupPolicy.contains("canUseFullScreenIntent()"))
         assertTrue(dispatchPolicy.contains("KEY_COMMAND_ID"))
-        assertTrue(dispatchPolicy.contains("KEY_DISPATCHED_AT"))
-        assertTrue(dispatchPolicy.contains("KEY_PHONE"))
+        assertTrue(dispatchPolicy.contains("DISPATCHING"))
+        assertTrue(dispatchPolicy.contains("DISPATCHED"))
+        assertTrue(dispatchPolicy.contains("number_hmac"))
+        assertTrue(dispatchPolicy.contains("TTL_MILLIS"))
+        assertFalse(dispatchPolicy.contains("KEY_PHONE"))
         assertFalse(dispatchPolicy.contains("token"))
+        assertTrue(
+            dialerPlugin.contains(
+                "CallDispatchMarkerStore(context).clear()",
+            ),
+        )
         assertTrue(
             service.contains(
                 "CallSetupFailurePolicy.isFencingFailure",
             ),
         )
+        val failBeforeIndex = service.indexOf(
+            "private fun failBeforeCallStarts(",
+        )
+        val failureCompleteIndex = service.indexOf(
+            "completeWithRetry(",
+            failBeforeIndex,
+        )
+        val failureClearIndex = service.indexOf(
+            "dispatchMarkerStore.clear()",
+            failureCompleteIndex,
+        )
+        assertTrue(failBeforeIndex >= 0)
+        assertTrue(failureCompleteIndex > failBeforeIndex)
+        assertTrue(failureClearIndex > failureCompleteIndex)
         val acknowledgeIndex =
             service.indexOf("api.acknowledge(credentials, command.id)")
         val initialIndex =
@@ -162,20 +198,20 @@ class CallLaunchContractTest {
         )
         assertTrue(activity.contains("CALL_PERMISSION_REQUIRED"))
         assertTrue(setupPolicy.contains("NO_DIALER_HANDLER"))
-        val dispatchFenceIndex = activity.indexOf(
-            "CallDispatchFencePolicy.evaluate(",
+        val dispatchingIndex = activity.indexOf(
+            "dispatchMarkerStore.begin(",
         )
         val startActivityIndex = activity.indexOf(
             "startActivity(",
-            dispatchFenceIndex,
+            dispatchingIndex,
         )
-        val markerSaveIndex = activity.indexOf(
-            "dispatchMarkerStore.save(",
+        val markerDispatchedIndex = activity.indexOf(
+            "dispatchMarkerStore.markDispatched(",
             startActivityIndex,
         )
-        assertTrue(dispatchFenceIndex >= 0)
-        assertTrue(startActivityIndex > dispatchFenceIndex)
-        assertTrue(markerSaveIndex > startActivityIndex)
+        assertTrue(dispatchingIndex >= 0)
+        assertTrue(startActivityIndex > dispatchingIndex)
+        assertTrue(markerDispatchedIndex > startActivityIndex)
         assertTrue(activity.contains("finish()"))
     }
 

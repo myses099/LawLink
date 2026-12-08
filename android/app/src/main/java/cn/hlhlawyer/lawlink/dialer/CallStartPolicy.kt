@@ -17,6 +17,15 @@ internal sealed interface CallStartDecision {
     ) : CallStartDecision
 }
 
+internal sealed interface CallHangupDecision {
+    data object Ended : CallHangupDecision
+    data object Waiting : CallHangupDecision
+
+    data class Failed(
+        val failure: CallSetupFailure,
+    ) : CallHangupDecision
+}
+
 internal object CallStartPolicy {
     const val IDLE_TIMEOUT_MILLIS = 10_000L
 
@@ -56,6 +65,19 @@ internal object CallStartPolicy {
                 } else {
                     CallStartDecision.Wait
                 }
+        }
+    }
+
+    fun evaluateHangupWait(
+        state: CallLineState,
+    ): CallHangupDecision {
+        return when (state) {
+            CallLineState.IDLE -> CallHangupDecision.Ended
+            CallLineState.OFFHOOK,
+            CallLineState.RINGING -> CallHangupDecision.Waiting
+            CallLineState.UNKNOWN -> CallHangupDecision.Failed(
+                callStateUnavailableFailure(),
+            )
         }
     }
 

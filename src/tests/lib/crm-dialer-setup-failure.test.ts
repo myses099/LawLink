@@ -17,6 +17,7 @@ describe("外呼电话启动失败安全提示", () => {
       "CALL_PERMISSION_REQUIRED",
       "NO_DIALER_HANDLER",
       "CALL_STATE_UNAVAILABLE",
+      "CALL_DISPATCH_UNCERTAIN",
     ]);
     for (const code of DIAL_SETUP_FAILURE_CODES) {
       expect(isDialSetupFailureCode(code)).toBe(true);
@@ -40,6 +41,7 @@ describe("外呼电话启动失败安全提示", () => {
     ["CALL_PERMISSION_REQUIRED", "电话权限"],
     ["NO_DIALER_HANDLER", "系统电话应用"],
     ["CALL_STATE_UNAVAILABLE", "电话线路状态"],
+    ["CALL_DISPATCH_UNCERTAIN", "派发状态不确定"],
   ])("%s 提供明确处理指引", (code, expected) => {
     expect(dialSetupFailureGuidance(code)?.detail).toContain(expected);
   });

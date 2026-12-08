@@ -7,6 +7,7 @@ export const DIAL_SETUP_FAILURE_CODES = [
   "CALL_PERMISSION_REQUIRED",
   "NO_DIALER_HANDLER",
   "CALL_STATE_UNAVAILABLE",
+  "CALL_DISPATCH_UNCERTAIN",
 ] as const;
 
 export type DialSetupFailureCode =
@@ -73,6 +74,12 @@ export function dialSetupFailureGuidance(
         title: "无法读取电话线路状态，自动外呼已暂停",
         detail:
           "请检查通话状态权限和系统电话的电话线路状态，确认线路空闲后继续外呼。",
+      };
+    case "CALL_DISPATCH_UNCERTAIN":
+      return {
+        title: "电话派发状态不确定，自动外呼已暂停",
+        detail:
+          "派发状态不确定，应用或系统可能在启动电话时中断；请先核对手机最近通话，确认没有实际拨出后再继续外呼。",
       };
     default:
       return null;

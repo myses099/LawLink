@@ -195,25 +195,47 @@ class OutboundDialService : Service() {
         val loadedDispatchMarker =
             startupDispatchMarker.getAndSet(null)
                 ?: dispatchMarkerStore.load()
-        val dispatchMarker = loadedDispatchMarker?.takeIf {
+        val commandDispatchMarker = loadedDispatchMarker?.takeIf {
             it.commandId == command.id
         }
-        if (loadedDispatchMarker != null && dispatchMarker == null) {
+        if (
+            loadedDispatchMarker != null &&
+            commandDispatchMarker == null
+        ) {
             dispatchMarkerStore.clear()
         }
         val normalizedPhone =
             CallLogMatcher.normalizeNumber(command.phone)
-        val matchedDispatchMarker = dispatchMarker?.takeIf {
-            CallDispatchMarkerPolicy.matches(
+        val recoveryDecision = commandDispatchMarker?.let {
+            dispatchMarkerStore.restartDecision(
                 marker = it,
                 commandId = command.id,
                 phone = normalizedPhone,
             )
+        } ?: CallDispatchRecoveryDecision.IGNORE
+        if (
+            recoveryDecision ==
+            CallDispatchRecoveryDecision.UNCERTAIN
+        ) {
+            failBeforeCallStarts(
+                api = api,
+                credentials = credentials,
+                command = command,
+                failure = CallSetupFailure(
+                    errorCode =
+                        CallSetupErrorCodes
+                            .CALL_DISPATCH_UNCERTAIN,
+                    message =
+                        "上次电话派发结果不确定，已暂停自动外呼",
+                ),
+            )
+            return
         }
         if (
             command.status != "PENDING" &&
-            dispatchMarker != null &&
-            matchedDispatchMarker == null
+            commandDispatchMarker != null &&
+            recoveryDecision ==
+            CallDispatchRecoveryDecision.IGNORE
         ) {
             dispatchMarkerStore.clear()
             failBeforeCallStarts(
@@ -229,6 +251,11 @@ class OutboundDialService : Service() {
             )
             return
         }
+        val matchedDispatchMarker =
+            commandDispatchMarker?.takeIf {
+                recoveryDecision ==
+                    CallDispatchRecoveryDecision.RESUME
+            }
         updateNotification("正在执行外呼任务")
         activeCommandId.set(command.id)
         startCallHeartbeat(api, credentials)
@@ -423,19 +450,43 @@ class OutboundDialService : Service() {
             val signalled =
                 CallLaunchCoordinator.consumeDispatched(command.id)
             val persisted = dispatchMarkerStore.load()
-            if (
-                signalled != null ||
-                persisted?.commandId == command.id
-            ) {
-                val marker =
-                    persisted?.takeIf {
-                        CallDispatchMarkerPolicy.matches(
-                            marker = it,
-                            commandId = command.id,
-                            phone = normalizedPhone,
-                        )
-                    }
+            var marker = persisted?.takeIf {
+                it.commandId == command.id
+            } ?: signalled?.takeIf {
+                it.commandId == command.id
+            }
+            if (marker == null) {
+                val lineState = currentCallLineState()
+                if (
+                    CallDispatchWaitPolicy.shouldRecheckMarker(
+                        lineState,
+                    )
+                ) {
+                    marker = dispatchMarkerStore.load()
+                        ?.takeIf { it.commandId == command.id }
+                }
                 if (marker == null) {
+                    val lineFailure =
+                        CallDispatchFencePolicy.evaluate(lineState)
+                    if (lineFailure != null) {
+                        failBeforeCallStarts(
+                            api = api,
+                            credentials = credentials,
+                            command = command,
+                            failure = lineFailure,
+                        )
+                        return
+                    }
+                }
+            }
+            if (marker != null) {
+                if (
+                    !dispatchMarkerStore.isTakeoverCandidate(
+                        marker = marker,
+                        commandId = command.id,
+                        phone = normalizedPhone,
+                    )
+                ) {
                     dispatchMarkerStore.clear()
                     failBeforeCallStarts(
                         api = api,
@@ -460,30 +511,19 @@ class OutboundDialService : Service() {
                 DialerRuntimeState.update(
                     commandId = command.id,
                     phase = "CALLING",
-                    message = "系统电话已派发，正在确认接管",
-                    startedAtMillis = marker.dispatchedAtMillis,
+                    message =
+                        "系统电话正在派发，正在确认接管",
+                    startedAtMillis = marker.createdAtMillis,
                 )
                 monitorCallAndComplete(
                     api = api,
                     credentials = credentials,
                     command = command,
-                    startedAtMillis = marker.dispatchedAtMillis,
+                    startedAtMillis = marker.createdAtMillis,
+                    dispatchMarker = marker,
                     failWhenDialerDoesNotOpen = true,
                 )
                 dispatchMarkerStore.clear()
-                return
-            }
-
-            val lineFailure = CallDispatchFencePolicy.evaluate(
-                currentCallLineState(),
-            )
-            if (lineFailure != null) {
-                failBeforeCallStarts(
-                    api = api,
-                    credentials = credentials,
-                    command = command,
-                    failure = lineFailure,
-                )
                 return
             }
             val waitedMillis =
@@ -530,13 +570,14 @@ class OutboundDialService : Service() {
             commandId = command.id,
             phase = "CALLING",
             message = "已恢复系统电话派发监控",
-            startedAtMillis = marker.dispatchedAtMillis,
+            startedAtMillis = marker.createdAtMillis,
         )
         monitorCallAndComplete(
             api = api,
             credentials = credentials,
             command = command,
-            startedAtMillis = marker.dispatchedAtMillis,
+            startedAtMillis = marker.createdAtMillis,
+            dispatchMarker = marker,
             failWhenDialerDoesNotOpen = true,
         )
         dispatchMarkerStore.clear()
@@ -549,7 +590,7 @@ class OutboundDialService : Service() {
         dialingAtMillis: Long?,
         dispatchMarker: CallDispatchMarker?,
     ) {
-        val startedAtMillis = dispatchMarker?.dispatchedAtMillis
+        val startedAtMillis = dispatchMarker?.createdAtMillis
             ?: dialingAtMillis
             ?: System.currentTimeMillis()
         monitorCallAndComplete(
@@ -557,6 +598,7 @@ class OutboundDialService : Service() {
             credentials = credentials,
             command = command,
             startedAtMillis = startedAtMillis,
+            dispatchMarker = dispatchMarker,
             failWhenDialerDoesNotOpen = dispatchMarker != null,
         )
         dispatchMarkerStore.clear()
@@ -567,6 +609,7 @@ class OutboundDialService : Service() {
         credentials: DeviceCredentials,
         command: DialCommand,
         startedAtMillis: Long,
+        dispatchMarker: CallDispatchMarker?,
         failWhenDialerDoesNotOpen: Boolean,
     ) {
         var observedActive = false
@@ -583,12 +626,19 @@ class OutboundDialService : Service() {
                 )
                 return
             }
+            val nowElapsed = SystemClock.elapsedRealtime()
             val decision = CallStartPolicy.evaluateAfterLaunch(
                 state = currentCallLineState(),
-                elapsedMillis = (
-                    SystemClock.elapsedRealtime() -
-                        waitStartedAtElapsed
-                    ).coerceAtLeast(0L),
+                elapsedMillis =
+                    CallDispatchWaitPolicy
+                        .elapsedMillisForDecision(
+                            marker = dispatchMarker,
+                            nowMillis =
+                                System.currentTimeMillis(),
+                            waitStartedAtElapsedMillis =
+                                waitStartedAtElapsed,
+                            nowElapsedMillis = nowElapsed,
+                        ),
             )
             when (decision) {
                 CallStartDecision.Active -> {
@@ -604,6 +654,20 @@ class OutboundDialService : Service() {
                     break
                 }
                 is CallStartDecision.Failed -> {
+                    if (
+                        dispatchMarker != null &&
+                        decision.failure.errorCode ==
+                        CallSetupErrorCodes
+                            .SYSTEM_DIALER_NOT_OPENED
+                    ) {
+                        resolveDispatchedIdleTimeout(
+                            api = api,
+                            credentials = credentials,
+                            command = command,
+                            marker = dispatchMarker,
+                        )
+                        return
+                    }
                     if (
                         failWhenDialerDoesNotOpen ||
                         decision.failure.errorCode !=
@@ -629,11 +693,22 @@ class OutboundDialService : Service() {
         if (CallMonitorPolicy.shouldWaitForIdle(observedActive)) {
             while (running.get()) {
                 ensurePhonePermissions()
-                val state = runCatching {
-                    telephonyManager.callState
-                }.getOrDefault(TelephonyManager.CALL_STATE_IDLE)
-                if (state == TelephonyManager.CALL_STATE_IDLE) {
-                    break
+                val hangupDecision =
+                    CallStartPolicy.evaluateHangupWait(
+                        currentCallLineState(),
+                    )
+                when (hangupDecision) {
+                    CallHangupDecision.Ended -> break
+                    CallHangupDecision.Waiting -> Unit
+                    is CallHangupDecision.Failed -> {
+                        failBeforeCallStarts(
+                            api = api,
+                            credentials = credentials,
+                            command = command,
+                            failure = hangupDecision.failure,
+                        )
+                        return
+                    }
                 }
                 sleepInterruptibly(500L)
             }
@@ -712,6 +787,178 @@ class OutboundDialService : Service() {
         )
     }
 
+    private fun resolveDispatchedIdleTimeout(
+        api: DialerApi,
+        credentials: DeviceCredentials,
+        command: DialCommand,
+        marker: CallDispatchMarker,
+    ) {
+        val normalizedPhone =
+            CallLogMatcher.normalizeNumber(command.phone)
+        val latestMarker = dispatchMarkerStore.load()
+            ?.takeIf { it.commandId == command.id }
+            ?: marker
+        if (
+            !dispatchMarkerStore.isTakeoverCandidate(
+                marker = latestMarker,
+                commandId = command.id,
+                phone = normalizedPhone,
+            )
+        ) {
+            failBeforeCallStarts(
+                api = api,
+                credentials = credentials,
+                command = command,
+                failure = CallSetupFailure(
+                    errorCode =
+                        CallSetupErrorCodes.CALL_STATE_UNAVAILABLE,
+                    message =
+                        "派发凭据不可用，已暂停自动外呼",
+                ),
+            )
+            return
+        }
+
+        val nowMillis = System.currentTimeMillis()
+        val readResult = readCallLogResult(
+            dialStartedAtMillis = latestMarker.createdAtMillis,
+            callEndedAtMillis = nowMillis,
+        )
+        when (
+            CallDispatchEvidencePolicy.evaluate(
+                result = readResult,
+                expectedNumber = normalizedPhone,
+            )
+        ) {
+            CallDispatchIdleEvidence.UNAVAILABLE -> {
+                failBeforeCallStarts(
+                    api = api,
+                    credentials = credentials,
+                    command = command,
+                    failure = CallSetupFailure(
+                        errorCode =
+                            CallSetupErrorCodes
+                                .CALL_STATE_UNAVAILABLE,
+                        message =
+                            "无法读取通话记录，已暂停自动外呼",
+                    ),
+                )
+                return
+            }
+            CallDispatchIdleEvidence.NO_RECORD -> {
+                val failureCode =
+                    if (
+                        latestMarker.stage ==
+                        CallDispatchStage.DISPATCHING
+                    ) {
+                        CallSetupErrorCodes
+                            .CALL_DISPATCH_UNCERTAIN
+                    } else {
+                        CallSetupErrorCodes
+                            .SYSTEM_DIALER_NOT_OPENED
+                    }
+                failBeforeCallStarts(
+                    api = api,
+                    credentials = credentials,
+                    command = command,
+                    failure = CallSetupFailure(
+                        errorCode = failureCode,
+                        message = if (
+                            failureCode ==
+                            CallSetupErrorCodes
+                                .CALL_DISPATCH_UNCERTAIN
+                        ) {
+                            "电话派发结果不确定，已暂停防止连拨"
+                        } else {
+                            "未确认启动，已暂停防止连拨"
+                        },
+                    ),
+                )
+                return
+            }
+            CallDispatchIdleEvidence.RECORDED -> {
+                val records =
+                    (readResult as CallLogReadResult.Success)
+                        .records
+                completeDispatchedFromCallLog(
+                    api = api,
+                    credentials = credentials,
+                    command = command,
+                    marker = latestMarker,
+                    records = records,
+                    nowMillis = nowMillis,
+                )
+            }
+        }
+    }
+
+    private fun completeDispatchedFromCallLog(
+        api: DialerApi,
+        credentials: DeviceCredentials,
+        command: DialCommand,
+        marker: CallDispatchMarker,
+        records: List<RecordedCall>,
+        nowMillis: Long,
+    ) {
+        val normalizedPhone =
+            CallLogMatcher.normalizeNumber(command.phone)
+        val matchingRecords = records.filter {
+            it.type == CallLogMatcher.OUTGOING_CALL_TYPE &&
+                CallLogMatcher.normalizeNumber(it.number) ==
+                normalizedPhone
+        }
+        val expectedSubscriptionId =
+            defaultVoiceSubscriptionId()
+        val match = CallLogMatcher.match(
+            expectedNumber = command.phone,
+            dialStartedAtMillis = marker.createdAtMillis,
+            callEndedAtMillis = nowMillis,
+            records = records,
+            expectedSubscriptionId = expectedSubscriptionId,
+        )
+        val latestRecordEnd = matchingRecords.maxOfOrNull {
+            it.timestampMillis + it.durationSeconds * 1_000L
+        } ?: nowMillis
+        val endedAtMillis = maxOf(nowMillis, latestRecordEnd)
+        val elapsedSeconds = CallTiming.elapsedSeconds(
+            marker.createdAtMillis,
+            endedAtMillis,
+        )
+        val durationSeconds =
+            match.record?.durationSeconds
+                ?: matchingRecords.maxOfOrNull {
+                    it.durationSeconds
+                }
+                ?: elapsedSeconds
+        cancelOutgoingCallNotification()
+        reportProgressWithRetry(
+            api = api,
+            credentials = credentials,
+            commandId = command.id,
+            event = "CALL_ENDED",
+            durationSeconds = elapsedSeconds.toInt(),
+            endedAt = iso(endedAtMillis),
+        )
+        completeWithRetry(
+            api = api,
+            credentials = credentials,
+            commandId = command.id,
+            technicalResult = "UNKNOWN",
+            startedAt = iso(marker.createdAtMillis),
+            endedAt = iso(endedAtMillis),
+            durationSeconds = durationSeconds.toInt(),
+            failureCode = "CALL_LOG_DISPATCH_TIMEOUT",
+        )
+        DialerRuntimeState.completed(
+            commandId = command.id,
+            technicalResult = "UNKNOWN",
+            message = "系统电话曾拨出，结果待确认",
+            endedAtMillis = endedAtMillis,
+        )
+        updateNotification("系统电话曾拨出，结果待确认")
+        dispatchMarkerStore.clear()
+    }
+
     private fun failBeforeCallStarts(
         api: DialerApi,
         credentials: DeviceCredentials,
@@ -720,7 +967,6 @@ class OutboundDialService : Service() {
         durationSeconds: Int = 0,
     ) {
         CallLaunchCoordinator.clear(command.id)
-        dispatchMarkerStore.clear()
         cancelOutgoingCallNotification()
         completeWithRetry(
             api = api,
@@ -732,6 +978,7 @@ class OutboundDialService : Service() {
             durationSeconds = durationSeconds,
             failureCode = failure.errorCode,
         )
+        dispatchMarkerStore.clear()
         DialerRuntimeState.failed(
             command.id,
             failure.message,
@@ -853,6 +1100,31 @@ class OutboundDialService : Service() {
         dialStartedAtMillis: Long,
         callEndedAtMillis: Long,
     ): List<RecordedCall> {
+        return when (
+            val result = readCallLogResult(
+                dialStartedAtMillis,
+                callEndedAtMillis,
+            )
+        ) {
+            is CallLogReadResult.Success -> result.records
+            is CallLogReadResult.Failure -> emptyList()
+        }
+    }
+
+    private fun readCallLogResult(
+        dialStartedAtMillis: Long,
+        callEndedAtMillis: Long,
+    ): CallLogReadResult {
+        if (
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.READ_CALL_LOG,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return CallLogReadResult.Failure(
+                "READ_CALL_LOG_NOT_GRANTED",
+            )
+        }
         val baseProjection = arrayOf(
             CallLog.Calls.NUMBER,
             CallLog.Calls.TYPE,
@@ -867,15 +1139,18 @@ class OutboundDialService : Service() {
             (dialStartedAtMillis - 5_000L).toString(),
             (callEndedAtMillis + 5_000L).toString(),
         )
-        fun query(projection: Array<String>): List<RecordedCall> {
+        fun query(
+            projection: Array<String>,
+        ): Result<List<RecordedCall>> {
             return runCatching {
-                contentResolver.query(
+                val cursor = contentResolver.query(
                     CallLog.Calls.CONTENT_URI,
                     projection,
                     selection,
                     args,
                     "${CallLog.Calls.DATE} DESC",
-                )?.use { cursor ->
+                ) ?: error("CallLog query returned null")
+                cursor.use {
                     val numberIndex = cursor.getColumnIndexOrThrow(
                         CallLog.Calls.NUMBER,
                     )
@@ -922,15 +1197,26 @@ class OutboundDialService : Service() {
                             )
                         }
                     }
-                }.orEmpty()
-            }.getOrDefault(emptyList())
+                }
+            }
         }
         val withSubscription = query(
             baseProjection + "subscription_id",
         )
-        return withSubscription.ifEmpty {
-            query(baseProjection)
+        if (withSubscription.isSuccess) {
+            return CallLogReadResult.Success(
+                withSubscription.getOrDefault(emptyList()),
+            )
         }
+        val base = query(baseProjection)
+        return base.fold(
+            onSuccess = CallLogReadResult::Success,
+            onFailure = {
+                CallLogReadResult.Failure(
+                    "CALL_LOG_QUERY_FAILED",
+                )
+            },
+        )
     }
 
     private fun defaultVoiceSubscriptionId(): Int? {
@@ -1123,6 +1409,7 @@ class OutboundDialService : Service() {
                     )
                 ) {
                     DeviceRevokeResolution.DEVICE_CLEARED -> {
+                        dispatchMarkerStore.clear()
                         updateNotification(
                             "设备已失效，请重新配对",
                         )

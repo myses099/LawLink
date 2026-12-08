@@ -296,6 +296,12 @@ describe("Android 外呼终端工程契约", () => {
       "CALL_PERMISSION_REQUIRED",
     );
     expect(callSetupPolicy).toContain("CALL_STATE_UNAVAILABLE");
+    expect(callSetupPolicy).toContain("CALL_DISPATCH_UNCERTAIN");
+    expect(service).toContain("resolveDispatchedIdleTimeout(");
+    expect(service).toContain("CallStartPolicy.evaluateHangupWait(");
+    expect(plugin).toContain(
+      "CallDispatchMarkerStore(context).clear()",
+    );
     const mobileApp = read("src/mobile/dialer/app.js");
     expect(mobileApp).toContain(
       "clearPairing",

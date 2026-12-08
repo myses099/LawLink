@@ -31,6 +31,8 @@ internal object CallSetupErrorCodes {
     const val NO_DIALER_HANDLER = "NO_DIALER_HANDLER"
     const val CALL_STATE_UNAVAILABLE =
         "CALL_STATE_UNAVAILABLE"
+    const val CALL_DISPATCH_UNCERTAIN =
+        "CALL_DISPATCH_UNCERTAIN"
 }
 
 internal object CallSetupFailurePolicy {
@@ -43,6 +45,7 @@ internal object CallSetupFailurePolicy {
         CallSetupErrorCodes.CALL_PERMISSION_REQUIRED,
         CallSetupErrorCodes.NO_DIALER_HANDLER,
         CallSetupErrorCodes.CALL_STATE_UNAVAILABLE,
+        CallSetupErrorCodes.CALL_DISPATCH_UNCERTAIN,
     )
 
     fun isFencingFailure(errorCode: String?): Boolean {

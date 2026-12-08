@@ -108,6 +108,7 @@ class CallSetupPolicyTest {
             "CALL_PERMISSION_REQUIRED",
             "NO_DIALER_HANDLER",
             "CALL_STATE_UNAVAILABLE",
+            "CALL_DISPATCH_UNCERTAIN",
         )
         for (code in fencingCodes) {
             assertTrue(

@@ -124,4 +124,36 @@ class CallStartPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun `挂断等待只有 IDLE 才允许结算`() {
+        assertEquals(
+            CallHangupDecision.Ended,
+            CallStartPolicy.evaluateHangupWait(CallLineState.IDLE),
+        )
+        assertEquals(
+            CallHangupDecision.Waiting,
+            CallStartPolicy.evaluateHangupWait(CallLineState.OFFHOOK),
+        )
+        assertEquals(
+            CallHangupDecision.Waiting,
+            CallStartPolicy.evaluateHangupWait(CallLineState.RINGING),
+        )
+    }
+
+    @Test
+    fun `挂断等待读取 UNKNOWN 时不按 IDLE 结算`() {
+        val decision = CallStartPolicy.evaluateHangupWait(
+            CallLineState.UNKNOWN,
+        )
+        assertEquals(
+            CallHangupDecision.Failed(
+                CallSetupFailure(
+                    errorCode = "CALL_STATE_UNAVAILABLE",
+                    message = "无法读取电话线路状态，已暂停自动外呼",
+                ),
+            ),
+            decision,
+        )
+    }
 }
