@@ -311,18 +311,21 @@ describe("Android 外呼终端工程契约", () => {
       pairingScanBlockedReason({
         localStateAvailable: true,
         paired: false,
+        serviceRunning: false,
       }),
     ).toBeNull();
     expect(
       pairingScanBlockedReason({
         localStateAvailable: true,
         paired: true,
+        serviceRunning: false,
       }),
     ).toBe("paired");
     expect(
       pairingScanBlockedReason({
         localStateAvailable: true,
         paired: true,
+        serviceRunning: false,
         pendingDeviceRevocation: {},
       }),
     ).toBe("pending-revocation");

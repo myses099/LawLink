@@ -430,6 +430,9 @@ pairingScannerController = new PairingScannerController({
         pairingPanel.open = true;
       }
     },
+    onCameraPermissionGuidance(visible) {
+      showCameraPermissionGuidance(visible);
+    },
     onProgress(phase) {
       showPairingScanMessage(
         phase === "permissions"

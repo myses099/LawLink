@@ -90,6 +90,7 @@ function harness(options: {
     onCameraVisible: vi.fn((visible: boolean) => {
       events.push(`camera:${visible}`);
     }),
+    onCameraPermissionGuidance: vi.fn(),
     onPermissionDenied: vi.fn(),
     onInvalidPayload: vi.fn(),
     onScanError: vi.fn(),
@@ -163,12 +164,14 @@ describe("手机扫码会话状态机", () => {
         localStateAvailable: false,
         localStateErrorCode: "LOCAL_STATE_UNAVAILABLE",
         paired: false,
+        serviceRunning: false,
       }),
     ).toBe("local-state-error");
     expect(
       pairingScanBlockedReason({
         localStateAvailable: true,
         paired: false,
+        serviceRunning: false,
         pendingDeviceRevocation: {},
       }),
     ).toBe("pending-revocation");
@@ -183,12 +186,27 @@ describe("手机扫码会话状态机", () => {
       pairingScanBlockedReason({
         localStateAvailable: true,
         paired: true,
+        serviceRunning: false,
       }),
     ).toBe("paired");
     expect(
       pairingScanBlockedReason({
         localStateAvailable: true,
         paired: false,
+      }),
+    ).toBe("status-unknown");
+    expect(
+      pairingScanBlockedReason({
+        localStateAvailable: true,
+        paired: false,
+        serviceRunning: "false",
+      }),
+    ).toBe("status-unknown");
+    expect(
+      pairingScanBlockedReason({
+        localStateAvailable: true,
+        paired: false,
+        serviceRunning: false,
       }),
     ).toBeNull();
 
@@ -199,6 +217,7 @@ describe("手机扫码会话状态机", () => {
         localStateAvailable: false,
         localStateErrorCode: "LOCAL_STATE_UNAVAILABLE",
         paired: false,
+        serviceRunning: false,
       },
     ]) {
       const testHarness = harness({ status });
@@ -318,7 +337,10 @@ describe("手机扫码会话状态机", () => {
     await flush();
     expect(testHarness.scanner.startScan).toHaveBeenCalledTimes(1);
 
-    await testHarness.controller.cancel("visibilitychange");
+    const cancelPromise = testHarness.controller.cancel(
+      "visibilitychange",
+    );
+    await flush();
     expect(testHarness.controller.isBusy()).toBe(true);
     await expect(testHarness.controller.start()).resolves.toBe(false);
     expect(testHarness.barcodeListener.remove).toHaveBeenCalledTimes(1);
@@ -331,6 +353,7 @@ describe("手机扫码会话状态机", () => {
 
     const scanError = new Error("late start rejection");
     startGate.reject(scanError);
+    await cancelPromise;
     await firstStart;
     await flush();
 
@@ -350,6 +373,57 @@ describe("手机扫码会话状态机", () => {
     expect(testHarness.scanner.startScan).toHaveBeenCalledTimes(2);
   });
 
+  it("延迟 startScan resolve 和首次 stopScan 时 cleanup barrier 完成后才释放", async () => {
+    const testHarness = harness();
+    const startGate = deferred<void>();
+    const firstStopGate = deferred<void>();
+    let stopCalls = 0;
+    testHarness.scanner.startScan.mockImplementation(async () => {
+      testHarness.events.push("startScan:wait");
+      await startGate.promise;
+    });
+    testHarness.scanner.stopScan.mockImplementation(async () => {
+      stopCalls += 1;
+      testHarness.events.push(`stopScan:${stopCalls}`);
+      if (stopCalls === 1) {
+        await firstStopGate.promise;
+      }
+    });
+
+    const firstStart = testHarness.controller.start();
+    await vi.waitFor(() =>
+      expect(testHarness.scanner.startScan).toHaveBeenCalledTimes(1),
+    );
+    let cancelSettled = false;
+    const cancelPromise = testHarness.controller
+      .cancel("cancel")
+      .then(() => {
+        cancelSettled = true;
+      });
+    await flush();
+
+    expect(cancelSettled).toBe(false);
+    expect(testHarness.controller.isBusy()).toBe(true);
+    await expect(testHarness.controller.start()).resolves.toBe(false);
+    expect(testHarness.scanner.startScan).toHaveBeenCalledTimes(1);
+
+    startGate.resolve();
+    await flush();
+    await flush();
+    expect(cancelSettled).toBe(false);
+    expect(testHarness.controller.isBusy()).toBe(true);
+    expect(testHarness.scanner.startScan).toHaveBeenCalledTimes(1);
+
+    firstStopGate.resolve();
+    await cancelPromise;
+    await firstStart;
+    expect(testHarness.controller.isBusy()).toBe(false);
+    expect(stopCalls).toBeGreaterThanOrEqual(2);
+
+    await expect(testHarness.controller.start()).resolves.toBe(true);
+    expect(testHarness.scanner.startScan).toHaveBeenCalledTimes(2);
+  });
+
   it("相机权限拒绝显示指引且不启动 listener/camera", async () => {
     const testHarness = harness();
     testHarness.scanner.checkPermissions.mockResolvedValue({
@@ -364,6 +438,31 @@ describe("手机扫码会话状态机", () => {
     expect(testHarness.scanner.addListener).not.toHaveBeenCalled();
     expect(testHarness.scanner.startScan).not.toHaveBeenCalled();
     expect(testHarness.controller.isBusy()).toBe(false);
+  });
+
+  it("jsdom 中权限拒绝后再次授权会隐藏黄色提示并只启动一次", async () => {
+    const testHarness = harness();
+    const guidance = document.createElement("section");
+    guidance.hidden = true;
+    testHarness.callbacks.onCameraPermissionGuidance.mockImplementation(
+      (visible: boolean) => {
+        guidance.hidden = !visible;
+      },
+    );
+    testHarness.scanner.checkPermissions.mockResolvedValue({
+      camera: "prompt",
+    });
+    testHarness.scanner.requestPermissions
+      .mockResolvedValueOnce({ camera: "denied" })
+      .mockResolvedValueOnce({ camera: "granted" });
+
+    await expect(testHarness.controller.start()).resolves.toBe(false);
+    expect(guidance.hidden).toBe(false);
+    expect(testHarness.scanner.startScan).not.toHaveBeenCalled();
+
+    await expect(testHarness.controller.start()).resolves.toBe(true);
+    expect(guidance.hidden).toBe(true);
+    expect(testHarness.scanner.startScan).toHaveBeenCalledTimes(1);
   });
 
   it("startScan 拒绝和 scanError 事件都会清理并释放 busy", async () => {

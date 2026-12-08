@@ -13,7 +13,12 @@ export function parsePairingPayload(rawValue) {
 
 export function pairingScanBlockedReason(status) {
   if (!status || typeof status !== "object") return "status-unknown";
-  if (typeof status.paired !== "boolean") return "status-unknown";
+  if (
+    typeof status.paired !== "boolean" ||
+    typeof status.serviceRunning !== "boolean"
+  ) {
+    return "status-unknown";
+  }
   if (
     status.localStateAvailable !== true ||
     status.localStateErrorCode
@@ -87,6 +92,10 @@ export class PairingScannerController {
       cameraUiVisible: false,
       cameraAttempted: false,
       cameraStopped: false,
+      cameraStopQueued: false,
+      baseCleanupQueued: false,
+      cleanupPromise: Promise.resolve(),
+      openPromise: null,
       openPending: true,
       scanned: false,
       pairing: false,
@@ -99,7 +108,10 @@ export class PairingScannerController {
     this.scanBusy = true;
     safeCallback(this.callbacks, "onBusyChange", true, session.id);
 
-    return this.openSession(session);
+    session.openPromise = Promise.resolve().then(() =>
+      this.openSession(session),
+    );
+    return session.openPromise;
   }
 
   async cancel(reason = "cancelled") {
@@ -112,9 +124,13 @@ export class PairingScannerController {
     await this.cleanupSession(session, { stopCamera: true });
     this.notifySessionEnd(session, reason);
 
-    if (!session.openPending) {
+    if (session.openPending && session.openPromise) {
+      await session.openPromise.catch(() => undefined);
+      return true;
+    }
+    if (!session.released) {
       await this.refreshForSession(session);
-      this.releaseSession(session, reason);
+      await this.releaseSession(session, reason);
     }
     return true;
   }
@@ -128,6 +144,12 @@ export class PairingScannerController {
         "permissions",
         session.id,
       );
+      safeCallback(
+        this.callbacks,
+        "onCameraPermissionGuidance",
+        false,
+        session.id,
+      );
       const initial = await scanner.checkPermissions();
       let cameraPermission = initial?.camera;
       if (!cameraPermissionGranted(cameraPermission)) {
@@ -136,6 +158,12 @@ export class PairingScannerController {
       }
       if (!this.isCurrent(session)) return false;
       if (!cameraPermissionGranted(cameraPermission)) {
+        safeCallback(
+          this.callbacks,
+          "onCameraPermissionGuidance",
+          true,
+          session.id,
+        );
         safeCallback(
           this.callbacks,
           "onPermissionDenied",
@@ -176,8 +204,7 @@ export class PairingScannerController {
         formats: [PAIRING_QR_FORMAT],
       });
       if (!this.isCurrent(session)) {
-        session.cameraStopped = false;
-        await this.stopCamera(session);
+        await this.queueStopCamera(session, { force: true });
         return false;
       }
       safeCallback(this.callbacks, "onProgress", "scanning", session.id);
@@ -201,12 +228,12 @@ export class PairingScannerController {
         session.closedReason
       ) {
         await this.cleanupSession(session, { stopCamera: true });
-        this.releaseSession(session, session.closedReason);
+        await this.releaseSession(session, session.closedReason);
       } else if (session.closedReason === "permission-denied") {
-        this.releaseSession(session, session.closedReason);
+        await this.releaseSession(session, session.closedReason);
       } else if (session.closedReason === "start-error") {
         await this.refreshForSession(session);
-        this.releaseSession(session, session.closedReason);
+        await this.releaseSession(session, session.closedReason);
       }
     }
   }
@@ -256,7 +283,7 @@ export class PairingScannerController {
         session.id,
       );
       await this.refreshForSession(session);
-      this.releaseSession(session, "paired");
+      await this.releaseSession(session, "paired");
     } catch (error) {
       safeCallback(
         this.callbacks,
@@ -265,7 +292,7 @@ export class PairingScannerController {
         session.id,
       );
       await this.refreshForSession(session);
-      this.releaseSession(session, "pair-error");
+      await this.releaseSession(session, "pair-error");
     }
   }
 
@@ -291,7 +318,7 @@ export class PairingScannerController {
       session.id,
     );
     await this.refreshForSession(session);
-    this.releaseSession(session, "scan-error");
+    await this.releaseSession(session, "scan-error");
   }
 
   isCurrent(session) {
@@ -301,21 +328,27 @@ export class PairingScannerController {
     );
   }
 
-  async cleanupSession(session, { stopCamera }) {
-    await this.removeListener(session, "barcodeListener");
-    await this.removeListener(session, "errorListener");
-    if (session.cameraUiVisible) {
-      session.cameraUiVisible = false;
-      safeCallback(
-        this.callbacks,
-        "onCameraVisible",
-        false,
-        session.id,
-      );
+  cleanupSession(session, { stopCamera }) {
+    if (!session.baseCleanupQueued) {
+      session.baseCleanupQueued = true;
+      this.enqueueCleanup(session, async () => {
+        await this.removeListener(session, "barcodeListener");
+        await this.removeListener(session, "errorListener");
+        if (session.cameraUiVisible) {
+          session.cameraUiVisible = false;
+          safeCallback(
+            this.callbacks,
+            "onCameraVisible",
+            false,
+            session.id,
+          );
+        }
+      });
     }
     if (stopCamera) {
-      await this.stopCamera(session);
+      this.queueStopCamera(session, { force: false });
     }
+    return session.cleanupPromise;
   }
 
   async removeListener(session, key) {
@@ -335,14 +368,28 @@ export class PairingScannerController {
     }
   }
 
-  async stopCamera(session) {
-    if (!session.cameraAttempted || session.cameraStopped) return;
-    session.cameraStopped = true;
-    try {
-      await session.scanner.stopScan();
-    } catch {
-      // Permission refusal and repeated cleanup can make stopScan a no-op.
+  queueStopCamera(session, { force }) {
+    if (!session.cameraAttempted) return session.cleanupPromise;
+    if (!force && session.cameraStopQueued) {
+      return session.cleanupPromise;
     }
+    session.cameraStopQueued = true;
+    return this.enqueueCleanup(session, async () => {
+      session.cameraStopped = false;
+      try {
+        await session.scanner.stopScan();
+      } catch {
+        // Permission refusal and repeated cleanup can make stopScan a no-op.
+      } finally {
+        session.cameraStopped = true;
+      }
+    });
+  }
+
+  enqueueCleanup(session, step) {
+    const next = session.cleanupPromise.then(step, step);
+    session.cleanupPromise = next.catch(() => undefined);
+    return session.cleanupPromise;
   }
 
   refreshForSession(session) {
@@ -353,7 +400,9 @@ export class PairingScannerController {
     return session.refreshPromise;
   }
 
-  releaseSession(session, reason) {
+  async releaseSession(session, reason) {
+    if (session.released) return;
+    await this.cleanupSession(session, { stopCamera: true });
     if (session.released) return;
     session.released = true;
     if (this.session === session) {
