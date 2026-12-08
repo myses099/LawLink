@@ -12,6 +12,15 @@ import { lockDialerStateTx } from "./locks";
 export type DialSessionAction = "PAUSE" | "RESUME" | "END";
 export const DIAL_SESSION_END_RECOVERY_MS = 2 * 60_000;
 
+export function recoveredDialDurationSeconds(
+  recordedDurationSeconds: number | null | undefined,
+) {
+  return Math.min(
+    86_400,
+    Math.max(0, recordedDurationSeconds ?? 0),
+  );
+}
+
 export type DialSessionDto = {
   id: string;
   deviceId: string;
@@ -365,22 +374,8 @@ export async function changeDialSessionTx(
         activeCommand.attempt?.resultRecordedAt ??
         activeCommand.callEndedAt ??
         now;
-      const wallDurationSeconds = activeCommand.dialingAt
-        ? Math.max(
-            0,
-            Math.floor(
-              (endedAt.getTime() -
-                activeCommand.dialingAt.getTime()) /
-                1_000,
-            ),
-          )
-        : 0;
-      const durationSeconds = Math.min(
-        86_400,
-        Math.max(
-          activeCommand.attempt?.durationSeconds ?? 0,
-          wallDurationSeconds,
-        ),
+      const durationSeconds = recoveredDialDurationSeconds(
+        activeCommand.attempt?.durationSeconds,
       );
       await tx.crmDialCommand.update({
         where: { id: activeCommand.id },

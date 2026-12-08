@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   changeDialSessionTx,
+  recoveredDialDurationSeconds,
   startDialSessionTx,
   transitionDialSessionStatus,
 } from "@/server/crm/dialer/sessions";
@@ -32,6 +33,14 @@ describe("外呼会话状态机", () => {
     expect(() => transitionDialSessionStatus("ENDED", "PAUSE")).toThrow(
       "外呼会话状态不允许此操作",
     );
+  });
+
+  it("悬挂通话回收时长只采用真实 CallLog 时长", () => {
+    expect(recoveredDialDurationSeconds(undefined)).toBe(0);
+    expect(recoveredDialDurationSeconds(null)).toBe(0);
+    expect(recoveredDialDurationSeconds(-1)).toBe(0);
+    expect(recoveredDialDurationSeconds(80)).toBe(80);
+    expect(recoveredDialDurationSeconds(90_000)).toBe(86_400);
   });
 
   it("当前电话尚未结束时不能恢复下一条外呼", async () => {
