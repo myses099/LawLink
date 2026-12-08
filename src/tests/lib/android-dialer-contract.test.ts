@@ -205,6 +205,8 @@ describe("Android 外呼终端工程契约", () => {
     expect(plugin).toContain(
       "PAIRING_LOCAL_STORAGE_FAILED_REVOKE_PENDING",
     );
+    expect(plugin).toContain("fun retryPendingRevocation");
+    expect(plugin).toContain("PENDING_DEVICE_REVOCATION");
     const mobileApp = read("src/mobile/dialer/app.js");
     expect(mobileApp).toContain(
       "clearPairing",
@@ -212,6 +214,28 @@ describe("Android 外呼终端工程契约", () => {
     expect(mobileApp).toContain('"#live-call-panel"');
     expect(mobileApp).toContain("backgroundActivityGranted");
     expect(mobileApp).not.toContain("window.confirm");
+    expect(mobileApp).toContain("status.pendingDeviceRevocation");
+    expect(mobileApp).toContain("retryPendingRevocation");
+    expect(mobileApp).toContain("pendingRevocationCard");
+    expect(mobileApp).toContain("USER_ALREADY_HAS_DEVICE");
+    expect(mobileApp).toContain("DEVICE_ALREADY_BOUND");
+    expect(mobileApp).not.toContain("pendingDeviceRevocation.token");
+    expect(mobileApp).not.toContain("pendingRevocation.serverUrl");
+    const mobileIndex = read("src/mobile/dialer/index.html");
+    for (const requiredText of [
+      'id="pending-revocation-card"',
+      'id="pending-revocation-device-id"',
+      'id="retry-pending-revocation-button"',
+      'id="desktop-recovery-note"',
+      "本地存储失败，服务器设备撤销待处理",
+      "无法恢复时到电脑后台撤销本设备",
+      "手机无法自动恢复",
+    ]) {
+      expect(mobileIndex).toContain(requiredText);
+    }
+    const mobileStyles = read("src/mobile/dialer/styles.css");
+    expect(mobileStyles).toContain(".pending-revocation");
+    expect(mobileStyles).toContain(".desktop-recovery-note");
     const manifest = read(
       "android/app/src/main/AndroidManifest.xml",
     );

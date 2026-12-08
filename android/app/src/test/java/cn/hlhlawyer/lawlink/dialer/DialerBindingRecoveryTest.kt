@@ -252,4 +252,193 @@ class DialerBindingRecoveryTest {
         assertEquals(0, revokeCalls)
         assertNull(DialerPairingCompensationState.snapshot())
     }
+
+    @Test
+    fun `pending 快照只含安全字段和可重试标记`() {
+        DialerPairingCompensationState.recordPending(
+            credentials = credentials,
+            attempts = 3,
+        )
+
+        val snapshot = DialerPairingCompensationState.snapshot()
+        assertNotNull(snapshot)
+        assertEquals("device-a", snapshot?.deviceId)
+        assertTrue(snapshot?.retryable == true)
+        assertFalse(snapshot.toString().contains("old-token"))
+
+        val statusData = pendingRevocationStatusData(snapshot!!)
+        assertEquals("device-a", statusData.getString("deviceId"))
+        assertTrue(statusData.getBoolean("retryable"))
+        assertFalse(statusData.has("token"))
+        assertFalse(statusData.toString().contains("old-token"))
+    }
+
+    @Test
+    fun `pending 重试遇到网络失败五百和裸401时保持门锁`() {
+        for (error in listOf(
+            DialerApiException(
+                message = "网络失败",
+                retryable = true,
+            ),
+            DialerApiException(
+                message = "服务不可用",
+                statusCode = 503,
+                retryable = true,
+            ),
+            DialerApiException(
+                message = "未授权",
+                statusCode = 401,
+                errorCode = "UNAUTHORIZED",
+            ),
+        )) {
+            DialerPairingCompensationState.clear()
+            val gate = DialerPairingGate()
+            gate.blockForUnbind()
+            DialerPairingCompensationState.recordPending(
+                credentials = credentials,
+                attempts = 3,
+            )
+
+            val result = retryPendingDeviceRevocation(
+                gate = gate,
+                revoke = { throw error },
+                clearIfTokenMatches = {
+                    ClearIfTokenMatchesResult.CLEARED
+                },
+            )
+
+            assertEquals(
+                PendingRevocationRetryStatus.PENDING,
+                result.status,
+            )
+            assertEquals(
+                DialErrorPolicy.PENDING_DEVICE_REVOCATION,
+                result.errorCode,
+            )
+            assertTrue(gate.isBlocked())
+            assertNotNull(DialerPairingCompensationState.snapshot())
+            assertEquals(
+                4,
+                DialerPairingCompensationState.snapshot()?.attempts,
+            )
+        }
+    }
+
+    @Test
+    fun `pending 重试成功清理匹配残留并释放配对门`() {
+        val gate = DialerPairingGate()
+        gate.blockForUnbind()
+        DialerPairingCompensationState.recordPending(
+            credentials = credentials,
+            attempts = 3,
+        )
+        var clearedToken: String? = null
+
+        val result = retryPendingDeviceRevocation(
+            gate = gate,
+            revoke = {},
+            clearIfTokenMatches = {
+                clearedToken = it
+                ClearIfTokenMatchesResult.CLEARED
+            },
+        )
+
+        assertEquals(
+            PendingRevocationRetryStatus.RESOLVED,
+            result.status,
+        )
+        assertEquals("old-token", clearedToken)
+        assertNull(DialerPairingCompensationState.snapshot())
+        assertFalse(gate.isBlocked())
+    }
+
+    @Test
+    fun `pending 重试收到 INVALID_DEVICE 时也按解决处理`() {
+        val gate = DialerPairingGate()
+        gate.blockForUnbind()
+        DialerPairingCompensationState.recordPending(
+            credentials = credentials,
+            attempts = 3,
+        )
+
+        val result = retryPendingDeviceRevocation(
+            gate = gate,
+            revoke = {
+                throw DialerApiException(
+                    message = "设备已撤销",
+                    statusCode = 401,
+                    errorCode = "INVALID_DEVICE",
+                )
+            },
+            clearIfTokenMatches = {
+                ClearIfTokenMatchesResult.CLEARED
+            },
+        )
+
+        assertEquals(
+            PendingRevocationRetryStatus.RESOLVED,
+            result.status,
+        )
+        assertNull(DialerPairingCompensationState.snapshot())
+        assertFalse(gate.isBlocked())
+    }
+
+    @Test
+    fun `pending 重试时新 token 已替换则不清新凭证`() {
+        val gate = DialerPairingGate()
+        gate.blockForUnbind()
+        DialerPairingCompensationState.recordPending(
+            credentials = credentials,
+            attempts = 3,
+        )
+
+        val result = retryPendingDeviceRevocation(
+            gate = gate,
+            revoke = {},
+            clearIfTokenMatches = {
+                ClearIfTokenMatchesResult.TOKEN_MISMATCH
+            },
+        )
+
+        assertEquals(
+            PendingRevocationRetryStatus.RESOLVED,
+            result.status,
+        )
+        assertNull(DialerPairingCompensationState.snapshot())
+        assertFalse(gate.isBlocked())
+    }
+
+    @Test
+    fun `pending 时 clearPairing 返回稳定错误和 deviceId`() {
+        DialerPairingCompensationState.recordPending(
+            credentials = credentials,
+            attempts = 3,
+        )
+
+        val failure = pendingClearPairingFailure()
+
+        assertNotNull(failure)
+        assertEquals(
+            DialErrorPolicy.PENDING_DEVICE_REVOCATION,
+            failure!!.errorCode,
+        )
+        assertEquals("device-a", failure.deviceId)
+        assertFalse(failure.retryable)
+    }
+
+    @Test
+    fun `pending 时重新配对和启动均被门禁阻止`() {
+        val gate = DialerPairingGate()
+        gate.blockForUnbind()
+        DialerPairingCompensationState.recordPending(
+            credentials = credentials,
+            attempts = 3,
+        )
+
+        assertEquals(
+            DialErrorPolicy.PAIRING_BLOCKED_UNTIL_SERVICE_STOPPED,
+            pairingStartFailure(gate, serviceActive = false)
+                ?.errorCode,
+        )
+    }
 }

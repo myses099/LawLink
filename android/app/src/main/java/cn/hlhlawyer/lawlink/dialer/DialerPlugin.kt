@@ -33,6 +33,7 @@ internal data class DialerPairingFailure(
     val retryable: Boolean,
     val statusCode: Int? = null,
     val retryAfterMillis: Long? = null,
+    val deviceId: String? = null,
 )
 
 internal fun pairingFailureFrom(
@@ -86,6 +87,7 @@ internal fun pairingFailureData(
     failure.retryAfterMillis?.let {
         data.put("retryAfterMillis", it)
     }
+    failure.deviceId?.let { data.put("deviceId", it) }
     return data
 }
 
@@ -202,32 +204,158 @@ internal data class PairingCompensationDiagnostic(
     val deviceId: String,
     val attempts: Int,
     val errorCode: String,
+    val retryable: Boolean,
 )
+
+private data class PendingDeviceRevocationRecord(
+    val credentials: DeviceCredentials,
+    val attempts: Int,
+    val errorCode: String,
+    val retryable: Boolean,
+) {
+    override fun toString(): String {
+        return "PendingDeviceRevocationRecord(" +
+            "credentials=$credentials, " +
+            "attempts=$attempts, " +
+            "errorCode=$errorCode, " +
+            "retryable=$retryable)"
+    }
+}
 
 internal object DialerPairingCompensationState {
     private val pending =
-        AtomicReference<PairingCompensationDiagnostic?>(null)
+        AtomicReference<PendingDeviceRevocationRecord?>(null)
 
-    fun snapshot(): PairingCompensationDiagnostic? = pending.get()
+    fun snapshot(): PairingCompensationDiagnostic? {
+        return pending.get()?.let { record ->
+            PairingCompensationDiagnostic(
+                serverUrl = record.credentials.serverUrl,
+                deviceId = record.credentials.deviceId,
+                attempts = record.attempts,
+                errorCode = record.errorCode,
+                retryable = record.retryable,
+            )
+        }
+    }
+
+    fun pendingCredentials(): DeviceCredentials? {
+        return pending.get()?.credentials
+    }
 
     fun recordPending(
         credentials: DeviceCredentials,
         attempts: Int,
     ) {
         pending.set(
-            PairingCompensationDiagnostic(
-                serverUrl = credentials.serverUrl,
-                deviceId = credentials.deviceId,
+            PendingDeviceRevocationRecord(
+                credentials = credentials,
                 attempts = attempts,
                 errorCode = DialErrorPolicy
                     .PAIRING_LOCAL_STORAGE_FAILED_REVOKE_PENDING,
+                retryable = true,
             ),
         )
+    }
+
+    fun markRetryFailed() {
+        pending.updateAndGet { record ->
+            record?.copy(
+                attempts = record.attempts + 1,
+                errorCode = DialErrorPolicy.PENDING_DEVICE_REVOCATION,
+                retryable = true,
+            )
+        }
     }
 
     fun clear() {
         pending.set(null)
     }
+}
+
+internal enum class PendingRevocationRetryStatus {
+    RESOLVED,
+    PENDING,
+    NO_PENDING,
+}
+
+internal data class PendingRevocationRetryResult(
+    val status: PendingRevocationRetryStatus,
+    val errorCode: String? = null,
+    val deviceId: String? = null,
+)
+
+internal fun pendingRevocationStatusData(
+    snapshot: PairingCompensationDiagnostic,
+): JSObject {
+    return JSObject()
+        .put("serverUrl", snapshot.serverUrl)
+        .put("deviceId", snapshot.deviceId)
+        .put("attempts", snapshot.attempts)
+        .put("errorCode", snapshot.errorCode)
+        .put("retryable", snapshot.retryable)
+}
+
+internal fun retryPendingDeviceRevocation(
+    gate: DialerPairingGate,
+    revoke: (DeviceCredentials) -> Unit,
+    clearIfTokenMatches: (String) -> ClearIfTokenMatchesResult,
+): PendingRevocationRetryResult {
+    val credentials =
+        DialerPairingCompensationState.pendingCredentials()
+            ?: return PendingRevocationRetryResult(
+                status = PendingRevocationRetryStatus.NO_PENDING,
+                errorCode = DialErrorPolicy
+                    .NO_PENDING_DEVICE_REVOCATION,
+            )
+
+    fun resolve(): PendingRevocationRetryResult {
+        runCatching {
+            clearIfTokenMatches(credentials.token)
+        }
+        DialerPairingCompensationState.clear()
+        gate.releaseAfterUnbind()
+        return PendingRevocationRetryResult(
+            status = PendingRevocationRetryStatus.RESOLVED,
+            deviceId = credentials.deviceId,
+        )
+    }
+
+    return try {
+        revoke(credentials)
+        resolve()
+    } catch (error: DialerApiException) {
+        if (error.errorCode == "INVALID_DEVICE") {
+            resolve()
+        } else {
+            DialerPairingCompensationState.markRetryFailed()
+            gate.blockForUnbind()
+            PendingRevocationRetryResult(
+                status = PendingRevocationRetryStatus.PENDING,
+                errorCode =
+                    DialErrorPolicy.PENDING_DEVICE_REVOCATION,
+                deviceId = credentials.deviceId,
+            )
+        }
+    } catch (_: Exception) {
+        DialerPairingCompensationState.markRetryFailed()
+        gate.blockForUnbind()
+        PendingRevocationRetryResult(
+            status = PendingRevocationRetryStatus.PENDING,
+            errorCode = DialErrorPolicy.PENDING_DEVICE_REVOCATION,
+            deviceId = credentials.deviceId,
+        )
+    }
+}
+
+internal fun pendingClearPairingFailure(): DialerPairingFailure? {
+    val snapshot = DialerPairingCompensationState.snapshot()
+        ?: return null
+    return DialerPairingFailure(
+        message = "服务器设备撤销仍待处理，请先重试或到电脑端撤销",
+        errorCode = DialErrorPolicy.PENDING_DEVICE_REVOCATION,
+        retryable = false,
+        deviceId = snapshot.deviceId,
+    )
 }
 
 internal enum class PairingSaveCompensationStatus {
@@ -513,11 +641,7 @@ class DialerPlugin : Plugin() {
         DialerPairingCompensationState.snapshot()?.let {
             payload.put(
                 "pendingDeviceRevocation",
-                JSObject()
-                    .put("serverUrl", it.serverUrl)
-                    .put("deviceId", it.deviceId)
-                    .put("attempts", it.attempts)
-                    .put("errorCode", it.errorCode),
+                pendingRevocationStatusData(it),
             )
         }
         val runtime = DialerRuntimeState.snapshot()
@@ -537,6 +661,50 @@ class DialerPlugin : Plugin() {
             )
         }
         call.resolve(payload)
+    }
+
+    @PluginMethod
+    fun retryPendingRevocation(call: PluginCall) {
+        executor.execute {
+            val secureStore = DialerSecureStore(context)
+            val result = retryPendingDeviceRevocation(
+                gate = dialerPairingGate,
+                revoke = { credentials ->
+                    DialerApi(credentials.serverUrl)
+                        .revoke(credentials)
+                },
+                clearIfTokenMatches = {
+                    secureStore.clearIfTokenMatches(it)
+                },
+            )
+            when (result.status) {
+                PendingRevocationRetryStatus.RESOLVED -> {
+                    call.resolve(JSObject().put("resolved", true))
+                }
+                PendingRevocationRetryStatus.PENDING -> {
+                    val failure = DialerPairingFailure(
+                        message =
+                            "服务器设备撤销仍未完成，请检查网络后重试",
+                        errorCode = DialErrorPolicy
+                            .PENDING_DEVICE_REVOCATION,
+                        retryable = true,
+                        deviceId = result.deviceId,
+                    )
+                    call.reject(
+                        failure.message,
+                        failure.errorCode,
+                        pairingFailureData(failure),
+                    )
+                }
+                PendingRevocationRetryStatus.NO_PENDING -> {
+                    call.reject(
+                        "当前没有待处理的设备撤销",
+                        DialErrorPolicy
+                            .NO_PENDING_DEVICE_REVOCATION,
+                    )
+                }
+            }
+        }
     }
 
     @PluginMethod
@@ -687,6 +855,16 @@ class DialerPlugin : Plugin() {
     @PluginMethod
     fun clearPairing(call: PluginCall) {
         executor.execute {
+            val pendingFailure = pendingClearPairingFailure()
+            if (pendingFailure != null) {
+                dialerPairingGate.blockForUnbind()
+                call.reject(
+                    pendingFailure.message,
+                    pendingFailure.errorCode,
+                    pairingFailureData(pendingFailure),
+                )
+                return@execute
+            }
             dialerPairingGate.blockForUnbind()
             val secureStore = DialerSecureStore(context)
             val credentials = try {

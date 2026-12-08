@@ -20,11 +20,28 @@ const callPhase = document.querySelector("#call-phase");
 const callPhone = document.querySelector("#call-phone");
 const callDuration = document.querySelector("#call-duration");
 const callResult = document.querySelector("#call-result");
+const pendingRevocationCard = document.querySelector(
+  "#pending-revocation-card",
+);
+const pendingRevocationDeviceId = document.querySelector(
+  "#pending-revocation-device-id",
+);
+const retryPendingRevocationButton = document.querySelector(
+  "#retry-pending-revocation-button",
+);
+const retryPendingRevocationMessage = document.querySelector(
+  "#retry-pending-revocation-message",
+);
+const pairingDesktopGuidance = document.querySelector(
+  "#pairing-desktop-guidance",
+);
 const defaultServerUrl = "https://lawlink.hlhlawyer.cn";
 let unpairConfirmationPending = false;
 let unpairConfirmationTimer = 0;
 let pairingInitialized = false;
 let lastActiveCall = null;
+let currentPendingRevocation = null;
+let pairingDesktopGuidancePinned = false;
 
 if (serverInput && !serverInput.value) {
   serverInput.value = defaultServerUrl;
@@ -50,6 +67,36 @@ function errorMessage(error, fallback) {
   return typeof error?.message === "string" && error.message
     ? error.message
     : fallback;
+}
+
+function errorCode(error) {
+  return error?.code || error?.errorCode || error?.data?.errorCode || "";
+}
+
+function showPairingDesktopGuidance(visible) {
+  if (pairingDesktopGuidance) {
+    pairingDesktopGuidance.hidden = !visible;
+  }
+}
+
+function clearPairingDesktopGuidance() {
+  pairingDesktopGuidancePinned = false;
+  showPairingDesktopGuidance(false);
+}
+
+function renderPendingRevocation(pending) {
+  currentPendingRevocation = pending ?? null;
+  if (!pendingRevocationCard) return;
+  pendingRevocationCard.hidden = !pending;
+  if (!pending) {
+    retryPendingRevocationMessage.textContent = "";
+    showPairingDesktopGuidance(pairingDesktopGuidancePinned);
+    return;
+  }
+  pairingDesktopGuidancePinned = true;
+  showPairingDesktopGuidance(true);
+  pendingRevocationDeviceId.textContent =
+    pending.deviceId || "设备编号不可用";
 }
 
 function setBusy(button, busy, label) {
@@ -132,10 +179,33 @@ async function refreshStatus() {
     startButton.hidden = true;
     stopButton.hidden = true;
     permissionsButton.hidden = true;
+    renderPendingRevocation(null);
+    showPairingDesktopGuidance(false);
     return;
   }
   try {
     const status = await nativePlugin.status();
+    const pendingRevocation = status.pendingDeviceRevocation;
+    renderPendingRevocation(pendingRevocation);
+    if (pendingRevocation) {
+      statusTitle.textContent = "设备撤销待处理";
+      serviceStatus.textContent = "待撤销";
+      serviceStatus.dataset.state = "unpaired";
+      pairingSummaryStatus.textContent = "待撤销处理";
+      pairingSummaryStatus.dataset.paired = "false";
+      pairingPanel.open = false;
+      startButton.hidden = true;
+      stopButton.hidden = true;
+      permissionsButton.hidden = true;
+      pairButton.disabled = true;
+      unpairButton.disabled = true;
+      deviceDescription.textContent =
+        "本地存储失败，服务器设备撤销仍需处理。请先重试；无法恢复时到电脑后台撤销本设备。";
+      renderActiveCall(null);
+      return;
+    }
+    pairButton.disabled = false;
+    unpairButton.disabled = false;
     statusTitle.textContent = status.paired ? "设备已绑定" : "尚未配对";
     serviceStatus.dataset.state = !status.paired
       ? "unpaired"
@@ -233,14 +303,60 @@ pairButton?.addEventListener("click", async () => {
       deviceName: "",
     });
     pairMessage.textContent = `${result.deviceName ?? "外呼手机"}绑定成功。`;
+    clearPairingDesktopGuidance();
     pairInput.value = "";
     pairingInitialized = true;
     pairingPanel.open = false;
     await refreshStatus();
   } catch (error) {
-    pairMessage.textContent = errorMessage(error, "设备配对失败。");
+    const code = errorCode(error);
+    if (code === "USER_ALREADY_HAS_DEVICE" || code === "DEVICE_ALREADY_BOUND") {
+      pairMessage.textContent =
+        "服务器上仍有设备绑定，请先到电脑端撤销后再配对。";
+      pairingDesktopGuidancePinned = true;
+      showPairingDesktopGuidance(true);
+    } else if (
+      code === "PAIRING_LOCAL_STORAGE_FAILED" ||
+      code === "PAIRING_LOCAL_STORAGE_FAILED_REVOKE_PENDING"
+    ) {
+      pairMessage.textContent =
+        "设备未能安全保存到本机，服务器撤销流程待处理。";
+      await refreshStatus();
+    } else if (code === "PAIRING_BLOCKED_UNTIL_SERVICE_STOPPED") {
+      pairMessage.textContent =
+        "请先处理上方待撤销设备，或在电脑端撤销后再配对。";
+      await refreshStatus();
+    } else {
+      pairMessage.textContent = errorMessage(error, "设备配对失败。");
+    }
   } finally {
     setBusy(pairButton, false);
+  }
+});
+
+retryPendingRevocationButton?.addEventListener("click", async () => {
+  const nativePlugin = plugin();
+  if (!nativePlugin) {
+    retryPendingRevocationMessage.textContent =
+      "请在安卓 LawLink 外呼 App 内重试。";
+    return;
+  }
+  setBusy(retryPendingRevocationButton, true, "正在重试…");
+  retryPendingRevocationMessage.textContent = "";
+  try {
+    await nativePlugin.retryPendingRevocation();
+    clearPairingDesktopGuidance();
+    retryPendingRevocationMessage.textContent =
+      "服务器设备撤销已完成，可以重新配对。";
+    await refreshStatus();
+  } catch {
+    retryPendingRevocationMessage.textContent =
+      "重试仍未完成，请检查网络后再次尝试。无法恢复时到电脑后台撤销本设备。";
+    pairingDesktopGuidancePinned = true;
+    showPairingDesktopGuidance(true);
+    await refreshStatus();
+  } finally {
+    setBusy(retryPendingRevocationButton, false);
   }
 });
 
@@ -351,7 +467,19 @@ unpairButton?.addEventListener("click", async () => {
     pairingPanel.open = true;
     await refreshStatus();
   } catch (error) {
-    serviceMessage.textContent = errorMessage(error, "解除设备绑定失败。");
+    if (errorCode(error) === "PENDING_DEVICE_REVOCATION") {
+      const deviceId =
+        error?.data?.deviceId ||
+        currentPendingRevocation?.deviceId ||
+        "当前设备";
+      serviceMessage.textContent =
+        `服务器设备撤销仍待处理（${deviceId}）。请使用上方重试按钮；无法恢复时到电脑后台撤销本设备。`;
+      pairingDesktopGuidancePinned = true;
+      showPairingDesktopGuidance(true);
+      await refreshStatus();
+    } else {
+      serviceMessage.textContent = errorMessage(error, "解除设备绑定失败。");
+    }
   } finally {
     setBusy(unpairButton, false);
   }

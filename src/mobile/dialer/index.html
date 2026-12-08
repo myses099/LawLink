@@ -49,6 +49,44 @@
       </section>
 
       <section
+        id="pending-revocation-card"
+        class="status pending-revocation"
+        aria-labelledby="pending-revocation-title"
+        hidden
+      >
+        <div class="status-heading">
+          <div>
+            <p class="eyebrow">需要人工处理</p>
+            <h2 id="pending-revocation-title">
+              本地存储失败，服务器设备撤销待处理
+            </h2>
+          </div>
+          <span class="status-pill" data-state="unpaired">待撤销</span>
+        </div>
+        <p class="description">
+          手机未能安全保存新凭证，服务器上的临时设备绑定仍需撤销。
+        </p>
+        <p class="pending-device">
+          设备编号
+          <code id="pending-revocation-device-id">—</code>
+        </p>
+        <button id="retry-pending-revocation-button" type="button">
+          重试服务器撤销
+        </button>
+        <p
+          id="retry-pending-revocation-message"
+          class="message"
+          role="status"
+        ></p>
+        <section class="pending-guidance">
+          <h3>电脑端处理指引</h3>
+          <p>
+            进程被系统回收后，手机无法再自动恢复这次撤销。无法恢复时到电脑后台撤销本设备，再重新生成配对码。
+          </p>
+        </section>
+      </section>
+
+      <section
         id="live-call-panel"
         class="status live-call"
         aria-labelledby="call-client"
@@ -67,6 +105,12 @@
         </div>
         <p class="description" id="call-result">正在读取本次呼叫状态。</p>
       </section>
+
+      <p id="desktop-recovery-note" class="desktop-recovery-note">
+        如手机曾提示“设备撤销待处理”，即使重启后提示消失，也请到电脑端
+        LawLink 外呼控制台撤销本设备，再重新生成配对码。手机无法自动恢复
+        已丢失的待撤销凭证。
+      </p>
 
       <details id="pairing-panel" class="panel">
         <summary>
@@ -95,6 +139,9 @@
           />
           <button id="pair-button" type="button">绑定这台手机</button>
           <p id="pair-message" class="message" role="status"></p>
+          <p id="pairing-desktop-guidance" class="message" hidden>
+            当前手机或账号仍有服务器设备绑定。请到电脑端 LawLink 外呼控制台撤销本设备，再回到手机重新配对。
+          </p>
         </div>
       </details>
 
