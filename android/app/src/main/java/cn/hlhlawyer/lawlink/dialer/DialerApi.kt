@@ -35,6 +35,26 @@ class DialerApiException(
     val retryAfterMillis: Long? = null,
 ) : Exception(message)
 
+private val DEVICE_FINGERPRINT_HASH_PATTERN =
+    Regex("^[0-9a-f]{64}$")
+
+internal fun buildPairRequestBody(
+    code: String,
+    deviceName: String,
+    appVersion: String,
+    fingerprintHash: String,
+): JSONObject {
+    if (!DEVICE_FINGERPRINT_HASH_PATTERN.matches(fingerprintHash)) {
+        throw DialerApiException("设备指纹格式无效")
+    }
+    return JSONObject()
+        .put("code", code)
+        .put("deviceName", deviceName)
+        .put("fingerprintHash", fingerprintHash)
+        .put("platform", "ANDROID")
+        .put("appVersion", appVersion)
+}
+
 private val DIAL_COMMAND_STATUSES = setOf(
     "PENDING",
     "RECEIVED",
@@ -85,14 +105,16 @@ class DialerApi(serverUrl: String) {
         code: String,
         deviceName: String,
         appVersion: String,
+        fingerprintHash: String,
     ): PairResult {
         val response = postJson(
             path = "/api/dialer/device/pair",
-            body = JSONObject()
-                .put("code", code)
-                .put("deviceName", deviceName)
-                .put("platform", "ANDROID")
-                .put("appVersion", appVersion),
+            body = buildPairRequestBody(
+                code = code,
+                deviceName = deviceName,
+                appVersion = appVersion,
+                fingerprintHash = fingerprintHash,
+            ),
         )
         val token = response.optString("token")
         val device = response.optJSONObject("device")

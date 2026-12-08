@@ -6,7 +6,15 @@ export type DialerApiErrorCode =
   | "COMMAND_EXPIRED"
   | "ILLEGAL_COMMAND_TRANSITION"
   | "FORBIDDEN"
+  | "DEVICE_BOUND_TO_ANOTHER_USER"
+  | "DEVICE_ALREADY_BOUND"
+  | "USER_ALREADY_HAS_DEVICE"
   | "SERVICE_BUSY";
+
+export type DialerDeviceBindingErrorCode =
+  | "DEVICE_BOUND_TO_ANOTHER_USER"
+  | "DEVICE_ALREADY_BOUND"
+  | "USER_ALREADY_HAS_DEVICE";
 
 export class DialerApiError extends Error {
   readonly code: DialerApiErrorCode;

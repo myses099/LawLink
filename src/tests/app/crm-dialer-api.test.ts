@@ -173,7 +173,8 @@ describe("外呼设备与指令 API", () => {
       expect(response.status).toBe(400);
       await expect(response.json()).resolves.toEqual({
         error: "INVALID_INPUT",
-        message: "配对信息不完整",
+        message:
+          "设备指纹缺失或格式无效，请升级外呼 App 后重试",
       });
     }
     expect(

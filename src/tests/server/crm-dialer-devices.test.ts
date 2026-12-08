@@ -87,6 +87,16 @@ function p2002(target: string | string[]) {
   );
 }
 
+function p2028() {
+  return new Prisma.PrismaClientKnownRequestError(
+    "Transaction already closed: could not obtain lock",
+    {
+      code: "P2028",
+      clientVersion: "5.22.0",
+    },
+  );
+}
+
 function deviceRow(overrides: Record<string, unknown> = {}) {
   return {
     id: "device-a",
@@ -110,7 +120,7 @@ function deviceRow(overrides: Record<string, unknown> = {}) {
 
 describe("外呼设备配对与鉴权", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     database.$executeRaw.mockResolvedValue(undefined);
     database.crmDialDevice.findMany.mockResolvedValue([]);
     database.$transaction.mockImplementation(async (callback) =>
@@ -190,10 +200,16 @@ describe("外呼设备配对与鉴权", () => {
       ]),
     ).not.toContain(TOKEN);
     expect(
+      database.crmOperationReceipt.findFirst.mock
+        .invocationCallOrder[0],
+    ).toBeLessThan(
+      database.$executeRaw.mock.invocationCallOrder[0],
+    );
+    expect(
       database.$executeRaw.mock.invocationCallOrder[0],
     ).toBeLessThan(
       database.crmOperationReceipt.findFirst.mock
-        .invocationCallOrder[0],
+        .invocationCallOrder[1],
     );
   });
 
@@ -349,7 +365,7 @@ describe("外呼设备配对与鉴权", () => {
       code: "USER_ALREADY_HAS_DEVICE",
     },
   ])(
-    "P2002 并发冲突映射为 $code：$name",
+    "P2002 后整事务重试并在锁内映射为 $code：$name",
     async ({ target, conflict, code }) => {
       database.crmOperationReceipt.findFirst.mockResolvedValue(
         pendingPairing(),
@@ -360,7 +376,9 @@ describe("外呼设备配对与鉴权", () => {
       database.crmDialDevice.findMany
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([conflict]);
-      database.crmDialDevice.create.mockRejectedValue(p2002(target));
+      database.crmDialDevice.create.mockRejectedValueOnce(
+        p2002(target),
+      );
 
       await expect(
         exchangePairing({
@@ -377,8 +395,138 @@ describe("外呼设备配对与鉴权", () => {
       expect(
         database.crmOperationReceipt.update,
       ).not.toHaveBeenCalled();
+      expect(database.$transaction).toHaveBeenCalledTimes(2);
+      expect(database.$executeRaw).toHaveBeenCalledTimes(2);
+      expect(database.crmDialDevice.create).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("P2002 后冲突记录消失时重新获取锁并完成配对", async () => {
+    database.crmOperationReceipt.findFirst.mockResolvedValue(
+      pendingPairing(),
+    );
+    database.crmOperationReceipt.updateMany.mockResolvedValue({
+      count: 1,
+    });
+    database.crmDialDevice.create
+      .mockRejectedValueOnce(
+        p2002("CrmDialDevice_fingerprint_active_key"),
+      )
+      .mockResolvedValueOnce(
+        deviceRow({
+          userId: "user-a",
+          tokenHash: hashDialDeviceToken(TOKEN),
+        }),
+      );
+    database.crmOperationReceipt.update.mockResolvedValue({
+      id: "pair-1",
+    });
+
+    await expect(
+      exchangePairing({
+        code: "ABCD2345EFGH",
+        deviceName: "重试成功手机",
+        fingerprintHash: FINGERPRINT_A,
+        now: NOW,
+        generateToken: () => TOKEN,
+      }),
+    ).resolves.toMatchObject({
+      token: TOKEN,
+      device: { userId: "user-a" },
+    });
+    expect(database.$transaction).toHaveBeenCalledTimes(2);
+    expect(database.$executeRaw).toHaveBeenCalledTimes(2);
+    expect(database.crmDialDevice.create).toHaveBeenCalledTimes(2);
+    expect(database.crmOperationReceipt.update).toHaveBeenCalledTimes(1);
+    expect(database.crmOperationReceipt.update).toHaveBeenCalledWith({
+      where: { id: "pair-1" },
+      data: {
+        status: "SUCCESS",
+        resultJson: { deviceId: "device-a" },
+      },
+    });
+  });
+
+  it("连续 P2002 耗尽有限重试后返回可重试 SERVICE_BUSY", async () => {
+    database.crmOperationReceipt.findFirst.mockResolvedValue(
+      pendingPairing(),
+    );
+    database.crmOperationReceipt.updateMany.mockResolvedValue({
+      count: 1,
+    });
+    database.crmDialDevice.create.mockRejectedValue(
+      p2002("CrmDialDevice_user_active_key"),
+    );
+
+    await expect(
+      exchangePairing({
+        code: "ABCD2345EFGH",
+        deviceName: "持续冲突手机",
+        fingerprintHash: FINGERPRINT_A,
+        now: NOW,
+        generateToken: () => TOKEN,
+      }),
+    ).rejects.toMatchObject({
+      code: "SERVICE_BUSY",
+      status: 503,
+      retryable: true,
+    });
+    expect(database.$transaction).toHaveBeenCalledTimes(3);
+    expect(database.$executeRaw).toHaveBeenCalledTimes(3);
+    expect(database.crmOperationReceipt.update).not.toHaveBeenCalled();
+  });
+
+  it("P2002 后锁超时返回可重试 SERVICE_BUSY", async () => {
+    database.crmOperationReceipt.findFirst.mockResolvedValue(
+      pendingPairing(),
+    );
+    database.crmOperationReceipt.updateMany.mockResolvedValue({
+      count: 1,
+    });
+    database.crmDialDevice.create.mockRejectedValueOnce(
+      p2002("CrmDialDevice_fingerprint_active_key"),
+    );
+    database.$executeRaw
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValue(p2028());
+
+    await expect(
+      exchangePairing({
+        code: "ABCD2345EFGH",
+        deviceName: "锁超时手机",
+        fingerprintHash: FINGERPRINT_A,
+        now: NOW,
+        generateToken: () => TOKEN,
+      }),
+    ).rejects.toMatchObject({
+      code: "SERVICE_BUSY",
+      status: 503,
+      retryable: true,
+    });
+    expect(database.crmOperationReceipt.update).not.toHaveBeenCalled();
+  });
+
+  it("明显无效的配对码在获取全局锁前直接拒绝", async () => {
+    database.crmOperationReceipt.findFirst.mockResolvedValue(null);
+
+    await expect(
+      exchangePairing({
+        code: "INVALID2345",
+        deviceName: "无效码手机",
+        fingerprintHash: FINGERPRINT_A,
+        now: NOW,
+        generateToken: () => TOKEN,
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_PAIRING_CODE",
+      status: 400,
+    });
+    expect(database.crmOperationReceipt.findFirst).toHaveBeenCalledTimes(
+      1,
+    );
+    expect(database.$transaction).not.toHaveBeenCalled();
+    expect(database.$executeRaw).not.toHaveBeenCalled();
+  });
 
   it("一次性配对码已被领取后再次兑换立即失败", async () => {
     database.crmOperationReceipt.findFirst.mockResolvedValue(

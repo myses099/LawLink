@@ -56,9 +56,18 @@ function fingerprint(seed: string) {
 
 let prisma: PrismaClient;
 
-async function createActor(label: string) {
+function newPrismaClient() {
+  return new PrismaClient({
+    datasources: { db: { url: configuredUrl } },
+  });
+}
+
+async function createActor(
+  label: string,
+  db: PrismaClient = prisma,
+) {
   const marker = randomUUID();
-  return prisma.user.create({
+  return db.user.create({
     data: {
       name: `外呼设备绑定测试${label}-${marker}`,
       email: `dialer-device-${label}-${marker}@example.invalid`,
@@ -72,8 +81,9 @@ async function createActor(label: string) {
 async function pairingCode(
   userId: string,
   suffix: string,
+  db: PrismaClient = prisma,
 ) {
-  return createDialDevicePairingCode(prisma, {
+  return createDialDevicePairingCode(db, {
     userId,
     now: NOW,
     generateCode: () => `bind${suffix}${randomUUID().slice(0, 8)}`,
@@ -97,8 +107,11 @@ async function createDevice(input: {
   });
 }
 
-async function receiptStatus(code: string) {
-  return prisma.crmOperationReceipt.findFirstOrThrow({
+async function receiptStatus(
+  code: string,
+  db: PrismaClient = prisma,
+) {
+  return db.crmOperationReceipt.findFirstOrThrow({
     where: {
       action: "CRM_DIAL_DEVICE_PAIR",
       operationId: hashDialDevicePairingCode(code),
@@ -111,8 +124,8 @@ function exchange(input: {
   code: string;
   deviceName: string;
   fingerprintHash?: string;
-}) {
-  return exchangeDialDevicePairingCode(prisma, {
+}, db: PrismaClient = prisma) {
+  return exchangeDialDevicePairingCode(db, {
     code: input.code,
     deviceName: input.deviceName,
     platform: "ANDROID",
@@ -124,9 +137,7 @@ function exchange(input: {
 
 describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
   beforeAll(() => {
-    prisma = new PrismaClient({
-      datasources: { db: { url: configuredUrl } },
-    });
+    prisma = newPrismaClient();
   });
 
   afterAll(async () => {
@@ -282,5 +293,167 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
       status: "SUCCESS",
       resultJson: { deviceId: result.device.id },
     });
+  });
+
+  it("两个独立连接并发兑换同指纹时仅一个成功且失败 receipt 可重试", async () => {
+    const first = await createActor("concurrent-fingerprint-a");
+    const second = await createActor("concurrent-fingerprint-b");
+    const fingerprintHash = fingerprint("e");
+    const firstPairing = await pairingCode(first.id, "concurrent-a");
+    const secondPairing = await pairingCode(second.id, "concurrent-b");
+    const firstClient = newPrismaClient();
+    const secondClient = newPrismaClient();
+
+    try {
+      let release: () => void = () => undefined;
+      const barrier = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const start = (
+        client: PrismaClient,
+        code: string,
+        deviceName: string,
+      ) =>
+        barrier.then(() =>
+          exchange(
+            { code, deviceName, fingerprintHash },
+            client,
+          ),
+        );
+      const requests = [
+        start(firstClient, firstPairing.code, "并发手机甲"),
+        start(secondClient, secondPairing.code, "并发手机乙"),
+      ];
+      release();
+
+      const settled = await Promise.allSettled(requests);
+      expect(
+        settled.filter((result) => result.status === "fulfilled"),
+      ).toHaveLength(1);
+      const rejection = settled.find(
+        (result) => result.status === "rejected",
+      );
+      expect(rejection).toMatchObject({
+        status: "rejected",
+        reason: {
+          code: "DEVICE_BOUND_TO_ANOTHER_USER",
+          status: 409,
+        },
+      });
+      expect(
+        await prisma.crmDialDevice.count({
+          where: { fingerprintHash, revokedAt: null },
+        }),
+      ).toBe(1);
+
+      const loserIndex = settled[0].status === "fulfilled" ? 1 : 0;
+      const loserPairing =
+        loserIndex === 0 ? firstPairing : secondPairing;
+      const winnerPairing =
+        loserIndex === 0 ? secondPairing : firstPairing;
+      const loserActorId =
+        loserIndex === 0 ? first.id : second.id;
+      const winnerReceipt = await receiptStatus(winnerPairing.code);
+      expect(winnerReceipt.status).toBe("SUCCESS");
+      expect(winnerReceipt.resultJson).toMatchObject({
+        deviceId: expect.any(String),
+      });
+      await expect(
+        receiptStatus(loserPairing.code),
+      ).resolves.toMatchObject({ status: "PENDING", resultJson: null });
+      expect(
+        await prisma.crmDialDevice.count({
+          where: { userId: loserActorId },
+        }),
+      ).toBe(0);
+    } finally {
+      await Promise.all([
+        firstClient.$disconnect(),
+        secondClient.$disconnect(),
+      ]);
+    }
+  });
+
+  it("两个独立连接并发兑换同一用户时仅一个成功且失败 receipt 可重试", async () => {
+    const actor = await createActor("concurrent-user");
+    const firstFingerprint = fingerprint("f");
+    const secondFingerprint = fingerprint("6");
+    const firstPairing = await pairingCode(actor.id, "user-a");
+    const secondPairing = await pairingCode(actor.id, "user-b");
+    const firstClient = newPrismaClient();
+    const secondClient = newPrismaClient();
+
+    try {
+      let release: () => void = () => undefined;
+      const barrier = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const start = (
+        client: PrismaClient,
+        code: string,
+        deviceName: string,
+        fingerprintHash: string,
+      ) =>
+        barrier.then(() =>
+          exchange(
+            { code, deviceName, fingerprintHash },
+            client,
+          ),
+        );
+      const requests = [
+        start(
+          firstClient,
+          firstPairing.code,
+          "同账号并发甲",
+          firstFingerprint,
+        ),
+        start(
+          secondClient,
+          secondPairing.code,
+          "同账号并发乙",
+          secondFingerprint,
+        ),
+      ];
+      release();
+
+      const settled = await Promise.allSettled(requests);
+      expect(
+        settled.filter((result) => result.status === "fulfilled"),
+      ).toHaveLength(1);
+      const rejection = settled.find(
+        (result) => result.status === "rejected",
+      );
+      expect(rejection).toMatchObject({
+        status: "rejected",
+        reason: {
+          code: "USER_ALREADY_HAS_DEVICE",
+          status: 409,
+        },
+      });
+      expect(
+        await prisma.crmDialDevice.count({
+          where: { userId: actor.id, revokedAt: null },
+        }),
+      ).toBe(1);
+
+      const loserIndex = settled[0].status === "fulfilled" ? 1 : 0;
+      const loserPairing =
+        loserIndex === 0 ? firstPairing : secondPairing;
+      const winnerPairing =
+        loserIndex === 0 ? secondPairing : firstPairing;
+      const winnerReceipt = await receiptStatus(winnerPairing.code);
+      expect(winnerReceipt.status).toBe("SUCCESS");
+      expect(winnerReceipt.resultJson).toMatchObject({
+        deviceId: expect.any(String),
+      });
+      await expect(
+        receiptStatus(loserPairing.code),
+      ).resolves.toMatchObject({ status: "PENDING", resultJson: null });
+    } finally {
+      await Promise.all([
+        firstClient.$disconnect(),
+        secondClient.$disconnect(),
+      ]);
+    }
   });
 });

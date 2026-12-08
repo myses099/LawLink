@@ -17,6 +17,14 @@ import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
 import java.util.concurrent.Executors
 
+internal fun pairWithDeviceIdentity(
+    fingerprintProvider: () -> String,
+    pairRequest: (String) -> PairResult,
+): PairResult {
+    val fingerprintHash = fingerprintProvider()
+    return pairRequest(fingerprintHash)
+}
+
 @CapacitorPlugin(
     name = "LawLinkDialer",
     permissions = [
@@ -54,16 +62,29 @@ class DialerPlugin : Plugin() {
         }
         executor.execute {
             try {
-                val result = DialerApi(serverUrl).pair(
-                    code = code,
-                    deviceName = deviceName,
-                    appVersion = BuildConfig.VERSION_NAME,
+                val result = pairWithDeviceIdentity(
+                    fingerprintProvider = {
+                        DeviceIdentity.fingerprint(context)
+                    },
+                    pairRequest = { fingerprintHash ->
+                        DialerApi(serverUrl).pair(
+                            code = code,
+                            deviceName = deviceName,
+                            appVersion = BuildConfig.VERSION_NAME,
+                            fingerprintHash = fingerprintHash,
+                        )
+                    },
                 )
                 DialerSecureStore(context).save(result.credentials)
                 val payload = JSObject()
                 payload.put("deviceId", result.credentials.deviceId)
                 payload.put("deviceName", result.deviceName)
                 call.resolve(payload)
+            } catch (error: DeviceIdentityException) {
+                call.reject(
+                    error.message ?: "无法读取设备指纹，请稍后重试",
+                    error.code,
+                )
             } catch (error: Exception) {
                 call.reject(
                     error.message ?: "设备配对失败",

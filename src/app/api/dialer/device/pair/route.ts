@@ -39,8 +39,17 @@ export async function POST(request: Request) {
   }
   const parsed = pairSchema.safeParse(parsedBody.body);
   if (!parsed.success) {
+    const fingerprintMissingOrInvalid =
+      parsed.error.issues.some(
+        (issue) => issue.path[0] === "fingerprintHash",
+      );
     return dialerJson(
-      { error: "INVALID_INPUT", message: "配对信息不完整" },
+      {
+        error: "INVALID_INPUT",
+        message: fingerprintMissingOrInvalid
+          ? "设备指纹缺失或格式无效，请升级外呼 App 后重试"
+          : "配对信息不完整",
+      },
       400,
       dialerRequestHeaders(requestContext),
     );

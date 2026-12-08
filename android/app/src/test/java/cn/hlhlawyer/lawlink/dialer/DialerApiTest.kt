@@ -3,9 +3,15 @@ package cn.hlhlawyer.lawlink.dialer
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DialerApiTest {
+    companion object {
+        private const val FINGERPRINT_HASH =
+            "2dd51c29a6d006de16016c4c4c464d787bdf12995636e61d9d54f514efc17cf7"
+    }
+
     @Test
     fun `只接受不含敏感组件的 HTTPS 服务地址`() {
         DialerApi("https://crm.example.com")
@@ -60,5 +66,36 @@ class DialerApiTest {
         assertEquals("c1", command?.id)
         assertEquals("DIALING", command?.status)
         assertEquals("13800000001", command?.phone)
+    }
+
+    @Test
+    fun `配对请求体必须包含小写六十四位设备指纹`() {
+        val body = buildPairRequestBody(
+            code = "ABCD2345",
+            deviceName = "销售手机",
+            appVersion = "1.3",
+            fingerprintHash = FINGERPRINT_HASH,
+        )
+
+        assertEquals(
+            FINGERPRINT_HASH,
+            body.getString("fingerprintHash"),
+        )
+        assertTrue(
+            body.getString("fingerprintHash")
+                .matches(Regex("^[0-9a-f]{64}$")),
+        )
+    }
+
+    @Test
+    fun `非法设备指纹在发送请求前失败关闭`() {
+        assertThrows(DialerApiException::class.java) {
+            buildPairRequestBody(
+                code = "ABCD2345",
+                deviceName = "销售手机",
+                appVersion = "1.3",
+                fingerprintHash = "A".repeat(64),
+            )
+        }
     }
 }
