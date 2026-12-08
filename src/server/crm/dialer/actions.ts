@@ -2,6 +2,7 @@
 
 import QRCode from "qrcode";
 import { z } from "zod/v3";
+import { ActionError } from "@/lib/action-error";
 import { requireCrmSession } from "@/lib/crm/session";
 import { prisma } from "@/lib/prisma";
 import {
@@ -22,20 +23,27 @@ import {
 
 const sessionIdSchema = z.string().cuid();
 const deviceIdSchema = z.string().cuid();
+const DIAL_QR_GENERATION_ERROR_MESSAGE =
+  "二维码生成失败，请稍后重试";
 
 export async function createDialDevicePairingCodeAction() {
   const { session } = await requireCrmSession("crm.write");
   const pairing = await createDialDevicePairingCode(prisma, {
     userId: session.user.id,
   });
-  const qrDataUrl = await QRCode.toDataURL(
-    pairing.qrPayload,
-    {
-      errorCorrectionLevel: "M",
-      margin: 2,
-      width: 320,
-    },
-  );
+  let qrDataUrl: string;
+  try {
+    qrDataUrl = await QRCode.toDataURL(
+      pairing.qrPayload,
+      {
+        errorCorrectionLevel: "M",
+        margin: 2,
+        width: 320,
+      },
+    );
+  } catch {
+    throw new ActionError(DIAL_QR_GENERATION_ERROR_MESSAGE);
+  }
   return {
     qrDataUrl,
     expiresAt: pairing.expiresAt,

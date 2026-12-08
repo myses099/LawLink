@@ -358,6 +358,41 @@ describe("电脑端自动外呼控制台", () => {
     ).not.toBeInTheDocument();
   });
 
+  it.each([
+    [
+      "开发式内部错误",
+      new Error("qrcode internal secret: module implementation detail"),
+    ],
+    [
+      "生产式脱敏错误",
+      Object.assign(
+        new Error(
+          "Minified React error #441: qrcode internal secret",
+        ),
+        { digest: "test-digest" },
+      ),
+    ],
+  ])("二维码生成遇到%s只显示固定安全文案", async (_label, error) => {
+    mocks.createDialDevicePairingCodeAction.mockRejectedValue(error);
+    render(
+      <CallConsole canWrite devices={[]} session={null} call={null} />,
+    );
+
+    fireEvent.click(screen.getByText("设备与配对"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "生成绑定二维码" }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "二维码生成失败，请稍后重试",
+      ),
+    );
+    expect(
+      screen.queryByText(/qrcode internal secret|Minified React error/),
+    ).not.toBeInTheDocument();
+  });
+
   it("设备配对客户端组件不直接依赖 qrcode 或二维码明文载荷", () => {
     const source = readFileSync(
       path.join(

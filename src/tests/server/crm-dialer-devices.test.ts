@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Prisma } from "@prisma/client";
+import { ActionError } from "@/lib/action-error";
 
 const database = vi.hoisted(() => ({
   crmOperationReceipt: {
@@ -330,6 +331,34 @@ describe("外呼设备配对与鉴权", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("二维码生成异常转换为固定 ActionError 且不泄露内部信息", async () => {
+    crmSession.requireCrmSession.mockResolvedValue({
+      session: { user: { id: "user-a" } },
+      scope: "OWN",
+    });
+    database.crmOperationReceipt.create.mockResolvedValue({ id: "pair-1" });
+    qrCode.toDataURL.mockRejectedValueOnce(
+      new Error("qrcode internal secret: stack and implementation detail"),
+    );
+
+    const error = await createDialDevicePairingCodeAction().catch(
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(ActionError);
+    expect(error).toMatchObject({
+      message: "二维码生成失败，请稍后重试",
+      digest: "ACTION_ERROR:二维码生成失败，请稍后重试",
+    });
+    expect(
+      JSON.stringify({
+        message: (error as Error).message,
+        digest: (error as Error & { digest?: string }).digest,
+        stack: (error as Error).stack,
+      }),
+    ).not.toContain("qrcode internal secret");
   });
 
   it("旧版原始配对码仍兼容，兑换只存设备令牌哈希", async () => {

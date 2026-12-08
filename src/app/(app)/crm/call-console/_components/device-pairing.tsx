@@ -12,7 +12,11 @@ import {
 } from "lucide-react";
 import { confirmDialog } from "@/components/patterns/confirm-dialog";
 import { Button } from "@/components/ui/button";
-import { ActionError, actionErrorMessage } from "@/lib/action-error";
+import {
+  ActionError,
+  actionErrorMessage,
+  userFacingActionErrorMessage,
+} from "@/lib/action-error";
 import { formatCrmDateTime } from "@/lib/crm/display";
 import {
   createDialDevicePairingCodeAction,
@@ -27,6 +31,9 @@ export type DialConsoleDevice = {
   online: boolean;
   lastHeartbeatAt: string | null;
 };
+
+const DIAL_QR_GENERATION_ERROR_MESSAGE =
+  "二维码生成失败，请稍后重试";
 
 export function DevicePairing({
   devices,
@@ -55,10 +62,10 @@ export function DevicePairing({
         });
       } catch (caught) {
         setError(
-          caught instanceof ActionError
-            ? caught.message
-            : actionErrorMessage(caught) ||
-                "二维码生成失败，请稍后重试",
+          userFacingActionErrorMessage(
+            caught,
+            DIAL_QR_GENERATION_ERROR_MESSAGE,
+          ),
         );
       }
     });
