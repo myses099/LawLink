@@ -545,7 +545,7 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
     );
 
     const effectiveOnline =
-      `"lastHeartbeatAt" IS NOT NULL AND "lastHeartbeatAt" >= CURRENT_TIMESTAMP - INTERVAL '90 seconds' AND "lastHeartbeatAt" <= CURRENT_TIMESTAMP`;
+      `"lastHeartbeatAt" IS NOT NULL AND "lastHeartbeatAt" >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '90 seconds' AND "lastHeartbeatAt" <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')`;
     expect(sql).toContain(effectiveOnline);
     expect(sql).not.toContain(`"online" DESC`);
 
@@ -567,7 +567,7 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
       );
       priorPosition = position;
     }
-    expect(sql).not.toContain("AT TIME ZONE");
+    expect(sql.match(/AT TIME ZONE 'UTC'/g)).toHaveLength(2);
   });
 
   it("设备合并迁移按设备撤销语义收尾且不删除命令或会话", async () => {

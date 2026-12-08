@@ -159,7 +159,7 @@ async function createDeviceCandidates(
 
 async function runRankingScenario(input: {
   specs: DeviceOrderingSpec[];
-  timeZone?: "Pacific/Kiritimati" | "America/Los_Angeles";
+  timeZone?: "UTC" | "Pacific/Kiritimati" | "America/Los_Angeles";
 }) {
   return withRolledBackTransaction(async (tx) => {
     await dropActiveIndexes(tx);
@@ -171,18 +171,35 @@ async function runRankingScenario(input: {
       runId,
       input.specs,
     );
-    if (input.timeZone) {
-      await tx.$executeRawUnsafe(
-        `SET LOCAL TIME ZONE '${input.timeZone}'`,
+    const originalTimeZone = (
+      await tx.$queryRaw<Array<{ timeZone: string }>>`
+        SELECT current_setting('TimeZone') AS "timeZone"
+      `
+    )[0]?.timeZone;
+    if (!originalTimeZone) {
+      throw new Error("无法读取 PostgreSQL session TimeZone");
+    }
+    try {
+      if (input.timeZone) {
+        await tx.$executeRawUnsafe(
+          `SET LOCAL TIME ZONE '${input.timeZone}'`,
+        );
+      }
+      await executeConsolidationMigration(tx);
+      const active = await tx.crmDialDevice.findMany({
+        where: { userId: user.id, revokedAt: null },
+        select: { id: true },
+      });
+      expect(active).toHaveLength(1);
+      return devices.find(
+        (device) => device.id === active[0]?.id,
+      )?.label;
+    } finally {
+      await tx.$queryRawUnsafe(
+        `SELECT set_config('TimeZone', $1, true) AS "timeZone"`,
+        originalTimeZone,
       );
     }
-    await executeConsolidationMigration(tx);
-    const active = await tx.crmDialDevice.findMany({
-      where: { userId: user.id, revokedAt: null },
-      select: { id: true },
-    });
-    expect(active).toHaveLength(1);
-    return devices.find((device) => device.id === active[0]?.id)?.label;
   });
 }
 
@@ -754,6 +771,44 @@ describe.skipIf(!configuredUrl)(
           timeZone: "America/Los_Angeles",
         }),
       ).resolves.toBe("new");
+    });
+
+    it("有效在线窗口在所有会话时区下均按同一 UTC 边界判断", async () => {
+      const heartbeatNow = Date.now();
+      const specs: DeviceOrderingSpec[] = [
+        {
+          label: "recent",
+          online: false,
+          heartbeat: new Date(heartbeatNow - 30_000),
+          appVersion: "1.0.0",
+          createdAt: new Date("2026-06-01T00:00:00.000Z"),
+        },
+        {
+          label: "future",
+          online: true,
+          heartbeat: new Date(heartbeatNow + 5 * 60_000),
+          appVersion: "9.0.0",
+          createdAt: new Date("2026-06-03T00:00:00.000Z"),
+        },
+        {
+          label: "expired",
+          online: true,
+          heartbeat: new Date(heartbeatNow - 120_000),
+          appVersion: "8.0.0",
+          createdAt: new Date("2026-06-02T00:00:00.000Z"),
+        },
+      ];
+
+      for (const timeZone of [
+        "UTC",
+        "America/Los_Angeles",
+        "Pacific/Kiritimati",
+      ] as const) {
+        await expect(
+          runRankingScenario({ specs, timeZone }),
+          timeZone,
+        ).resolves.toBe("recent");
+      }
     });
 
     it("活动设备部分唯一索引存在且谓词正确", async () => {

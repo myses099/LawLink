@@ -19,8 +19,10 @@ FROM (
         (
           "lastHeartbeatAt" IS NOT NULL
           AND "lastHeartbeatAt"
-            >= CURRENT_TIMESTAMP - INTERVAL '90 seconds'
-          AND "lastHeartbeatAt" <= CURRENT_TIMESTAMP
+            >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+              - INTERVAL '90 seconds'
+          AND "lastHeartbeatAt"
+            <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
         ) DESC,
         "lastHeartbeatAt" DESC NULLS LAST,
         CASE
