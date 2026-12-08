@@ -37,6 +37,10 @@ const deviceIdentityMigrationPath = path.join(
   process.cwd(),
   "prisma/migrations/20261208180000_crm_dial_device_identity/migration.sql",
 );
+const deviceConsolidationMigrationPath = path.join(
+  process.cwd(),
+  "prisma/migrations/20261208181000_crm_dial_device_consolidation/migration.sql",
+);
 
 const readOptional = async (filePath: string) => {
   try {
@@ -505,29 +509,99 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
     }
   });
 
-  it("设备身份迁移只撤销重复活动设备并保留最近心跳的一条", async () => {
+  it("设备身份迁移只追加字段，不提前执行合并或建索引", async () => {
     const sql = stripSqlComments(
       await fs.readFile(deviceIdentityMigrationPath, "utf8"),
     ).replace(/\s+/g, " ");
 
-    expect(sql).toContain("WITH ranked_active_devices AS");
     expect(sql).toContain(
-      `ROW_NUMBER() OVER ( PARTITION BY "userId" ORDER BY "lastHeartbeatAt" DESC NULLS LAST, "id" ASC ) AS row_number`,
+      `ADD COLUMN "fingerprintHash" VARCHAR(64)`,
+    );
+    expect(sql).toContain(
+      `ADD COLUMN "revocationReason" TEXT`,
+    );
+    expect(sql).toContain(
+      `ADD COLUMN "legalRepresentativeSnapshot" TEXT`,
+    );
+    expect(sql).not.toContain("ROW_NUMBER()");
+    expect(sql).not.toContain("LOCK TABLE");
+    expect(sql).not.toContain(`UPDATE "CrmDialDevice"`);
+    expect(sql).not.toContain(`DELETE FROM "CrmDialDevice"`);
+    expect(sql).not.toContain(
+      `CREATE UNIQUE INDEX "CrmDialDevice_`,
+    );
+  });
+
+  it("设备合并迁移先锁相关表并按设计优先级唯一保留设备", async () => {
+    const sql = stripSqlComments(
+      await readOptional(deviceConsolidationMigrationPath),
+    ).replace(/\s+/g, " ");
+
+    expect(sql).toContain(
+      `LOCK TABLE "CrmDialDevice", "CrmDialSession", "CrmDialCommand", "CrmCompanyLease" IN SHARE ROW EXCLUSIVE MODE`,
     );
     expect(sql).toContain(
       `FROM "CrmDialDevice" WHERE "revokedAt" IS NULL`,
     );
-    expect(sql).toContain(
-      `UPDATE "CrmDialDevice" SET "revokedAt" = CURRENT_TIMESTAMP, "online" = false, "revocationReason" = 'DUPLICATE_CONSOLIDATION' FROM ranked_active_devices WHERE "CrmDialDevice"."id" = ranked_active_devices."id" AND ranked_active_devices.row_number > 1;`,
-    );
-    expect(sql).not.toMatch(/\bDELETE\s+FROM\s+"CrmDialDevice"/i);
+
+    const orderedFragments = [
+      `"online" DESC NULLS LAST`,
+      `"lastHeartbeatAt" DESC NULLS LAST`,
+      `WHEN "appVersion" ~ '^[0-9]+(\\.[0-9]+)*$'`,
+      `regexp_split_to_array(`,
+      `::numeric[]`,
+      `"appVersion" COLLATE "C" DESC NULLS LAST`,
+      `"createdAt" DESC`,
+      `"id" DESC`,
+    ];
+    let priorPosition = -1;
+    for (const fragment of orderedFragments) {
+      const position = sql.indexOf(fragment, priorPosition + 1);
+      expect(position, `排序片段缺失或顺序错误：${fragment}`).toBeGreaterThan(
+        priorPosition,
+      );
+      priorPosition = position;
+    }
+    expect(sql).not.toContain("AT TIME ZONE");
   });
 
-  it("设备身份迁移在清理后创建活动指纹和用户部分唯一索引", async () => {
+  it("设备合并迁移按设备撤销语义收尾且不删除命令或会话", async () => {
     const sql = stripSqlComments(
-      await fs.readFile(deviceIdentityMigrationPath, "utf8"),
+      await readOptional(deviceConsolidationMigrationPath),
     ).replace(/\s+/g, " ");
-    const cleanupPosition = sql.indexOf("WITH ranked_active_devices AS");
+
+    for (const fragment of [
+      `CREATE TEMP TABLE "crm_dial_device_duplicate_ids" ON COMMIT DROP AS`,
+      `CREATE TEMP TABLE "crm_dial_device_revocation_command_ids" ( "id" TEXT PRIMARY KEY ) ON COMMIT DROP`,
+      `INSERT INTO "crm_dial_device_revocation_command_ids"`,
+      `"deviceId" IN (`,
+      `'PENDING'`,
+      `'RECEIVED'`,
+      `'DIALING'`,
+      `'CALL_ENDED'`,
+      `UPDATE "CrmDialCommand" SET "status" = 'CANCELED', "failureCode" = 'DEVICE_REVOKED', "updatedAt" = CURRENT_TIMESTAMP`,
+      `DELETE FROM "CrmCompanyLease"`,
+      `"commandId" IN (`,
+      `UPDATE "CrmDialSession" SET "currentCommandId" = NULL, "updatedAt" = CURRENT_TIMESTAMP`,
+      `UPDATE "CrmDialSession" SET "status" = 'PAUSED', "pauseReason" = 'DEVICE_REVOKED', "pausedAt" = CURRENT_TIMESTAMP, "lastActivityAt" = CURRENT_TIMESTAMP, "updatedAt" = CURRENT_TIMESTAMP`,
+      `"endedAt" IS NULL`,
+      `'PAUSED_WECHAT'`,
+      `UPDATE "CrmDialDevice" SET "revokedAt" = CURRENT_TIMESTAMP, "online" = false, "revocationReason" = 'DUPLICATE_CONSOLIDATION', "updatedAt" = CURRENT_TIMESTAMP`,
+    ]) {
+      expect(sql).toContain(fragment);
+    }
+    expect(sql).not.toMatch(/\bDELETE\s+FROM\s+"CrmDialDevice"/i);
+    expect(sql).not.toMatch(/\bDELETE\s+FROM\s+"CrmDialCommand"/i);
+    expect(sql).not.toMatch(/\bDELETE\s+FROM\s+"CrmDialSession"/i);
+  });
+
+  it("设备合并迁移在清理收尾后创建活动指纹和用户部分唯一索引", async () => {
+    const sql = stripSqlComments(
+      await readOptional(deviceConsolidationMigrationPath),
+    ).replace(/\s+/g, " ");
+    const cleanupPosition = sql.indexOf(
+      `UPDATE "CrmDialDevice" SET "revokedAt"`,
+    );
     const fingerprintIndex = `CREATE UNIQUE INDEX "CrmDialDevice_fingerprint_active_key" ON "CrmDialDevice" ("fingerprintHash") WHERE "revokedAt" IS NULL AND "fingerprintHash" IS NOT NULL;`;
     const userIndex = `CREATE UNIQUE INDEX "CrmDialDevice_user_active_key" ON "CrmDialDevice" ("userId") WHERE "revokedAt" IS NULL;`;
     const fingerprintIndexPosition = sql.indexOf(fingerprintIndex);

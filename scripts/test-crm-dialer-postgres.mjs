@@ -15,6 +15,7 @@ const runner = path.join(
 );
 const testFiles = [
   "src/tests/integration/crm-dialer-migration.postgres.test.ts",
+  "src/tests/integration/crm-dialer-device-consolidation.postgres.test.ts",
   "src/tests/integration/crm-dialer-blocks.postgres.test.ts",
   "src/tests/integration/crm-dialer-entry-hooks.postgres.test.ts",
   "src/tests/integration/crm-dialer-candidates.postgres.test.ts",
