@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   progressDialCommand: vi.fn(),
   completeDialCommand: vi.fn(),
   recoverStaleActiveDialCommand: vi.fn(),
+  getDeviceDialSessionStatus: vi.fn(),
+  controlDeviceDialSession: vi.fn(),
 }));
 
 vi.mock("@/lib/prisma", () => ({ prisma: mocks.prisma }));
@@ -36,6 +38,11 @@ vi.mock("@/server/crm/dialer/commands", () => ({
   recoverStaleActiveDialCommand:
     mocks.recoverStaleActiveDialCommand,
 }));
+vi.mock("@/server/crm/dialer/sessions", () => ({
+  getDeviceDialSessionStatus:
+    mocks.getDeviceDialSessionStatus,
+  controlDeviceDialSession: mocks.controlDeviceDialSession,
+}));
 
 import { POST as pairDevice } from "@/app/api/dialer/device/pair/route";
 import { POST as heartbeat } from "@/app/api/dialer/device/heartbeat/route";
@@ -44,6 +51,8 @@ import { GET as nextCommand } from "@/app/api/dialer/commands/next/route";
 import { POST as acknowledgeCommand } from "@/app/api/dialer/commands/[id]/ack/route";
 import { POST as reportProgress } from "@/app/api/dialer/commands/[id]/progress/route";
 import { POST as completeCommand } from "@/app/api/dialer/commands/[id]/complete/route";
+import { GET as getSessionStatus } from "@/app/api/dialer/session/status/route";
+import { POST as controlSession } from "@/app/api/dialer/session/control/route";
 import { runtime as pairRuntime } from "@/app/api/dialer/device/pair/route";
 import { runtime as heartbeatRuntime } from "@/app/api/dialer/device/heartbeat/route";
 import { runtime as revokeRuntime } from "@/app/api/dialer/device/revoke/route";
@@ -51,6 +60,10 @@ import { runtime as nextRuntime } from "@/app/api/dialer/commands/next/route";
 import { runtime as ackRuntime } from "@/app/api/dialer/commands/[id]/ack/route";
 import { runtime as progressRuntime } from "@/app/api/dialer/commands/[id]/progress/route";
 import { runtime as completeRuntime } from "@/app/api/dialer/commands/[id]/complete/route";
+import { runtime as sessionStatusRuntime } from "@/app/api/dialer/session/status/route";
+import { runtime as sessionControlRuntime } from "@/app/api/dialer/session/control/route";
+import * as sessionStatusRoute from "@/app/api/dialer/session/status/route";
+import * as sessionControlRoute from "@/app/api/dialer/session/control/route";
 import {
   DialerApiError,
 } from "@/server/crm/dialer/errors";
@@ -106,7 +119,9 @@ describe("外呼设备与指令 API", () => {
       ackRuntime,
       progressRuntime,
       completeRuntime,
-    ]).toEqual(Array(7).fill("nodejs"));
+      sessionStatusRuntime,
+      sessionControlRuntime,
+    ]).toEqual(Array(9).fill("nodejs"));
     expect(pairDevice).toBeTypeOf("function");
     expect(heartbeat).toBeTypeOf("function");
     expect(revokeDevice).toBeTypeOf("function");
@@ -114,6 +129,244 @@ describe("外呼设备与指令 API", () => {
     expect(acknowledgeCommand).toBeTypeOf("function");
     expect(reportProgress).toBeTypeOf("function");
     expect(completeCommand).toBeTypeOf("function");
+    expect(getSessionStatus).toBeTypeOf("function");
+    expect(controlSession).toBeTypeOf("function");
+    expect(sessionStatusRoute).not.toHaveProperty("POST");
+    expect(sessionControlRoute).not.toHaveProperty("GET");
+  });
+
+  it("会话状态只按 bearer 设备身份返回最小字段", async () => {
+    const session = {
+      status: "PAUSED_WECHAT",
+      pauseReason: "CALL_REACHED_60_SECONDS",
+      currentCommandId: "command-a",
+    };
+    mocks.getDeviceDialSessionStatus.mockResolvedValue({
+      session,
+    });
+    const request = new Request(
+      "https://firm.test/api/dialer/session/status",
+      {
+        headers: { authorization: `Bearer ${TOKEN}` },
+      },
+    );
+
+    const response = await getSessionStatus(request);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(response.headers.get("x-request-id")).toMatch(UUID_PATTERN);
+    await expect(response.json()).resolves.toEqual({ session });
+    expect(mocks.getDeviceDialSessionStatus).toHaveBeenCalledWith(
+      mocks.prisma,
+      { token: TOKEN },
+    );
+  });
+
+  it("会话状态对无会话返回 null，并统一处理缺少或无效设备凭证", async () => {
+    mocks.getDeviceDialSessionStatus.mockResolvedValue({
+      session: null,
+    });
+    const empty = await getSessionStatus(
+      new Request("https://firm.test/api/dialer/session/status", {
+        headers: { authorization: `Bearer ${TOKEN}` },
+      }),
+    );
+    expect(empty.status).toBe(200);
+    await expect(empty.json()).resolves.toEqual({ session: null });
+
+    const missing = await getSessionStatus(
+      new Request("https://firm.test/api/dialer/session/status"),
+    );
+    expect(missing.status).toBe(401);
+    await expect(missing.json()).resolves.toEqual({
+      error: "UNAUTHORIZED",
+      message: "缺少设备凭证",
+    });
+
+    mocks.getDeviceDialSessionStatus.mockRejectedValue(
+      new DialerApiError(
+        "INVALID_DEVICE",
+        401,
+        "设备凭证无效或已撤销",
+      ),
+    );
+    const invalid = await getSessionStatus(
+      new Request("https://firm.test/api/dialer/session/status", {
+        headers: { authorization: `Bearer ${TOKEN}` },
+      }),
+    );
+    expect(invalid.status).toBe(401);
+    const invalidPayload = JSON.stringify(await invalid.json());
+    expect(invalidPayload).toContain("INVALID_DEVICE");
+    expect(invalidPayload).not.toContain(TOKEN);
+    expect(invalidPayload).not.toContain(DEVICE_ID);
+  });
+
+  it("设备可暂停和继续自己账号的最新会话", async () => {
+    mocks.controlDeviceDialSession
+      .mockResolvedValueOnce({
+        session: {
+          status: "PAUSED",
+          pauseReason: "MANUAL_PAUSE",
+          currentCommandId: null,
+        },
+      })
+      .mockResolvedValueOnce({
+        session: {
+          status: "ACTIVE",
+          pauseReason: null,
+          currentCommandId: null,
+        },
+      });
+
+    for (const action of ["pause", "resume"] as const) {
+      const response = await controlSession(
+        jsonRequest(
+          "https://firm.test/api/dialer/session/control",
+          { action },
+          { token: TOKEN },
+        ),
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toContain(
+        "no-store",
+      );
+    }
+
+    expect(mocks.controlDeviceDialSession).toHaveBeenNthCalledWith(
+      1,
+      mocks.prisma,
+      { token: TOKEN, action: "pause" },
+    );
+    expect(mocks.controlDeviceDialSession).toHaveBeenNthCalledWith(
+      2,
+      mocks.prisma,
+      { token: TOKEN, action: "resume" },
+    );
+  });
+
+  it("会话控制拒绝 body/query 身份参数且不接受任意 action", async () => {
+    const statusQueryOverride = await getSessionStatus(
+      new Request(
+        "https://firm.test/api/dialer/session/status?userId=user-b&deviceId=device-b&sessionId=session-b",
+        {
+          headers: { authorization: `Bearer ${TOKEN}` },
+        },
+      ),
+    );
+    expect(statusQueryOverride.status).toBe(400);
+
+    const bodyOverride = await controlSession(
+      jsonRequest(
+        "https://firm.test/api/dialer/session/control",
+        {
+          action: "pause",
+          userId: "user-b",
+          deviceId: "device-b",
+          sessionId: "session-b",
+        },
+        { token: TOKEN },
+      ),
+    );
+    expect(bodyOverride.status).toBe(400);
+    await expect(bodyOverride.json()).resolves.toMatchObject({
+      error: "INVALID_INPUT",
+    });
+
+    const queryOverride = await controlSession(
+      jsonRequest(
+        "https://firm.test/api/dialer/session/control?sessionId=session-b",
+        { action: "pause" },
+        { token: TOKEN },
+      ),
+    );
+    expect(queryOverride.status).toBe(400);
+
+    for (const body of [{ action: "stop" }, {}, null]) {
+      const response = await controlSession(
+        jsonRequest(
+          "https://firm.test/api/dialer/session/control",
+          body,
+          { token: TOKEN },
+        ),
+      );
+      expect(response.status).toBe(400);
+    }
+    expect(mocks.controlDeviceDialSession).not.toHaveBeenCalled();
+  });
+
+  it("活动通话未结束时继续返回稳定 409 且不泄露内部信息", async () => {
+    mocks.controlDeviceDialSession.mockRejectedValue(
+      new DialerApiError(
+        "ILLEGAL_COMMAND_TRANSITION",
+        409,
+        "当前通话尚未结束，不能继续下一条外呼",
+      ),
+    );
+
+    const response = await controlSession(
+      jsonRequest(
+        "https://firm.test/api/dialer/session/control",
+        { action: "resume" },
+        { token: TOKEN },
+      ),
+    );
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      error: "ILLEGAL_COMMAND_TRANSITION",
+      message: "当前通话尚未结束，不能继续下一条外呼",
+    });
+  });
+
+  it("会话控制缺少凭证、无效 JSON 或设备无效时使用统一错误响应", async () => {
+    const missing = await controlSession(
+      jsonRequest(
+        "https://firm.test/api/dialer/session/control",
+        { action: "pause" },
+      ),
+    );
+    expect(missing.status).toBe(401);
+    expect(mocks.controlDeviceDialSession).not.toHaveBeenCalled();
+
+    const invalidJson = await controlSession(
+      new Request(
+        "https://firm.test/api/dialer/session/control",
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${TOKEN}`,
+            "content-type": "application/json",
+          },
+          body: "{",
+        },
+      ),
+    );
+    expect(invalidJson.status).toBe(400);
+    await expect(invalidJson.json()).resolves.toEqual({
+      error: "INVALID_INPUT",
+      message: "请求格式无效",
+    });
+
+    mocks.controlDeviceDialSession.mockRejectedValue(
+      new DialerApiError(
+        "INVALID_DEVICE",
+        401,
+        "设备凭证无效或已撤销",
+      ),
+    );
+    const invalidDevice = await controlSession(
+      jsonRequest(
+        "https://firm.test/api/dialer/session/control",
+        { action: "pause" },
+        { token: TOKEN },
+      ),
+    );
+    expect(invalidDevice.status).toBe(401);
+    expect(JSON.stringify(await invalidDevice.json())).not.toContain(
+      TOKEN,
+    );
   });
 
   it("手机可用一次性码兑换设备令牌，且返回禁止缓存", async () => {

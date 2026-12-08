@@ -1,10 +1,61 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   changeDialSessionTx,
+  controlDeviceDialSession,
+  getDeviceDialSessionStatus,
   recoveredDialDurationSeconds,
   startDialSessionTx,
   transitionDialSessionStatus,
 } from "@/server/crm/dialer/sessions";
+import { hashDialDeviceToken } from "@/server/crm/dialer/devices";
+import { DialerApiError } from "@/server/crm/dialer/errors";
+
+const DEVICE_TOKEN = "device-session-token-a";
+
+function dialActor(id = "actor-a", active = true) {
+  return {
+    id,
+    active,
+    role: "CLIENT_ADVISOR",
+    managerAuthorized: false,
+    roleDefinition: null,
+  };
+}
+
+function deviceRow(userId = "actor-a", revokedAt: Date | null = null) {
+  return {
+    id: userId === "actor-a" ? "device-a" : "device-b",
+    userId,
+    revokedAt,
+    user: dialActor(userId),
+  };
+}
+
+function sessionRow(
+  overrides: Partial<{
+    id: string;
+    deviceId: string;
+    status: "ACTIVE" | "PAUSED" | "PAUSED_WECHAT" | "ENDED";
+    pauseReason: string | null;
+    currentCommandId: string | null;
+  }> = {},
+) {
+  return {
+    id: "session-a",
+    deviceId: "device-a",
+    status: "ACTIVE" as const,
+    pauseReason: null,
+    currentCommandId: null as string | null,
+    processedCount: 0,
+    connectedCount: 0,
+    wechatCount: 0,
+    startedAt: new Date("2026-12-07T03:00:00.000Z"),
+    pausedAt: null,
+    endedAt: null,
+    lastActivityAt: new Date("2026-12-07T03:00:00.000Z"),
+    ...overrides,
+  };
+}
 
 describe("外呼会话状态机", () => {
   it("ACTIVE 可手动暂停，暂停会话可恢复", () => {
@@ -21,6 +72,107 @@ describe("外呼会话状态机", () => {
       "PAUSED_WECHAT",
     );
     expect(transitionDialSessionStatus("ACTIVE", "RESUME")).toBe("ACTIVE");
+  });
+
+  it("设备会话状态只读取该 token 对应用户的最新会话并最小化字段", async () => {
+    const findSession = vi.fn(async () => ({
+      status: "ENDED",
+      pauseReason: "MANUAL_PAUSE",
+      currentCommandId: null,
+    }));
+    const db = {
+      crmDialDevice: {
+        findUnique: vi.fn(async ({ where }) => {
+          expect(where).toEqual({
+            tokenHash: hashDialDeviceToken(DEVICE_TOKEN),
+          });
+          return deviceRow("actor-a");
+        }),
+      },
+      crmDialSession: {
+        findFirst: findSession,
+      },
+    };
+
+    await expect(
+      getDeviceDialSessionStatus(db as never, {
+        token: DEVICE_TOKEN,
+      }),
+    ).resolves.toEqual({
+      session: {
+        status: "ENDED",
+        pauseReason: "MANUAL_PAUSE",
+        currentCommandId: null,
+      },
+    });
+    expect(findSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { startedById: "actor-a" },
+        orderBy: [{ startedAt: "desc" }, { id: "asc" }],
+      }),
+    );
+  });
+
+  it("另一设备看不到其他用户会话；自身无会话时返回 null", async () => {
+    const db = {
+      crmDialDevice: {
+        findUnique: vi.fn(async () => deviceRow("actor-b")),
+      },
+      crmDialSession: {
+        findFirst: vi.fn(async ({ where }) => {
+          expect(where).toEqual({ startedById: "actor-b" });
+          return null;
+        }),
+      },
+    };
+
+    await expect(
+      getDeviceDialSessionStatus(db as never, {
+        token: "device-session-token-b",
+      }),
+    ).resolves.toEqual({ session: null });
+  });
+
+  it("设备 token 已撤销、用户失效或无外呼权限时统一认证失败", async () => {
+    for (const device of [
+      deviceRow("actor-a", new Date("2026-12-07T04:00:00.000Z")),
+      {
+        ...deviceRow("actor-a"),
+        user: {
+          ...dialActor("actor-a"),
+          active: false,
+        },
+      },
+      {
+        ...deviceRow("actor-a"),
+        user: {
+          ...dialActor("actor-a"),
+          role: "CUSTOM" as const,
+          roleDefinition: null,
+        },
+      },
+    ]) {
+      const findSession = vi.fn();
+      const db = {
+        crmDialDevice: {
+          findUnique: vi.fn(async () => device),
+        },
+        crmDialSession: {
+          findFirst: findSession,
+        },
+      };
+
+      await expect(
+        getDeviceDialSessionStatus(db as never, {
+          token: DEVICE_TOKEN,
+        }),
+      ).rejects.toMatchObject({
+        name: "DialerApiError",
+        code: "INVALID_DEVICE",
+        status: 401,
+      });
+      expect(findSession).not.toHaveBeenCalled();
+    }
   });
 
   it("任何未结束状态均可结束，结束后不可恢复或暂停", () => {
@@ -296,6 +448,277 @@ describe("外呼会话状态机", () => {
         lockGlobalState: false,
       }),
     ).rejects.toThrow("当前通话尚未结束");
+  });
+
+  it("设备凭 bearer 令牌暂停本人 ACTIVE 会话", async () => {
+    const now = new Date("2026-12-07T03:01:05.000Z");
+    const current = sessionRow();
+    const updated = sessionRow({
+      status: "PAUSED",
+      pauseReason: "MANUAL_PAUSE",
+    });
+    const update = vi.fn(async () => updated);
+    const tx = {
+      $queryRaw: vi.fn(async () => [{ id: current.id }]),
+      user: {
+        findUnique: vi.fn(async () => dialActor()),
+      },
+      crmDialDevice: {
+        findUnique: vi.fn(async (input: { select?: object }) =>
+          input.select && "user" in input.select
+            ? deviceRow()
+            : { userId: "actor-a" },
+        ),
+      },
+      crmDialSession: {
+        findFirst: vi.fn(async () => current),
+        findUnique: vi.fn(async () => current),
+        update,
+      },
+      crmDialCommand: {
+        findFirst: vi.fn(),
+      },
+      auditLog: {
+        create: vi.fn(async () => ({ id: "audit-a" })),
+      },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (callback: (db: typeof tx) => unknown) =>
+        callback(tx),
+      ),
+    };
+
+    await expect(
+      controlDeviceDialSession(prisma as never, {
+        token: DEVICE_TOKEN,
+        action: "pause",
+        now,
+      }),
+    ).resolves.toEqual({
+      session: {
+        status: "PAUSED",
+        pauseReason: "MANUAL_PAUSE",
+        currentCommandId: null,
+      },
+    });
+    expect(tx.crmDialDevice.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          tokenHash: hashDialDeviceToken(DEVICE_TOKEN),
+        },
+      }),
+    );
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: current.id },
+        data: expect.objectContaining({
+          status: "PAUSED",
+          pauseReason: "MANUAL_PAUSE",
+        }),
+      }),
+    );
+  });
+
+  it("设备可继续 PAUSED_WECHAT 会话，重复暂停保持幂等", async () => {
+    const now = new Date("2026-12-07T03:01:05.000Z");
+    const paused = sessionRow({
+      status: "PAUSED_WECHAT",
+      pauseReason: "WECHAT_NOT_ADDED",
+    });
+    const activeUpdate = vi.fn(async () =>
+      sessionRow({ status: "ACTIVE", pauseReason: null }),
+    );
+    const resumeTx = {
+      $executeRaw: vi.fn(async () => 1),
+      $queryRaw: vi.fn(async () => [{ id: paused.id }]),
+      user: {
+        findUnique: vi.fn(async () => dialActor()),
+      },
+      crmDialDevice: {
+        findUnique: vi.fn(async (input: { select?: object }) => {
+          if (input.select && "user" in input.select) {
+            return deviceRow();
+          }
+          if (input.select && "lastHeartbeatAt" in input.select) {
+            return {
+              revokedAt: null,
+              lastHeartbeatAt: now,
+            };
+          }
+          return { userId: "actor-a" };
+        }),
+      },
+      crmDialSession: {
+        findFirst: vi.fn(async () => paused),
+        findUnique: vi.fn(async () => paused),
+        update: activeUpdate,
+      },
+      crmDialCommand: {
+        findFirst: vi.fn(async () => null),
+      },
+      auditLog: {
+        create: vi.fn(async () => ({ id: "audit-a" })),
+      },
+    };
+    const resumePrisma = {
+      $transaction: vi.fn(
+        async (callback: (db: typeof resumeTx) => unknown) =>
+          callback(resumeTx),
+      ),
+    };
+
+    await expect(
+      controlDeviceDialSession(resumePrisma as never, {
+        token: DEVICE_TOKEN,
+        action: "resume",
+        now,
+      }),
+    ).resolves.toEqual({
+      session: {
+        status: "ACTIVE",
+        pauseReason: null,
+        currentCommandId: null,
+      },
+    });
+    expect(activeUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: "ACTIVE",
+          pauseReason: null,
+        }),
+      }),
+    );
+
+    const pausedAgainUpdate = vi.fn();
+    const pauseTx = {
+      ...resumeTx,
+      crmDialSession: {
+        findFirst: vi.fn(async () => paused),
+        findUnique: vi.fn(async () => paused),
+        update: pausedAgainUpdate,
+      },
+      auditLog: {
+        create: vi.fn(),
+      },
+    };
+    const pausePrisma = {
+      $transaction: vi.fn(
+        async (callback: (db: typeof pauseTx) => unknown) =>
+          callback(pauseTx),
+      ),
+    };
+    await expect(
+      controlDeviceDialSession(pausePrisma as never, {
+        token: DEVICE_TOKEN,
+        action: "pause",
+        now,
+      }),
+    ).resolves.toEqual({
+      session: {
+        status: "PAUSED_WECHAT",
+        pauseReason: "WECHAT_NOT_ADDED",
+        currentCommandId: null,
+      },
+    });
+    expect(pausedAgainUpdate).not.toHaveBeenCalled();
+  });
+
+  it("活动通话阻止设备继续，并返回稳定业务错误", async () => {
+    const paused = sessionRow({
+      status: "PAUSED_WECHAT",
+      pauseReason: "CALL_REACHED_60_SECONDS",
+    });
+    const update = vi.fn();
+    const tx = {
+      $executeRaw: vi.fn(async () => 1),
+      $queryRaw: vi.fn(async () => [{ id: paused.id }]),
+      user: {
+        findUnique: vi.fn(async () => dialActor()),
+      },
+      crmDialDevice: {
+        findUnique: vi.fn(async (input: { select?: object }) =>
+          input.select && "user" in input.select
+            ? deviceRow()
+            : { userId: "actor-a" },
+        ),
+      },
+      crmDialSession: {
+        findFirst: vi.fn(async () => paused),
+        findUnique: vi.fn(async () => paused),
+        update,
+      },
+      crmDialCommand: {
+        findFirst: vi.fn(async () => ({
+          id: "command-a",
+          status: "DIALING",
+        })),
+      },
+      auditLog: {
+        create: vi.fn(),
+      },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (callback: (db: typeof tx) => unknown) =>
+        callback(tx),
+      ),
+    };
+
+    await expect(
+      controlDeviceDialSession(prisma as never, {
+        token: DEVICE_TOKEN,
+        action: "resume",
+      }),
+    ).rejects.toMatchObject<DialerApiError>({
+      name: "DialerApiError",
+      code: "ILLEGAL_COMMAND_TRANSITION",
+      status: 409,
+      message: "当前通话尚未结束，不能继续下一条外呼",
+    });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("不同设备 token 按各自 userId 查找，不能控制或看到他人会话", async () => {
+    const update = vi.fn();
+    const findFirst = vi.fn(async ({ where }) => {
+      expect(where).toMatchObject({
+        startedById: "actor-b",
+        endedAt: null,
+      });
+      return null;
+    });
+    const tx = {
+      crmDialDevice: {
+        findUnique: vi.fn(async () => deviceRow("actor-b")),
+      },
+      crmDialSession: {
+        findFirst,
+        update,
+      },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (callback: (db: typeof tx) => unknown) =>
+        callback(tx),
+      ),
+    };
+
+    await expect(
+      controlDeviceDialSession(prisma as never, {
+        token: "device-session-token-b",
+        action: "pause",
+      }),
+    ).resolves.toEqual({ session: null });
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          startedById: "actor-b",
+          endedAt: null,
+          status: {
+            in: ["ACTIVE", "PAUSED", "PAUSED_WECHAT"],
+          },
+        },
+      }),
+    );
+    expect(update).not.toHaveBeenCalled();
   });
 
   it("暂停不等待全局外呼锁，只锁当前会话并完成状态更新", async () => {

@@ -6,10 +6,19 @@ import {
 import { ActionError } from "@/lib/action-error";
 import { crmScopeFor, validGrants, type RoleUser } from "@/lib/roles/catalog";
 import { auditTx } from "@/server/audit";
-import { isDeviceOnline } from "./devices";
+import type { DialerDatabase } from "./database";
+import {
+  hashDialDeviceToken,
+  isDeviceOnline,
+} from "./devices";
+import {
+  DialerApiError,
+  invalidDeviceError,
+} from "./errors";
 import { lockDialerStateTx } from "./locks";
 
 export type DialSessionAction = "PAUSE" | "RESUME" | "END";
+export type DeviceDialSessionAction = "pause" | "resume";
 export const DIAL_SESSION_END_RECOVERY_MS = 2 * 60_000;
 
 export function recoveredDialDurationSeconds(
@@ -26,6 +35,7 @@ export type DialSessionDto = {
   deviceId: string;
   status: CrmDialSessionStatus;
   pauseReason: string | null;
+  currentCommandId: string | null;
   processedCount: number;
   connectedCount: number;
   wechatCount: number;
@@ -40,6 +50,7 @@ const sessionSelect = {
   deviceId: true,
   status: true,
   pauseReason: true,
+  currentCommandId: true,
   processedCount: true,
   connectedCount: true,
   wechatCount: true,
@@ -101,6 +112,90 @@ export function hasDialSessionAccess(
   return Boolean(crmScopeFor(roleUser(actor), permission));
 }
 
+const sessionDeviceActorSelect = {
+  id: true,
+  userId: true,
+  revokedAt: true,
+  user: {
+    select: actorSelect,
+  },
+} satisfies Prisma.CrmDialDeviceSelect;
+
+const deviceSessionSummarySelect = {
+  status: true,
+  pauseReason: true,
+  currentCommandId: true,
+} satisfies Prisma.CrmDialSessionSelect;
+
+type DeviceSessionSummaryRow =
+  Prisma.CrmDialSessionGetPayload<{
+    select: typeof deviceSessionSummarySelect;
+  }>;
+
+export type DeviceDialSessionSummary = {
+  status: CrmDialSessionStatus;
+  pauseReason: string | null;
+  currentCommandId: string | null;
+};
+
+function toDeviceSessionSummary(
+  row: DeviceSessionSummaryRow,
+): DeviceDialSessionSummary {
+  return {
+    status: row.status,
+    pauseReason: row.pauseReason,
+    currentCommandId: row.currentCommandId,
+  };
+}
+
+export async function resolveAuthenticatedDialSessionActor(
+  db: DialerDatabase,
+  token: string,
+) {
+  const normalizedToken = token.trim();
+  if (!normalizedToken) throw invalidDeviceError();
+  const device = await db.crmDialDevice.findUnique({
+    where: {
+      tokenHash: hashDialDeviceToken(normalizedToken),
+    },
+    select: sessionDeviceActorSelect,
+  });
+  if (
+    !device ||
+    device.revokedAt !== null ||
+    !hasDialSessionAccess(device.user, "crm.read") ||
+    !hasDialSessionAccess(device.user, "crm.write")
+  ) {
+    throw invalidDeviceError();
+  }
+  return {
+    deviceId: device.id,
+    userId: device.userId,
+  };
+}
+
+export async function getDeviceDialSessionStatus(
+  db: DialerDatabase,
+  input: {
+    token: string;
+  },
+) {
+  const actor = await resolveAuthenticatedDialSessionActor(
+    db,
+    input.token,
+  );
+  const session = await db.crmDialSession.findFirst({
+    where: {
+      startedById: actor.userId,
+    },
+    orderBy: [{ startedAt: "desc" }, { id: "asc" }],
+    select: deviceSessionSummarySelect,
+  });
+  return {
+    session: session ? toDeviceSessionSummary(session) : null,
+  };
+}
+
 async function loadAuthorizedActorTx(
   tx: Prisma.TransactionClient,
   actorId: string,
@@ -147,6 +242,7 @@ function toDto(row: SessionRow): DialSessionDto {
     deviceId: row.deviceId,
     status: row.status,
     pauseReason: row.pauseReason,
+    currentCommandId: row.currentCommandId,
     processedCount: row.processedCount,
     connectedCount: row.connectedCount,
     wechatCount: row.wechatCount,
@@ -557,6 +653,73 @@ function runDialSessionTransaction<T>(
   return prisma.$transaction(action, {
     isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
     timeout: 15_000,
+  });
+}
+
+function deviceSessionControlError(error: unknown) {
+  if (!(error instanceof ActionError)) return error;
+  if (error.message === "当前账号无客户外呼权限") {
+    return invalidDeviceError();
+  }
+  if (error.message === "无权操作其他销售的外呼会话") {
+    return new DialerApiError(
+      "FORBIDDEN",
+      403,
+      error.message,
+    );
+  }
+  return new DialerApiError(
+    "ILLEGAL_COMMAND_TRANSITION",
+    409,
+    error.message,
+  );
+}
+
+export async function controlDeviceDialSession(
+  prisma: PrismaClient,
+  input: {
+    token: string;
+    action: DeviceDialSessionAction;
+    now?: Date;
+  },
+) {
+  return runDialSessionTransaction(prisma, async (tx) => {
+    const actor = await resolveAuthenticatedDialSessionActor(
+      tx,
+      input.token,
+    );
+    const current = await tx.crmDialSession.findFirst({
+      where: {
+        startedById: actor.userId,
+        endedAt: null,
+        status: {
+          in: ["ACTIVE", "PAUSED", "PAUSED_WECHAT"],
+        },
+      },
+      orderBy: [{ startedAt: "desc" }, { id: "asc" }],
+      select: { id: true },
+    });
+    if (!current) return { session: null };
+
+    try {
+      const changed = await changeDialSessionTx(tx, {
+        actorId: actor.userId,
+        sessionId: current.id,
+        action: input.action === "pause" ? "PAUSE" : "RESUME",
+        ...(input.action === "pause"
+          ? {
+              pauseReason: "MANUAL_PAUSE",
+              lockGlobalState: false,
+            }
+          : {}),
+        now: input.now,
+      });
+      return {
+        session: toDeviceSessionSummary(changed),
+      };
+    } catch (error) {
+      throw deviceSessionControlError(error);
+    }
   });
 }
 

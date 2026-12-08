@@ -27,7 +27,9 @@ import {
   recordDialBusinessResult,
 } from "@/server/crm/dialer/outcomes";
 import {
+  controlDeviceDialSession,
   endDialSession,
+  getDeviceDialSessionStatus,
   pauseDialSession,
   resumeDialSession,
   startDialSession,
@@ -275,6 +277,86 @@ describe.skipIf(!configuredUrl)(
           now: NOW,
         }),
       ).resolves.toMatchObject({ status: "ENDED" });
+    });
+
+    it("设备 token 只能查看和控制自己账号的会话", async () => {
+      const actor = await createActor();
+      const other = await createActor();
+      const device = await createDevice(actor.id, "本人会话手机");
+      const otherDevice = await createDevice(
+        other.id,
+        "他人会话手机",
+      );
+      const session = await startDialSession(prisma, {
+        actorId: actor.id,
+        deviceId: device.id,
+        now: NOW,
+      });
+
+      await expect(
+        getDeviceDialSessionStatus(prisma, {
+          token: otherDevice.token,
+        }),
+      ).resolves.toEqual({ session: null });
+      await expect(
+        controlDeviceDialSession(prisma, {
+          token: otherDevice.token,
+          action: "pause",
+          now: NOW,
+        }),
+      ).resolves.toEqual({ session: null });
+      await expect(
+        prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: session.id },
+          select: { status: true, pauseReason: true },
+        }),
+      ).resolves.toEqual({
+        status: "ACTIVE",
+        pauseReason: null,
+      });
+
+      await expect(
+        getDeviceDialSessionStatus(prisma, {
+          token: device.token,
+        }),
+      ).resolves.toEqual({
+        session: {
+          status: "ACTIVE",
+          pauseReason: null,
+          currentCommandId: null,
+        },
+      });
+      await expect(
+        controlDeviceDialSession(prisma, {
+          token: device.token,
+          action: "pause",
+          now: NOW,
+        }),
+      ).resolves.toEqual({
+        session: {
+          status: "PAUSED",
+          pauseReason: "MANUAL_PAUSE",
+          currentCommandId: null,
+        },
+      });
+      await expect(
+        controlDeviceDialSession(prisma, {
+          token: device.token,
+          action: "resume",
+          now: NOW,
+        }),
+      ).resolves.toEqual({
+        session: {
+          status: "ACTIVE",
+          pauseReason: null,
+          currentCommandId: null,
+        },
+      });
+      await expect(
+        getDeviceDialSessionStatus(prisma, {
+          token: otherDevice.token,
+        }),
+      ).resolves.toEqual({ session: null });
     });
 
     it("设备长轮询持有全局锁时，暂停仍通过会话行优先完成", async () => {
