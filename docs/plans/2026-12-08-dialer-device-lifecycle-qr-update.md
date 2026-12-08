@@ -605,26 +605,28 @@ Session status returns the authenticated device's `deviceOnline` state.
 Pause only requires a paired device with confirmed server status; resume also
 requires online state and dialing permissions. Refresh device and session with
 one in-flight plus one trailing request in the existing 1.5 second loop.
-Advance the request epoch only when a new request starts: an ordinary schedule
-without an in-flight request starts immediately, schedules during a request
-only set `trailing`, and the trailing request receives a new epoch only when it
-starts. `invalidate()` explicitly advances the epoch so operation-triggered
-refreshes cannot be overwritten by the previous poll.
+Ordinary schedules join the active generation and return its completion
+promise; they never create a trailing request. `invalidate()` marks the active
+generation stale, and a subsequent force schedule creates or reuses exactly one
+tail generation. The tail receives a fresh epoch only when it starts. Busy stays
+true across the current-to-tail transition, observer errors cannot corrupt
+state, and an operation awaits at most one current/tail generation.
 
 **Step 4: Confirm GREEN**
 
 Run the same test command.
 
-The contract test also runs a real asynchronous 220ms probe with 10ms ticks and
-30ms requests, checks `isCurrent(token)` before applying each result, and
-verifies busy release, one in-flight request, one trailing refresh,
-invalidation, exception recovery, and bounded `retryAfterMillis`.
+The contract test also runs a real asynchronous 220ms probe with continuous
+10ms ticks and 60ms requests. It waits for ordinary schedule promises while the
+interval is still running, checks `isCurrent(token)` before applying results,
+and verifies no infinite tail, bounded concurrency, invalidate/force merging,
+exception recovery, busy observer isolation, and bounded `retryAfterMillis`.
 
 **Step 5: Commit**
 
 ```powershell
 git add src/server/crm/dialer/sessions.ts android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerApi.kt android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerPlugin.kt src/mobile/dialer/index.html src/mobile/dialer/app.js src/mobile/dialer/styles.css src/mobile/dialer/session-controls.js src/tests/app/crm-dialer-api.test.ts src/tests/server/crm-dialer-session.test.ts src/tests/lib/android-dialer-contract.test.ts android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialerApiTest.kt android/app/src/test/java/cn/hlhlawyer/lawlink/dialer/DialerPairingFlowTest.kt docs/plans/2026-12-08-dialer-device-lifecycle-qr-update.md
-git commit -m "fix(dialer): harden mobile session controls"
+git commit -m "fix(dialer): bound refresh coordinator promises"
 ```
 
 ---

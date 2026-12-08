@@ -789,13 +789,14 @@ describe("Android 外呼终端工程契约", () => {
     }
   });
 
-  it("10ms tick 与 30ms 请求持续 220ms 不会发生 epoch 饥饿", async () => {
+  it("持续 tick 下普通 schedule Promise 在单个 generation 后结束", async () => {
     const requests: number[] = [];
     const applied: number[] = [];
     const busyChanges: boolean[] = [];
+    const scheduledPromises: Promise<unknown>[] = [];
     let activeRequests = 0;
     let maxActiveRequests = 0;
-    let scheduleCalls = 0;
+    let resolvedSchedules = 0;
     const coordinator: ReturnType<
       typeof createMergedRefreshCoordinator
     > = createMergedRefreshCoordinator({
@@ -807,7 +808,7 @@ describe("Android 外呼终端工程契约", () => {
           activeRequests,
         );
         try {
-          await sleep(30);
+          await sleep(60);
           if (coordinator.isCurrent(token)) {
             applied.push(token);
           }
@@ -820,31 +821,50 @@ describe("Android 外呼终端工程契约", () => {
       },
     });
     const tick = () => {
-      scheduleCalls += 1;
-      coordinator.schedule();
+      const scheduled = coordinator.schedule();
+      scheduledPromises.push(scheduled);
+      void scheduled.then(
+        () => {
+          resolvedSchedules += 1;
+        },
+        () => undefined,
+      );
     };
     const interval = setInterval(tick, 10);
     tick();
 
-    await sleep(220);
-    clearInterval(interval);
-    await waitUntil(() => !coordinator.busy && activeRequests === 0);
+    try {
+      const firstResolved = await Promise.race([
+        scheduledPromises[0].then(() => true),
+        sleep(150).then(() => false),
+      ]);
+      expect(firstResolved).toBe(true);
+      expect(resolvedSchedules).toBeGreaterThan(0);
 
-    expect(applied.length).toBeGreaterThan(0);
-    expect(applied[0]).toBe(requests[0]);
+      await sleep(100);
+    } finally {
+      clearInterval(interval);
+    }
+    await waitUntil(() => !coordinator.busy && activeRequests === 0);
+    await Promise.allSettled(scheduledPromises);
+
+    expect(requests.length).toBeGreaterThan(0);
     expect(maxActiveRequests).toBe(1);
-    expect(requests.length).toBeLessThan(scheduleCalls);
-    expect(requests.length).toBeLessThanOrEqual(9);
+    expect(requests.length).toBeLessThanOrEqual(4);
     expect(busyChanges[0]).toBe(true);
     expect(busyChanges.at(-1)).toBe(false);
   });
 
-  it("invalidate 使旧请求失效且 force schedule 只尾随一次", async () => {
+  it("invalidate 后的多个 force 合并为一个新 token tail", async () => {
     const requests: number[] = [];
     const applied: number[] = [];
     let releaseFirst: () => void = () => undefined;
+    let releaseTail: () => void = () => undefined;
     const firstGate = new Promise<void>((resolve) => {
       releaseFirst = resolve;
+    });
+    const tailGate = new Promise<void>((resolve) => {
+      releaseTail = resolve;
     });
     const coordinator: ReturnType<
       typeof createMergedRefreshCoordinator
@@ -853,6 +873,8 @@ describe("Android 外呼终端工程契约", () => {
         requests.push(token);
         if (requests.length === 1) {
           await firstGate;
+        } else if (requests.length === 2) {
+          await tailGate;
         }
         if (coordinator.isCurrent(token)) {
           applied.push(token);
@@ -862,40 +884,83 @@ describe("Android 外呼终端工程契约", () => {
 
     const first = coordinator.schedule();
     coordinator.invalidate();
-    const second = coordinator.schedule();
-    const third = coordinator.schedule();
+    const second = coordinator.schedule({ force: true });
+    const third = coordinator.schedule({ force: true });
+    expect(second).toBe(third);
     expect(requests).toEqual([1]);
 
     releaseFirst();
-    await Promise.all([first, second, third]);
+    await waitUntil(() => requests.length === 2);
+    expect(coordinator.schedule()).toBe(second);
+    expect(coordinator.schedule({ force: true })).toBe(second);
 
-    expect(requests).toEqual([1, 3]);
-    expect(applied).toEqual([3]);
+    coordinator.invalidate();
+    const nextTail = coordinator.schedule({ force: true });
+    const nextTailDuplicate = coordinator.schedule({
+      force: true,
+    });
+    expect(nextTail).toBe(nextTailDuplicate);
+    expect(nextTail).not.toBe(second);
+
+    releaseTail();
+    await Promise.all([first, second, third, nextTail]);
+
+    expect(requests).toEqual([1, 3, 5]);
+    expect(applied).toEqual([5]);
+
+    await expect(
+      coordinator.schedule({ force: true }),
+    ).resolves.toBeUndefined();
+    expect(requests).toEqual([1, 3, 5, 6]);
   });
 
-  it("refresh 抛错后 coordinator 释放 busy 并可继续调度", async () => {
+  it("当前 generation 异常时仍启动唯一 tail 并正确释放 busy", async () => {
+    const requests: number[] = [];
     const busyChanges: boolean[] = [];
-    let calls = 0;
+    let releaseFirst: () => void = () => undefined;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
     const coordinator = createMergedRefreshCoordinator({
-      refresh: async () => {
-        calls += 1;
-        if (calls === 1) {
+      refresh: async (token: number) => {
+        requests.push(token);
+        if (requests.length === 1) {
+          await firstGate;
           throw new Error("temporary failure");
         }
+        await sleep(5);
       },
       onBusyChange(busy) {
         busyChanges.push(busy);
       },
     });
 
-    await expect(coordinator.schedule()).rejects.toThrow(
+    const first = coordinator.schedule();
+    coordinator.invalidate();
+    const tail = coordinator.schedule({ force: true });
+    releaseFirst();
+
+    await expect(first).rejects.toThrow(
       "temporary failure",
     );
+    await expect(tail).resolves.toBeUndefined();
+
+    expect(requests).toEqual([1, 3]);
     expect(coordinator.busy).toBe(false);
     expect(busyChanges).toEqual([true, false]);
+  });
+
+  it("onBusyChange 抛错不会破坏 coordinator 状态", async () => {
+    const coordinator = createMergedRefreshCoordinator({
+      refresh: async () => undefined,
+      onBusyChange() {
+        throw new Error("observer failure");
+      },
+    });
 
     await expect(coordinator.schedule()).resolves.toBeUndefined();
-    expect(calls).toBe(2);
+    expect(coordinator.busy).toBe(false);
+    await expect(coordinator.schedule()).resolves.toBeUndefined();
     expect(coordinator.busy).toBe(false);
   });
 

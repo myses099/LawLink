@@ -508,7 +508,7 @@ function refreshStatus({ force = false } = {}) {
   if (!force && Date.now() < sessionRefreshNotBefore) {
     return Promise.resolve();
   }
-  return sessionRefreshCoordinator.schedule();
+  return sessionRefreshCoordinator.schedule({ force });
 }
 
 function focusDialSessionOutcome(action) {
@@ -583,6 +583,7 @@ async function performDialSessionAction(action) {
       focusDialSessionOutcome(action);
     }
   }
+  sessionRefreshCoordinator.invalidate();
   await refreshStatus({ force: true });
 }
 

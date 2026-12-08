@@ -168,41 +168,83 @@ export function createMergedRefreshCoordinator({
   onBusyChange = () => undefined,
 }) {
   let epoch = 0;
-  let inFlight = null;
-  let trailing = false;
+  let current = null;
+  let tail = null;
+  let busy = false;
 
   function isCurrent(token) {
     return token === epoch;
   }
 
-  async function drain(initialToken) {
-    onBusyChange(true);
+  function notifyBusy(nextBusy) {
+    if (busy === nextBusy) return;
+    busy = nextBusy;
     try {
-      let token = initialToken;
-      while (true) {
-        if (isCurrent(token)) {
-          await refresh(token);
-        }
-        if (!trailing) break;
-        trailing = false;
-        epoch += 1;
-        token = epoch;
-      }
-    } finally {
-      inFlight = null;
-      onBusyChange(false);
+      onBusyChange(nextBusy);
+    } catch {
+      // Observers must not corrupt coordinator state.
     }
   }
 
-  return {
-    schedule() {
-      if (inFlight) {
-        trailing = true;
-        return inFlight;
+  function deferred() {
+    let resolve = () => undefined;
+    let reject = () => undefined;
+    const promise = new Promise((nextResolve, nextReject) => {
+      resolve = nextResolve;
+      reject = nextReject;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function launchGeneration(external = null) {
+    const token = epoch + 1;
+    epoch = token;
+    const completion = external ?? deferred();
+    const generation = {
+      token,
+      promise: completion.promise,
+    };
+    current = generation;
+    notifyBusy(true);
+    const execution = (async () => {
+      try {
+        await refresh(token);
+      } finally {
+        finishGeneration(generation);
       }
-      epoch += 1;
-      inFlight = drain(epoch);
-      return inFlight;
+    })();
+    execution.then(completion.resolve, completion.reject);
+    return generation;
+  }
+
+  function finishGeneration(generation) {
+    if (current !== generation) return;
+    if (tail) {
+      const next = tail;
+      tail = null;
+      launchGeneration(next);
+      return;
+    }
+    current = null;
+    notifyBusy(false);
+  }
+
+  function createTail() {
+    const next = deferred();
+    tail = next;
+    return next;
+  }
+
+  return {
+    schedule({ force = false } = {}) {
+      if (tail) return tail.promise;
+      if (current) {
+        if (force && !isCurrent(current.token)) {
+          return createTail().promise;
+        }
+        return current.promise;
+      }
+      return launchGeneration().promise;
     },
     invalidate() {
       epoch += 1;
@@ -210,7 +252,7 @@ export function createMergedRefreshCoordinator({
     },
     isCurrent,
     get busy() {
-      return Boolean(inFlight);
+      return busy;
     },
   };
 }
