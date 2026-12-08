@@ -113,6 +113,20 @@ class DialerPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun deviceFingerprint(call: PluginCall) {
+        try {
+            val payload = JSObject()
+            payload.put(
+                "fingerprintHash",
+                DeviceIdentity.fingerprint(context),
+            )
+            call.resolve(payload)
+        } catch (error: DeviceIdentityException) {
+            call.reject(error.message, error.code)
+        }
+    }
+
+    @PluginMethod
     fun requestDialerPermissions(call: PluginCall) {
         requestPermissionForAliases(
             arrayOf("phone", "notifications"),
