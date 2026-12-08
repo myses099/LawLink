@@ -53,6 +53,52 @@
       </section>
 
       <section
+        id="dial-session-panel"
+        class="status dial-session"
+        aria-labelledby="dial-session-status"
+      >
+        <div class="status-heading">
+          <div>
+            <p class="eyebrow">外呼会话</p>
+            <h2 id="dial-session-status">正在读取会话状态</h2>
+          </div>
+          <span
+            id="dial-session-state"
+            class="status-pill"
+            data-state="idle"
+          >
+            读取中
+          </span>
+        </div>
+        <p class="description" id="dial-session-detail">
+          会话状态与后台服务相互独立。
+        </p>
+        <div class="session-actions">
+          <button
+            id="pause-session-button"
+            type="button"
+            class="secondary"
+            disabled
+            hidden
+          >
+            暂停外呼
+          </button>
+          <button
+            id="resume-session-button"
+            type="button"
+            class="secondary"
+            disabled
+            hidden
+          >
+            继续外呼
+          </button>
+        </div>
+        <p class="session-hint" id="dial-session-hint">
+          暂停只停止下发下一条，不会挂断当前系统电话。启动或停止后台服务不会改变外呼会话状态；当前系统电话不会被自动挂断。
+        </p>
+      </section>
+
+      <section
         id="pending-revocation-card"
         class="status pending-revocation"
         aria-labelledby="pending-revocation-title"

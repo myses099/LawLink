@@ -114,6 +114,53 @@ class DialerPairingFlowTest {
     }
 
     @Test
+    fun `会话操作保留服务端错误码重试标记和状态码`() {
+        for ((code, status, retryable) in listOf(
+            Triple("DEVICE_OFFLINE", 409, true),
+            Triple("SESSION_CONFLICT", 409, true),
+            Triple("FORBIDDEN", 403, false),
+        )) {
+            val failure = sessionFailureFrom(
+                DialerApiException(
+                    message = "服务端会话拒绝",
+                    statusCode = status,
+                    errorCode = code,
+                    retryable = retryable,
+                    retryAfterMillis = 2_000,
+                ),
+                fallbackCode = "SESSION_CONTROL_FAILED",
+                fallbackMessage = "外呼会话操作失败",
+            )
+            val data = sessionFailureData(failure)
+
+            assertEquals(code, failure.errorCode)
+            assertEquals("服务端会话拒绝", failure.message)
+            assertEquals(status, failure.statusCode)
+            assertEquals(retryable, failure.retryable)
+            assertEquals(code, data.getString("errorCode"))
+            assertEquals(status, data.getInt("statusCode"))
+            assertEquals(retryable, data.getBoolean("retryable"))
+            assertEquals(2_000L, data.getLong("retryAfterMillis"))
+        }
+    }
+
+    @Test
+    fun `会话网络失败使用稳定兜底码并保留可重试`() {
+        val failure = sessionFailureFrom(
+            DialerApiException(
+                message = "无法连接外呼服务",
+                retryable = true,
+            ),
+            fallbackCode = "SESSION_STATUS_FAILED",
+            fallbackMessage = "读取外呼会话失败",
+        )
+
+        assertEquals("SESSION_STATUS_FAILED", failure.errorCode)
+        assertEquals("无法连接外呼服务", failure.message)
+        assertTrue(failure.retryable)
+    }
+
+    @Test
     fun `普通网络错误仍使用稳定的 PAIR_FAILED`() {
         val failure = pairingFailureFrom(
             DialerApiException(

@@ -6,6 +6,11 @@ import {
   pairingScanBlockedReason,
   parsePairingPayload,
 } from "../../mobile/dialer/pairing-scan.js";
+import {
+  createDialSessionViewState,
+  createLatestRequestGate,
+  renderDialSessionControls,
+} from "../../mobile/dialer/session-controls.js";
 
 const root = process.cwd();
 
@@ -178,6 +183,11 @@ describe("Android 外呼终端工程契约", () => {
     expect(api).toContain("activeCommandId");
     expect(api).toContain("fun revoke(");
     expect(api).toContain("/api/dialer/device/revoke");
+    expect(api).toContain("fun sessionStatus(");
+    expect(api).toContain("fun pauseSession(");
+    expect(api).toContain("fun resumeSession(");
+    expect(api).toContain("/api/dialer/session/status");
+    expect(api).toContain("/api/dialer/session/control");
     expect(service).toContain("activeCommandId.set(command.id)");
     const plugin = read(
       "android/app/src/main/java/cn/hlhlawyer/lawlink/dialer/DialerPlugin.kt",
@@ -185,6 +195,19 @@ describe("Android 外呼终端工程契约", () => {
     expect(plugin).toContain("openBackgroundDialSettings");
     expect(plugin).toContain("Settings.canDrawOverlays(context)");
     expect(plugin).toContain('"activeCall"');
+    expect(plugin).toContain("fun sessionStatus(call: PluginCall)");
+    expect(plugin).toContain("fun pauseSession(call: PluginCall)");
+    expect(plugin).toContain("fun resumeSession(call: PluginCall)");
+    expect(plugin).toContain("sessionStatus(credentials)");
+    expect(plugin).toContain("pauseSession(credentials)");
+    expect(plugin).toContain("resumeSession(credentials)");
+    for (const forbiddenInput of [
+      'call.getString("userId")',
+      'call.getString("sessionId")',
+      'call.getString("deviceId")',
+    ]) {
+      expect(plugin).not.toContain(forbiddenInput);
+    }
     const clearPairingStart = plugin.indexOf("fun clearPairing");
     const permissionsStart = plugin.indexOf(
       "private fun allRequiredPermissionsGranted",
@@ -229,6 +252,12 @@ describe("Android 外呼终端工程契约", () => {
     expect(mobileApp).toContain("status.pendingDeviceRevocation");
     expect(mobileApp).toContain("retryPendingRevocation");
     expect(mobileApp).toContain("pendingRevocationCard");
+    expect(mobileApp).toContain("sessionStatus()");
+    expect(mobileApp).toContain("pauseSession()");
+    expect(mobileApp).toContain("resumeSession()");
+    expect(mobileApp).toContain("Promise.allSettled(");
+    expect(mobileApp).toContain("createLatestRequestGate()");
+    expect(mobileApp).toContain("window.setInterval(refreshStatus, 1_500)");
     expect(mobileApp).toContain("USER_ALREADY_HAS_DEVICE");
     expect(mobileApp).toContain("DEVICE_ALREADY_BOUND");
     expect(mobileApp).not.toContain("pendingDeviceRevocation.token");
@@ -242,12 +271,29 @@ describe("Android 外呼终端工程契约", () => {
       'id="pending-revocation-card"',
       'id="retry-pending-revocation-button"',
       'id="desktop-recovery-note"',
+      'id="pause-session-button"',
+      'id="resume-session-button"',
+      'id="dial-session-status"',
+      'id="dial-session-hint"',
       "本地存储失败，服务器设备撤销待处理",
       "无法恢复时到电脑后台撤销本设备",
       "手机无法自动恢复",
+      "暂停外呼",
+      "继续外呼",
+      "暂停只停止下发下一条，不会挂断当前系统电话",
+      "当前系统电话不会被自动挂断",
     ]) {
       expect(mobileIndex).toContain(requiredText);
     }
+    expect(mobileIndex).toMatch(
+      /id="pause-session-button"[^>]*disabled/,
+    );
+    expect(mobileIndex).toMatch(
+      /id="resume-session-button"[^>]*disabled/,
+    );
+    expect(mobileIndex).not.toMatch(
+      /暂停外呼[^<]{0,30}(挂断|结束)当前(系统)?电话/,
+    );
     expect(mobileIndex).not.toContain('id="server-url"');
     expect(mobileIndex).not.toContain("服务器地址");
     expect(mobileIndex).not.toContain(
@@ -257,6 +303,8 @@ describe("Android 外呼终端工程契约", () => {
     const mobileStyles = read("src/mobile/dialer/styles.css");
     expect(mobileStyles).toContain(".pending-revocation");
     expect(mobileStyles).toContain(".desktop-recovery-note");
+    expect(mobileStyles).toContain(".dial-session");
+    expect(mobileStyles).toContain(".session-actions");
     const manifest = read(
       "android/app/src/main/AndroidManifest.xml",
     );
@@ -329,6 +377,149 @@ describe("Android 外呼终端工程契约", () => {
         pendingDeviceRevocation: {},
       }),
     ).toBe("pending-revocation");
+  });
+
+  it("会话控件严格映射 ACTIVE、PAUSED 与 PAUSED_WECHAT", () => {
+    const deviceStatus = {
+      localStateAvailable: true,
+      paired: true,
+      permissionsGranted: true,
+      backgroundDialGranted: true,
+      backgroundActivityGranted: true,
+    };
+
+    const active = renderDialSessionControls({
+      deviceStatus,
+      session: {
+        status: "ACTIVE",
+        pauseReason: null,
+        currentCommandId: "command-1",
+      },
+    });
+    expect(active.action).toBe("pause");
+    expect(active.pause).toEqual({ hidden: false, disabled: false });
+    expect(active.resume.hidden).toBe(true);
+    expect(active.label).toContain("进行中");
+
+    for (const status of ["PAUSED", "PAUSED_WECHAT"]) {
+      const paused = renderDialSessionControls({
+        deviceStatus,
+        session: {
+          status,
+          pauseReason:
+            status === "PAUSED_WECHAT"
+              ? "WECHAT_CONNECTED"
+              : "MANUAL_PAUSE",
+          currentCommandId: null,
+        },
+      });
+      expect(paused.action).toBe("resume");
+      expect(paused.pause.hidden).toBe(true);
+      expect(paused.resume).toEqual({
+        hidden: false,
+        disabled: false,
+      });
+    }
+
+    const idle = renderDialSessionControls({
+      deviceStatus,
+      session: null,
+    });
+    expect(idle.action).toBeNull();
+    expect(idle.hint).toContain("暂无外呼会话");
+  });
+
+  it("会话操作失败保留服务器旧状态并禁用按钮", () => {
+    const state = createDialSessionViewState();
+    state.acceptSession({
+      status: "PAUSED_WECHAT",
+      pauseReason: "WECHAT_CONNECTED",
+      currentCommandId: null,
+    });
+    state.acceptError({
+      message: "无法连接外呼服务",
+      retryable: true,
+      errorCode: "REQUEST_FAILED",
+    });
+
+    expect(state.session?.status).toBe("PAUSED_WECHAT");
+    const view = renderDialSessionControls({
+      deviceStatus: {
+        localStateAvailable: true,
+        paired: true,
+        permissionsGranted: true,
+        backgroundDialGranted: true,
+        backgroundActivityGranted: true,
+      },
+      session: state.session,
+      sessionError: state.error,
+    });
+    expect(view.action).toBe("resume");
+    expect(view.resume.disabled).toBe(true);
+    expect(view.hint).toContain("保留上次状态");
+  });
+
+  it("会话控制对未绑定、权限缺失与本地状态错误安全禁用", () => {
+    const activeSession = {
+      status: "ACTIVE",
+      pauseReason: null,
+      currentCommandId: "command-1",
+    };
+    for (const deviceStatus of [
+      {
+        localStateAvailable: true,
+        paired: false,
+        permissionsGranted: true,
+        backgroundDialGranted: true,
+        backgroundActivityGranted: true,
+      },
+      {
+        localStateAvailable: true,
+        paired: true,
+        permissionsGranted: false,
+        backgroundDialGranted: true,
+        backgroundActivityGranted: true,
+      },
+      {
+        localStateAvailable: true,
+        paired: true,
+        permissionsGranted: true,
+        backgroundDialGranted: false,
+        backgroundActivityGranted: true,
+      },
+      {
+        localStateAvailable: false,
+        paired: false,
+        permissionsGranted: true,
+        backgroundDialGranted: true,
+        backgroundActivityGranted: true,
+      },
+    ]) {
+      const view = renderDialSessionControls({
+        deviceStatus,
+        session: activeSession,
+      });
+      expect(view.pause.disabled).toBe(true);
+      expect(view.resume.disabled).toBe(true);
+      expect(view.hint.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("较新的会话轮询会使旧响应失效且不重入覆盖", async () => {
+    const gate = createLatestRequestGate();
+    const older = gate.begin();
+    const newer = gate.begin();
+    let applied = "";
+
+    await Promise.resolve().then(() => {
+      if (gate.isCurrent(older)) applied = "older";
+    });
+    await Promise.resolve().then(() => {
+      if (gate.isCurrent(newer)) applied = "newer";
+    });
+
+    expect(applied).toBe("newer");
+    expect(gate.isCurrent(older)).toBe(false);
   });
 
   it("扫码绑定使用本地 ML Kit 相机流并完整清理扫描状态", () => {

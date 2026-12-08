@@ -169,6 +169,83 @@ class DialerApiTest {
     }
 
     @Test
+    fun `会话状态请求仅用设备 token 查询当前会话`() {
+        val credentials = DeviceCredentials(
+            serverUrl = "https://crm.example.com",
+            deviceId = "device-a",
+            token = "device-secret-token",
+        )
+
+        val request = buildSessionStatusRequestSpec(credentials)
+
+        assertEquals("GET", request.method)
+        assertEquals("/api/dialer/session/status", request.path)
+        assertNull(request.body)
+        assertEquals(
+            "Bearer device-secret-token",
+            request.authorizationHeader,
+        )
+        assertFalse(request.path.contains("userId"))
+        assertFalse(request.path.contains("deviceId"))
+        assertFalse(request.path.contains("sessionId"))
+    }
+
+    @Test
+    fun `暂停和继续请求只发送 action 与设备 token`() {
+        val credentials = DeviceCredentials(
+            serverUrl = "https://crm.example.com",
+            deviceId = "device-a",
+            token = "device-secret-token",
+        )
+
+        for ((action, expected) in listOf(
+            DialSessionControlAction.PAUSE to "pause",
+            DialSessionControlAction.RESUME to "resume",
+        )) {
+            val request = buildSessionControlRequestSpec(
+                credentials,
+                action,
+            )
+            val body = JSONObject(request.body.orEmpty())
+
+            assertEquals("POST", request.method)
+            assertEquals("/api/dialer/session/control", request.path)
+            assertEquals(expected, body.getString("action"))
+            assertEquals(1, body.length())
+            assertEquals(
+                "Bearer device-secret-token",
+                request.authorizationHeader,
+            )
+            assertFalse(body.has("deviceId"))
+            assertFalse(body.has("userId"))
+            assertFalse(body.has("sessionId"))
+        }
+    }
+
+    @Test
+    fun `解析当前会话状态并保留暂停原因`() {
+        assertNull(
+            parseDialSessionResponse("""{"session":null}"""),
+        )
+
+        val paused = parseDialSessionResponse(
+            """
+            {
+              "session": {
+                "status": "PAUSED_WECHAT",
+                "pauseReason": "WECHAT_CONNECTED",
+                "currentCommandId": "command-1"
+              }
+            }
+            """.trimIndent(),
+        )
+
+        assertEquals("PAUSED_WECHAT", paused?.status)
+        assertEquals("WECHAT_CONNECTED", paused?.pauseReason)
+        assertEquals("command-1", paused?.currentCommandId)
+    }
+
+    @Test
     fun `解绑网络失败和五百错误保留本地凭证并返回可重试`() {
         for (error in listOf(
             DialerApiException(

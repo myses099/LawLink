@@ -51,6 +51,17 @@ data class DialCommand(
     val dialingAt: String?,
 )
 
+internal enum class DialSessionControlAction(val wireValue: String) {
+    PAUSE("pause"),
+    RESUME("resume"),
+}
+
+data class DialSessionSummary(
+    val status: String,
+    val pauseReason: String?,
+    val currentCommandId: String?,
+)
+
 class DialerApiException(
     message: String,
     val statusCode: Int? = null,
@@ -87,6 +98,65 @@ internal fun buildRevokeRequestSpec(
         path = "/api/dialer/device/revoke",
         token = credentials.token,
         body = "{}",
+    )
+}
+
+internal fun buildSessionStatusRequestSpec(
+    credentials: DeviceCredentials,
+): DialerRequestSpec {
+    return DialerRequestSpec(
+        method = "GET",
+        path = "/api/dialer/session/status",
+        token = credentials.token,
+    )
+}
+
+internal fun buildSessionControlRequestSpec(
+    credentials: DeviceCredentials,
+    action: DialSessionControlAction,
+): DialerRequestSpec {
+    return DialerRequestSpec(
+        method = "POST",
+        path = "/api/dialer/session/control",
+        token = credentials.token,
+        body = JSONObject()
+            .put("action", action.wireValue)
+            .toString(),
+    )
+}
+
+private val DIAL_SESSION_STATUSES = setOf(
+    "ACTIVE",
+    "PAUSED",
+    "PAUSED_WECHAT",
+)
+
+internal fun parseDialSessionResponse(
+    body: String,
+): DialSessionSummary? {
+    if (body.isBlank()) {
+        throw DialerApiException("外呼会话服务返回空响应")
+    }
+    val response = runCatching { JSONObject(body) }
+        .getOrElse {
+            throw DialerApiException("外呼会话响应格式无效")
+        }
+    if (!response.has("session")) {
+        throw DialerApiException("外呼会话响应缺少 session")
+    }
+    if (response.isNull("session")) return null
+    val session = response.optJSONObject("session")
+        ?: throw DialerApiException("外呼会话响应格式无效")
+    val status = session.optString("status")
+    if (status !in DIAL_SESSION_STATUSES) {
+        throw DialerApiException("外呼会话状态无效")
+    }
+    return DialSessionSummary(
+        status = status,
+        pauseReason = session.optString("pauseReason")
+            .takeIf(String::isNotBlank),
+        currentCommandId = session.optString("currentCommandId")
+            .takeIf(String::isNotBlank),
     )
 }
 
@@ -229,6 +299,50 @@ class DialerApi(serverUrl: String) {
             token = spec.token,
             body = spec.body,
         )
+    }
+
+    fun sessionStatus(
+        credentials: DeviceCredentials,
+    ): DialSessionSummary? {
+        val spec = buildSessionStatusRequestSpec(credentials)
+        val body = request(
+            method = spec.method,
+            path = spec.path,
+            token = spec.token,
+        )
+        return parseDialSessionResponse(body)
+    }
+
+    fun pauseSession(
+        credentials: DeviceCredentials,
+    ): DialSessionSummary? {
+        return controlSession(
+            credentials,
+            DialSessionControlAction.PAUSE,
+        )
+    }
+
+    fun resumeSession(
+        credentials: DeviceCredentials,
+    ): DialSessionSummary? {
+        return controlSession(
+            credentials,
+            DialSessionControlAction.RESUME,
+        )
+    }
+
+    private fun controlSession(
+        credentials: DeviceCredentials,
+        action: DialSessionControlAction,
+    ): DialSessionSummary? {
+        val spec = buildSessionControlRequestSpec(credentials, action)
+        val body = request(
+            method = spec.method,
+            path = spec.path,
+            token = spec.token,
+            body = spec.body,
+        )
+        return parseDialSessionResponse(body)
     }
 
     fun nextCommand(credentials: DeviceCredentials): DialCommand? {

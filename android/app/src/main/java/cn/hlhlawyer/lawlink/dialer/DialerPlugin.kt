@@ -15,6 +15,7 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
+import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -105,6 +106,66 @@ internal fun pairingFailureData(
         data.put("retryAfterMillis", it)
     }
     return data
+}
+
+internal fun sessionFailureFrom(
+    error: Exception,
+    fallbackCode: String,
+    fallbackMessage: String,
+): DialerPairingFailure {
+    if (error is DialerApiException) {
+        return DialerPairingFailure(
+            message = error.message
+                ?.takeIf(String::isNotBlank)
+                ?: fallbackMessage,
+            errorCode = error.errorCode
+                ?.takeIf(String::isNotBlank)
+                ?: fallbackCode,
+            retryable = error.retryable,
+            statusCode = error.statusCode,
+            retryAfterMillis = error.retryAfterMillis,
+        )
+    }
+    if (error is DialerSecureStoreException) {
+        return DialerPairingFailure(
+            message = error.message
+                ?.takeIf(String::isNotBlank)
+                ?: "本地设备凭证不可用",
+            errorCode = error.code
+                .takeIf(String::isNotBlank)
+                ?: DialErrorPolicy.LOCAL_STATE_UNAVAILABLE,
+            retryable = false,
+        )
+    }
+    return DialerPairingFailure(
+        message = error.message
+            ?.takeIf(String::isNotBlank)
+            ?: fallbackMessage,
+        errorCode = fallbackCode,
+        retryable = false,
+    )
+}
+
+internal fun sessionFailureData(
+    failure: DialerPairingFailure,
+): JSObject = pairingFailureData(failure)
+
+internal fun dialSessionResponseData(
+    session: DialSessionSummary?,
+): JSObject {
+    val payload = JSObject()
+    if (session == null) {
+        payload.put("session", JSONObject.NULL)
+    } else {
+        payload.put(
+            "session",
+            JSObject()
+                .put("status", session.status)
+                .put("pauseReason", session.pauseReason)
+                .put("currentCommandId", session.currentCommandId),
+        )
+    }
+    return payload
 }
 
 internal fun shouldClearPairingAfterRevokeFailure(
@@ -733,6 +794,42 @@ class DialerPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun sessionStatus(call: PluginCall) {
+        runSessionRequest(
+            call = call,
+            fallbackCode = "SESSION_STATUS_FAILED",
+            fallbackMessage = "读取外呼会话失败",
+        ) { credentials ->
+            DialerApi(credentials.serverUrl)
+                .sessionStatus(credentials)
+        }
+    }
+
+    @PluginMethod
+    fun pauseSession(call: PluginCall) {
+        runSessionRequest(
+            call = call,
+            fallbackCode = "SESSION_CONTROL_FAILED",
+            fallbackMessage = "暂停外呼会话失败",
+        ) { credentials ->
+            DialerApi(credentials.serverUrl)
+                .pauseSession(credentials)
+        }
+    }
+
+    @PluginMethod
+    fun resumeSession(call: PluginCall) {
+        runSessionRequest(
+            call = call,
+            fallbackCode = "SESSION_CONTROL_FAILED",
+            fallbackMessage = "继续外呼会话失败",
+        ) { credentials ->
+            DialerApi(credentials.serverUrl)
+                .resumeSession(credentials)
+        }
+    }
+
+    @PluginMethod
     fun retryPendingRevocation(call: PluginCall) {
         executor.execute {
             val secureStore = DialerSecureStore(context)
@@ -998,6 +1095,61 @@ class DialerPlugin : Plugin() {
             required += Manifest.permission.POST_NOTIFICATIONS
         }
         return required.all(::isPermissionGranted)
+    }
+
+    private fun runSessionRequest(
+        call: PluginCall,
+        fallbackCode: String,
+        fallbackMessage: String,
+        request: (DeviceCredentials) -> DialSessionSummary?,
+    ) {
+        executor.execute {
+            val credentials = try {
+                DialerSecureStore(context).load()
+            } catch (error: Exception) {
+                val failure = sessionFailureFrom(
+                    error = error,
+                    fallbackCode = fallbackCode,
+                    fallbackMessage = "本地设备凭证不可用",
+                )
+                call.reject(
+                    failure.message,
+                    failure.errorCode,
+                    sessionFailureData(failure),
+                )
+                return@execute
+            }
+            if (credentials == null) {
+                call.reject(
+                    "请先完成设备配对",
+                    "NOT_PAIRED",
+                    sessionFailureData(
+                        DialerPairingFailure(
+                            message = "请先完成设备配对",
+                            errorCode = "NOT_PAIRED",
+                            retryable = false,
+                        ),
+                    ),
+                )
+                return@execute
+            }
+            try {
+                call.resolve(
+                    dialSessionResponseData(request(credentials)),
+                )
+            } catch (error: Exception) {
+                val failure = sessionFailureFrom(
+                    error = error,
+                    fallbackCode = fallbackCode,
+                    fallbackMessage = fallbackMessage,
+                )
+                call.reject(
+                    failure.message,
+                    failure.errorCode,
+                    sessionFailureData(failure),
+                )
+            }
+        }
     }
 
     private fun isPermissionGranted(permission: String): Boolean {

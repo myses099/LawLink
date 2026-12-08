@@ -2,6 +2,12 @@ import {
   PairingScannerController,
   pairingScanBlockedReason,
 } from "./pairing-scan.js";
+import {
+  createDialSessionViewState,
+  createLatestRequestGate,
+  dialSessionActionErrorMessage,
+  renderDialSessionControls,
+} from "./session-controls.js";
 
 const plugin = () => window.Capacitor?.Plugins?.LawLinkDialer;
 const barcodeScannerPlugin = () =>
@@ -52,6 +58,12 @@ const retryPendingRevocationMessage = document.querySelector(
 const pairingDesktopGuidance = document.querySelector(
   "#pairing-desktop-guidance",
 );
+const dialSessionStatus = document.querySelector("#dial-session-status");
+const dialSessionState = document.querySelector("#dial-session-state");
+const dialSessionDetail = document.querySelector("#dial-session-detail");
+const dialSessionHint = document.querySelector("#dial-session-hint");
+const pauseSessionButton = document.querySelector("#pause-session-button");
+const resumeSessionButton = document.querySelector("#resume-session-button");
 let unpairConfirmationPending = false;
 let unpairConfirmationTimer = 0;
 let pairingInitialized = false;
@@ -60,6 +72,9 @@ let pairingDesktopGuidancePinned = false;
 let lastDeviceStatus = null;
 let pairingScannerController = null;
 let refreshStatusChain = Promise.resolve();
+let dialSessionActionPending = false;
+const dialSessionViewState = createDialSessionViewState();
+const statusRefreshGate = createLatestRequestGate();
 
 function resetUnpairConfirmation() {
   window.clearTimeout(unpairConfirmationTimer);
@@ -225,10 +240,62 @@ function renderActiveCall(activeCall) {
   updateCallDuration();
 }
 
-async function performRefreshStatus() {
+const dialSessionStateLabels = {
+  pause: "进行中",
+  resume: "已暂停",
+  idle: "无会话",
+  offline: "同步失败",
+  blocked: "不可操作",
+};
+
+function renderDialSessionPanel() {
+  const view = renderDialSessionControls({
+    deviceStatus: lastDeviceStatus,
+    session: dialSessionViewState.session,
+    sessionError: dialSessionViewState.error,
+    actionPending: dialSessionActionPending,
+  });
+  if (dialSessionStatus) {
+    dialSessionStatus.textContent = view.label;
+  }
+  if (dialSessionState) {
+    dialSessionState.textContent =
+      dialSessionStateLabels[view.state] || "读取中";
+    dialSessionState.dataset.state = view.state;
+  }
+  if (dialSessionDetail) {
+    dialSessionDetail.textContent =
+      view.detail || "会话状态与后台服务相互独立。";
+  }
+  if (dialSessionHint) {
+    dialSessionHint.textContent = view.hint;
+  }
+  if (pauseSessionButton) {
+    pauseSessionButton.hidden = view.pause.hidden;
+    pauseSessionButton.disabled = view.pause.disabled;
+  }
+  if (resumeSessionButton) {
+    resumeSessionButton.hidden = view.resume.hidden;
+    resumeSessionButton.disabled = view.resume.disabled;
+  }
+}
+
+function applySessionRefreshResult(sessionResult) {
+  if (dialSessionActionPending) return;
+  if (sessionResult.status === "fulfilled") {
+    dialSessionViewState.acceptSession(
+      sessionResult.value?.session ?? null,
+    );
+  } else {
+    dialSessionViewState.acceptError(sessionResult.reason);
+  }
+}
+
+async function performRefreshStatus(requestToken) {
   const nativePlugin = plugin();
   if (!nativePlugin) {
     lastDeviceStatus = null;
+    dialSessionViewState.reset();
     statusTitle.textContent = "请在安卓 App 内使用";
     deviceDescription.textContent =
       "当前页面是外呼终端外壳，设备绑定和外呼服务只在安卓 App 中可用。";
@@ -244,14 +311,36 @@ async function performRefreshStatus() {
     renderPairingAccount("");
     renderPendingRevocation(null);
     showPairingDesktopGuidance(false);
+    renderDialSessionPanel();
     return;
   }
+  const [statusResult, sessionResult] = await Promise.allSettled([
+    nativePlugin.status(),
+    nativePlugin.sessionStatus(),
+  ]);
+  if (!statusRefreshGate.isCurrent(requestToken)) return;
+
+  if (statusResult.status === "rejected") {
+    lastDeviceStatus = null;
+    dialSessionViewState.acceptError(statusResult.reason);
+    renderPairingScanAvailability(null);
+    serviceMessage.textContent = errorMessage(
+      statusResult.reason,
+      "读取设备状态失败。",
+    );
+    renderDialSessionPanel();
+    return;
+  }
+
   try {
-    const status = await nativePlugin.status();
+    const status = statusResult.value;
     lastDeviceStatus = status;
     const pendingRevocation = status.pendingDeviceRevocation;
     renderPendingRevocation(pendingRevocation);
     if (pendingRevocation) {
+      if (!dialSessionActionPending) {
+        dialSessionViewState.reset();
+      }
       statusTitle.textContent = "设备撤销待处理";
       serviceStatus.textContent = "待撤销";
       serviceStatus.dataset.state = "unpaired";
@@ -267,7 +356,15 @@ async function performRefreshStatus() {
       deviceDescription.textContent =
         "本地存储失败，服务器设备撤销仍需处理。请先重试；无法恢复时到电脑后台撤销本设备。";
       renderActiveCall(null);
+      renderDialSessionPanel();
       return;
+    }
+    if (!status.paired) {
+      if (!dialSessionActionPending) {
+        dialSessionViewState.reset();
+      }
+    } else {
+      applySessionRefreshResult(sessionResult);
     }
     renderPairingScanAvailability(status);
     renderPairingAccount(status.paired ? status.accountName : "");
@@ -323,20 +420,81 @@ async function performRefreshStatus() {
           : "设备已绑定，还需要完成电话与通知权限设置。"
       : "请在电脑端生成绑定二维码，再用此手机扫码完成绑定。";
     renderActiveCall(status.activeCall);
+    renderDialSessionPanel();
   } catch (error) {
     lastDeviceStatus = null;
+    dialSessionViewState.acceptError(error);
     renderPairingScanAvailability(null);
     serviceMessage.textContent = errorMessage(error, "读取设备状态失败。");
+    renderDialSessionPanel();
   }
 }
 
 function refreshStatus() {
+  const requestToken = statusRefreshGate.begin();
   const next = refreshStatusChain.then(
-    () => performRefreshStatus(),
-    () => performRefreshStatus(),
+    () => performRefreshStatus(requestToken),
+    () => performRefreshStatus(requestToken),
   );
   refreshStatusChain = next.catch(() => undefined);
   return next;
+}
+
+async function performDialSessionAction(action) {
+  const nativePlugin = plugin();
+  if (!nativePlugin) {
+    serviceMessage.textContent =
+      "请在安卓 LawLink 外呼 App 内控制外呼会话。";
+    return;
+  }
+  if (dialSessionActionPending) return;
+  const button =
+    action === "pause" ? pauseSessionButton : resumeSessionButton;
+  if (
+    !(button instanceof HTMLButtonElement) ||
+    button.hidden ||
+    button.disabled
+  ) {
+    return;
+  }
+
+  dialSessionActionPending = true;
+  statusRefreshGate.invalidate();
+  dialSessionViewState.acceptError(null);
+  renderDialSessionPanel();
+  setBusy(
+    button,
+    true,
+    action === "pause" ? "正在暂停…" : "正在继续…",
+  );
+  serviceMessage.textContent = "";
+  let succeeded = false;
+  try {
+    const response =
+      action === "pause"
+        ? await nativePlugin.pauseSession()
+        : await nativePlugin.resumeSession();
+    const nextSession = dialSessionViewState.acceptSession(
+      response?.session ?? null,
+    );
+    serviceMessage.textContent = nextSession
+      ? action === "pause"
+        ? "已暂停外呼，后续不再下发新号码；当前系统电话不会被自动挂断。"
+        : "已继续外呼，恢复下发下一条；当前系统电话不会被自动挂断。"
+      : "服务器当前没有进行中的外呼会话。";
+    succeeded = true;
+  } catch (error) {
+    dialSessionViewState.acceptError(error);
+    serviceMessage.textContent =
+      `${dialSessionActionErrorMessage(error, action)} 服务器状态未改变，界面保留上次状态。`;
+  } finally {
+    dialSessionActionPending = false;
+    setBusy(button, false);
+    renderDialSessionPanel();
+  }
+  if (succeeded) {
+    await refreshStatus();
+  }
 }
 
 function showPairingScanMessage(message) {
@@ -647,17 +805,25 @@ stopButton?.addEventListener("click", async () => {
     serviceMessage.textContent = "当前没有可停止的安卓外呼服务。";
     return;
   }
-  setBusy(stopButton, true, "正在暂停…");
+  setBusy(stopButton, true, "正在停止…");
   serviceMessage.textContent = "";
   try {
     await nativePlugin.stop();
     serviceMessage.textContent = "后台服务已停止，当前系统电话不会被强制挂断。";
     await refreshStatus();
   } catch (error) {
-    serviceMessage.textContent = errorMessage(error, "外呼服务暂停失败。");
+    serviceMessage.textContent = errorMessage(error, "外呼服务停止失败。");
   } finally {
     setBusy(stopButton, false);
   }
+});
+
+pauseSessionButton?.addEventListener("click", () => {
+  void performDialSessionAction("pause");
+});
+
+resumeSessionButton?.addEventListener("click", () => {
+  void performDialSessionAction("resume");
 });
 
 unpairButton?.addEventListener("click", async () => {
