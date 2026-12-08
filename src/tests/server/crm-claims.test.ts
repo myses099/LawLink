@@ -117,8 +117,8 @@ describe("公海领取服务", () => {
     mocks.tx.leadPoolRule.findUnique.mockResolvedValue({
       version: 3,
       firstFollowUpHours: 24,
-      maxActiveLeads: 300,
-      dailySelfClaimLimit: 50,
+      maxActiveLeads: 3000,
+      dailySelfClaimLimit: 1000,
       claimCooldownHours: 24,
       maxFutureFollowUpDays: 30,
     });
@@ -218,20 +218,20 @@ describe("公海领取服务", () => {
   });
 
   it("达到今日自行领取上限时拒绝领取", async () => {
-    mocks.tx.salesLeadOwnershipEvent.count.mockResolvedValue(50);
+    mocks.tx.salesLeadOwnershipEvent.count.mockResolvedValue(1000);
 
     await expect(
       claimSalesLead({ salesLeadId: LEAD_ID, operationId: OPERATION_ID }),
-    ).rejects.toThrow("每日上限为 50 个");
+    ).rejects.toThrow("每日上限为 1000 个");
     expect(mocks.tx.salesLead.updateMany).not.toHaveBeenCalled();
   });
 
   it("达到单人持有上限时拒绝领取", async () => {
-    mocks.tx.salesLead.count.mockResolvedValue(300);
+    mocks.tx.salesLead.count.mockResolvedValue(3000);
 
     await expect(
       claimSalesLead({ salesLeadId: LEAD_ID, operationId: OPERATION_ID }),
-    ).rejects.toThrow("单人在跟上限为 300 个");
+    ).rejects.toThrow("单人在跟上限为 3000 个");
     expect(mocks.tx.salesLead.updateMany).not.toHaveBeenCalled();
   });
 

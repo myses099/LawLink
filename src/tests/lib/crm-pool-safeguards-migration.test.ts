@@ -18,7 +18,7 @@ describe("公海保护规则迁移", () => {
   it("Prisma 字段默认值与已确认规则一致", () => {
     expect(field("maxActiveLeads")).toMatchObject({
       isRequired: false,
-      default: 300,
+      default: 3000,
     });
     expect(field("maxOwnershipDays")).toMatchObject({
       isRequired: false,
@@ -26,7 +26,7 @@ describe("公海保护规则迁移", () => {
     });
     expect(field("dailySelfClaimLimit")).toMatchObject({
       isRequired: false,
-      default: 50,
+      default: 1000,
     });
     expect(field("claimCooldownHours")).toMatchObject({
       isRequired: true,

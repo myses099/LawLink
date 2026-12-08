@@ -71,9 +71,9 @@ function rule(overrides: Record<string, unknown> = {}) {
     warningDays: 7,
     graceDays: 3,
     firstFollowUpHours: 24,
-    maxActiveLeads: 300,
+    maxActiveLeads: 3000,
     maxOwnershipDays: 60,
-    dailySelfClaimLimit: 50,
+    dailySelfClaimLimit: 1000,
     claimCooldownHours: 24,
     maxFutureFollowUpDays: 30,
     timezone: "Asia/Shanghai",
@@ -144,6 +144,32 @@ describe("公海规则输入", () => {
         firstFollowUpHours: 721,
         claimCooldownHours: 24,
         maxFutureFollowUpDays: 30,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("允许单人持有 3000 家，拒绝超过 3000", () => {
+    const base = {
+      version: 1,
+      enabled: true,
+      warningDays: 7,
+      graceDays: 3,
+      firstFollowUpHours: 24,
+      maxOwnershipDays: 60,
+      dailySelfClaimLimit: 1000,
+      claimCooldownHours: 24,
+      maxFutureFollowUpDays: 30,
+    };
+    expect(
+      leadPoolRuleSchema.safeParse({
+        ...base,
+        maxActiveLeads: 3000,
+      }).success,
+    ).toBe(true);
+    expect(
+      leadPoolRuleSchema.safeParse({
+        ...base,
+        maxActiveLeads: 3001,
       }).success,
     ).toBe(false);
   });
@@ -241,9 +267,9 @@ describe("公海规则服务端行为", () => {
             warningDays: 7,
             graceDays: 3,
             firstFollowUpHours: 24,
-            maxActiveLeads: 300,
+            maxActiveLeads: 3000,
             maxOwnershipDays: 60,
-            dailySelfClaimLimit: 50,
+            dailySelfClaimLimit: 1000,
             claimCooldownHours: 24,
             maxFutureFollowUpDays: 30,
           },

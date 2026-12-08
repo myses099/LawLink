@@ -545,7 +545,7 @@ describe("外呼结果映射", () => {
           version: 1,
           firstFollowUpHours: 24,
           maxActiveLeads: 1,
-          dailySelfClaimLimit: 50,
+          dailySelfClaimLimit: 1000,
           claimCooldownHours: 24,
           maxFutureFollowUpDays: 30,
         }),

@@ -120,7 +120,8 @@ describe.skipIf(postgresConfig.mode !== "run")(
           '20261203140000_client_crm_mobile_pool',
           '20261203150000_client_crm_invariants',
           '20261208140000_crm_dial_sweep_round',
-          '20261208141000_crm_pool_safeguards'
+          '20261208141000_crm_pool_safeguards',
+          '20261208150000_crm_pool_capacity_3000'
         )
       `;
       expect(migrations.map((item) => item.migration_name).sort()).toEqual([
@@ -128,6 +129,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
         "20261203150000_client_crm_invariants",
         "20261208140000_crm_dial_sweep_round",
         "20261208141000_crm_pool_safeguards",
+        "20261208150000_crm_pool_capacity_3000",
       ]);
       expect(
         migrations.every((item) => item.finished_at !== null),
@@ -141,9 +143,9 @@ describe.skipIf(postgresConfig.mode !== "run")(
         warningDays: 7,
         graceDays: 3,
         firstFollowUpHours: 24,
-        maxActiveLeads: 300,
+        maxActiveLeads: 3000,
         maxOwnershipDays: 60,
-        dailySelfClaimLimit: 50,
+        dailySelfClaimLimit: 1000,
         claimCooldownHours: 24,
         maxFutureFollowUpDays: 30,
         timezone: "Asia/Shanghai",
@@ -279,7 +281,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
           ],
           [
             "maxActiveLeads",
-            1001,
+            3001,
             "LeadPoolRule_max_active_leads_range",
           ],
           [

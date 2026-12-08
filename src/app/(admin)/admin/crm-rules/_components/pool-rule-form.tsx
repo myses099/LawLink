@@ -208,7 +208,7 @@ export function PoolRuleForm({ initial }: { initial: PoolRuleInitial }) {
             <input
               type="number"
               min={1}
-              max={1000}
+              max={3000}
               value={maxActiveLeads}
               onChange={(event) => setMaxActiveLeads(event.target.value)}
               placeholder="不限制"

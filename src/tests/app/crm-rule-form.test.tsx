@@ -19,9 +19,9 @@ const INITIAL = {
   warningDays: 7,
   graceDays: 3,
   firstFollowUpHours: 24,
-  maxActiveLeads: null,
+  maxActiveLeads: 3000,
   maxOwnershipDays: 60,
-  dailySelfClaimLimit: 50,
+  dailySelfClaimLimit: 1000,
   claimCooldownHours: 24,
   maxFutureFollowUpDays: 30,
 };

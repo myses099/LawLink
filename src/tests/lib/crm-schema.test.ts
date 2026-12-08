@@ -385,9 +385,9 @@ describe("CRM Prisma 契约", () => {
       ["LeadPoolRule", "warningDays", 7],
       ["LeadPoolRule", "graceDays", 3],
       ["LeadPoolRule", "firstFollowUpHours", 24],
-      ["LeadPoolRule", "maxActiveLeads", 300],
+      ["LeadPoolRule", "maxActiveLeads", 3000],
       ["LeadPoolRule", "maxOwnershipDays", 60],
-      ["LeadPoolRule", "dailySelfClaimLimit", 50],
+      ["LeadPoolRule", "dailySelfClaimLimit", 1000],
       ["LeadPoolRule", "claimCooldownHours", 24],
       ["LeadPoolRule", "maxFutureFollowUpDays", 30],
       ["LeadPoolRule", "timezone", "Asia/Shanghai"],
@@ -405,7 +405,7 @@ describe("CRM Prisma 契约", () => {
     });
     expect(field("LeadPoolRule", "dailySelfClaimLimit")).toMatchObject({
       isRequired: false,
-      default: 50,
+      default: 1000,
     });
     expect(field("SalesLead", "ownerId")).toMatchObject({
       isRequired: false,
