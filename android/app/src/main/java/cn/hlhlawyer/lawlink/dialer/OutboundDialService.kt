@@ -293,6 +293,7 @@ class OutboundDialService : Service() {
             credentials = credentials,
             command = command,
             startedAtMillis = startedAtMillis,
+            failWhenDialerDoesNotOpen = true,
         )
     }
 
@@ -309,6 +310,7 @@ class OutboundDialService : Service() {
             credentials = credentials,
             command = command,
             startedAtMillis = startedAtMillis,
+            failWhenDialerDoesNotOpen = false,
         )
     }
 
@@ -317,27 +319,46 @@ class OutboundDialService : Service() {
         credentials: DeviceCredentials,
         command: DialCommand,
         startedAtMillis: Long,
+        failWhenDialerDoesNotOpen: Boolean,
     ) {
         var observedActive = false
-        val waitDeadline =
-            SystemClock.elapsedRealtime() + CALL_START_TIMEOUT_MS
-        while (
-            running.get() &&
-            SystemClock.elapsedRealtime() < waitDeadline
-        ) {
+        val waitStartedAtElapsed = SystemClock.elapsedRealtime()
+        while (running.get()) {
             val state = runCatching {
                 telephonyManager.callState
             }.getOrDefault(TelephonyManager.CALL_STATE_IDLE)
-            if (state != TelephonyManager.CALL_STATE_IDLE) {
-                observedActive = true
-                DialerRuntimeState.update(
-                    commandId = command.id,
-                    phase = "IN_CALL",
-                    message = "电话已接管，正在等待挂断",
-                    startedAtMillis = startedAtMillis,
-                )
-                updateNotification("电话已接管，正在等待挂断")
-                break
+            val decision = CallStartPolicy.evaluate(
+                isIdle = state == TelephonyManager.CALL_STATE_IDLE,
+                elapsedMillis = (
+                    SystemClock.elapsedRealtime() -
+                        waitStartedAtElapsed
+                    ).coerceAtLeast(0L),
+            )
+            when (decision) {
+                CallStartDecision.Active -> {
+                    observedActive = true
+                    DialerRuntimeState.update(
+                        commandId = command.id,
+                        phase = "IN_CALL",
+                        message = "电话已接管，正在等待挂断",
+                        startedAtMillis = startedAtMillis,
+                    )
+                    updateNotification("电话已接管，正在等待挂断")
+                    break
+                }
+                is CallStartDecision.Timeout -> {
+                    if (failWhenDialerDoesNotOpen) {
+                        failSystemDialerNotOpened(
+                            api = api,
+                            credentials = credentials,
+                            command = command,
+                            timeout = decision,
+                        )
+                        return
+                    }
+                    break
+                }
+                CallStartDecision.Wait -> Unit
             }
             sleepInterruptibly(500L)
         }
@@ -426,6 +447,29 @@ class OutboundDialService : Service() {
                 else -> "通话结果待确认"
             },
         )
+    }
+
+    private fun failSystemDialerNotOpened(
+        api: DialerApi,
+        credentials: DeviceCredentials,
+        command: DialCommand,
+        timeout: CallStartDecision.Timeout,
+    ) {
+        completeWithRetry(
+            api = api,
+            credentials = credentials,
+            commandId = command.id,
+            technicalResult = timeout.technicalResult,
+            startedAt = null,
+            endedAt = isoNow(),
+            durationSeconds = timeout.durationSeconds,
+            failureCode = timeout.failureCode,
+        )
+        DialerRuntimeState.failed(
+            command.id,
+            timeout.message,
+        )
+        updateNotification(timeout.message)
     }
 
     private fun waitForCallLogMatch(
@@ -918,7 +962,6 @@ class OutboundDialService : Service() {
         private const val CHANNEL_ID = "lawlink_outbound_calls"
         private const val NOTIFICATION_ID = 1701
         private const val HEARTBEAT_INTERVAL_MS = 20_000L
-        private const val CALL_START_TIMEOUT_MS = 25_000L
         private const val CALL_LOG_LOOKUP_ATTEMPTS = 6
         private val CHINA_MOBILE_PATTERN =
             Regex("^1[3-9]\\d{9}$")
