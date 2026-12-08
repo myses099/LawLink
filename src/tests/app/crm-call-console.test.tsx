@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -327,14 +329,11 @@ describe("电脑端自动外呼控制台", () => {
   });
 
   it("生成设备绑定二维码且不显示短码或二维码载荷明文", async () => {
-    const payload =
-      "lawlink-pair:v1:ABCD2345EFGH6789JKLMNPQR";
     const dataUrl = "data:image/png;base64,QR_TEST_IMAGE";
     mocks.createDialDevicePairingCodeAction.mockResolvedValue({
-      qrPayload: payload,
+      qrDataUrl: dataUrl,
       expiresAt: new Date("2026-12-08T10:05:00.000Z"),
     });
-    mocks.qrCodeToDataURL.mockResolvedValue(dataUrl);
     render(
       <CallConsole canWrite devices={[]} session={null} call={null} />,
     );
@@ -345,19 +344,32 @@ describe("电脑端自动外呼控制台", () => {
     );
 
     await waitFor(() =>
-      expect(mocks.qrCodeToDataURL).toHaveBeenCalledWith(
-        payload,
-        expect.any(Object),
-      ),
+      expect(
+        mocks.createDialDevicePairingCodeAction,
+      ).toHaveBeenCalledTimes(1),
     );
     const image = await screen.findByRole("img", {
       name: "设备绑定二维码",
     });
     expect(image).toHaveAttribute("src", dataUrl);
-    expect(screen.queryByText(payload)).not.toBeInTheDocument();
+    expect(mocks.qrCodeToDataURL).not.toHaveBeenCalled();
     expect(
-      screen.queryByText("ABCD2345EFGH6789JKLMNPQR"),
+      screen.queryByText(/lawlink-pair:v1:/),
     ).not.toBeInTheDocument();
+  });
+
+  it("设备配对客户端组件不直接依赖 qrcode 或二维码明文载荷", () => {
+    const source = readFileSync(
+      path.join(
+        process.cwd(),
+        "src/app/(app)/crm/call-console/_components/device-pairing.tsx",
+      ),
+      "utf8",
+    );
+
+    expect(source).not.toContain('from "qrcode"');
+    expect(source).not.toContain("toDataURL");
+    expect(source).not.toContain("qrPayload");
   });
 
   it("撤销设备先使用统一确认框，确认后再调用服务", async () => {

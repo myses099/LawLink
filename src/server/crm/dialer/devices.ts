@@ -440,10 +440,11 @@ function toPublicDevice(
 }
 
 function resolveDialPairingToken(value: string) {
-  if (value.trim().startsWith(DIAL_PAIRING_QR_FAMILY_PREFIX)) {
-    return parseDialPairingQrPayload(value);
+  const normalizedValue = value.trim();
+  if (normalizedValue.startsWith(DIAL_PAIRING_QR_FAMILY_PREFIX)) {
+    return parseDialPairingQrPayload(normalizedValue);
   }
-  return normalizeDialPairingCode(value);
+  return normalizeDialPairingCode(normalizedValue);
 }
 
 export async function exchangeDialDevicePairingCode(

@@ -290,7 +290,7 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
     const pairing = await pairingCode(next.id, "rebind");
 
     const result = await exchange({
-      code: pairingToken(pairing),
+      code: pairing.qrPayload,
       deviceName: "重新绑定手机",
       fingerprintHash,
     });

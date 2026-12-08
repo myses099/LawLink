@@ -10,7 +10,6 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import QRCode from "qrcode";
 import { confirmDialog } from "@/components/patterns/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { ActionError, actionErrorMessage } from "@/lib/action-error";
@@ -50,16 +49,8 @@ export function DevicePairing({
       try {
         const result =
           await createDialDevicePairingCodeAction();
-        const qrDataUrl = await QRCode.toDataURL(
-          result.qrPayload,
-          {
-            errorCorrectionLevel: "M",
-            margin: 2,
-            width: 320,
-          },
-        );
         setPairing({
-          qrDataUrl,
+          qrDataUrl: result.qrDataUrl,
           expiresAt: result.expiresAt.toISOString(),
         });
       } catch (caught) {
@@ -200,7 +191,7 @@ export function DevicePairing({
           className="rounded-[10px] border border-[var(--teal-line)] bg-[var(--teal-soft)] p-3"
         >
           <div className="grid gap-3 sm:grid-cols-[240px_minmax(0,1fr)] sm:items-center">
-            {/* eslint-disable-next-line @next/next/no-img-element -- QR data URL is generated in-browser and must not be transformed. */}
+            {/* eslint-disable-next-line @next/next/no-img-element -- Server-generated QR data URL must not be transformed. */}
             <img
               src={pairing.qrDataUrl}
               alt="设备绑定二维码"

@@ -1,5 +1,6 @@
 "use server";
 
+import QRCode from "qrcode";
 import { z } from "zod/v3";
 import { requireCrmSession } from "@/lib/crm/session";
 import { prisma } from "@/lib/prisma";
@@ -27,8 +28,16 @@ export async function createDialDevicePairingCodeAction() {
   const pairing = await createDialDevicePairingCode(prisma, {
     userId: session.user.id,
   });
+  const qrDataUrl = await QRCode.toDataURL(
+    pairing.qrPayload,
+    {
+      errorCorrectionLevel: "M",
+      margin: 2,
+      width: 320,
+    },
+  );
   return {
-    qrPayload: pairing.qrPayload,
+    qrDataUrl,
     expiresAt: pairing.expiresAt,
   };
 }

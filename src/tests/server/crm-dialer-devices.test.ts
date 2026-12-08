@@ -22,10 +22,17 @@ const database = vi.hoisted(() => ({
 const crmSession = vi.hoisted(() => ({
   requireCrmSession: vi.fn(),
 }));
+const qrCode = vi.hoisted(() => ({
+  toDataURL: vi.fn(),
+}));
 
 vi.mock("@/lib/prisma", () => ({ prisma: database }));
 vi.mock("@/lib/crm/session", () => ({
   requireCrmSession: crmSession.requireCrmSession,
+}));
+vi.mock("qrcode", () => ({
+  default: { toDataURL: qrCode.toDataURL },
+  toDataURL: qrCode.toDataURL,
 }));
 
 import {
@@ -280,12 +287,14 @@ describe("外呼设备配对与鉴权", () => {
     ).not.toContain(PAIRING_TOKEN);
   });
 
-  it("销售端配对 action 只返回不透明二维码载荷", async () => {
+  it("销售端配对 action 在服务端生成二维码 data URL", async () => {
+    const qrDataUrl = "data:image/png;base64,dGVzdC1xcg==";
     crmSession.requireCrmSession.mockResolvedValue({
       session: { user: { id: "user-a" } },
       scope: "OWN",
     });
     database.crmOperationReceipt.create.mockResolvedValue({ id: "pair-1" });
+    qrCode.toDataURL.mockResolvedValue(qrDataUrl);
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(NOW);
 
@@ -294,21 +303,29 @@ describe("外呼设备配对与鉴权", () => {
 
       expect(Object.keys(result).sort()).toEqual([
         "expiresAt",
-        "qrPayload",
+        "qrDataUrl",
       ]);
-      expect(result.qrPayload).toMatch(
-        /^lawlink-pair:v1:[A-Z0-9]{24}$/,
-      );
+      expect(result.qrDataUrl).toBe(qrDataUrl);
       expect(result.expiresAt).toEqual(
         new Date(NOW.getTime() + PAIRING_CODE_TTL_MS),
       );
+      expect(qrCode.toDataURL).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /^lawlink-pair:v1:[A-Z0-9]{24}$/,
+        ),
+        expect.any(Object),
+      );
+      const encodedPayload = qrCode.toDataURL.mock
+        .calls[0]?.[0] as string;
+      const encodedToken =
+        parseDialPairingQrPayload(encodedPayload);
+      expect(encodedToken).toMatch(/^[A-Z0-9]{24}$/);
       const serializedResult = JSON.stringify(result);
       expect(serializedResult).not.toContain("lawlink.hlhlawyer.cn");
+      expect(serializedResult).not.toContain(DIAL_PAIRING_QR_PREFIX);
       expect(serializedResult).not.toContain("user-a");
       expect(serializedResult).not.toContain(
-        hashDialDevicePairingCode(
-          parseDialPairingQrPayload(result.qrPayload),
-        ),
+        hashDialDevicePairingCode(encodedToken),
       );
     } finally {
       vi.useRealTimers();
@@ -374,7 +391,7 @@ describe("外呼设备配对与鉴权", () => {
     );
   });
 
-  it("兑换接受完整二维码载荷并只哈希解析出的令牌", async () => {
+  it("兑换会统一 trim 完整二维码载荷并只哈希解析出的令牌", async () => {
     database.crmOperationReceipt.findFirst.mockResolvedValue(
       pendingPairing("user-a", PAIRING_TOKEN),
     );
@@ -388,7 +405,8 @@ describe("外呼设备配对与鉴权", () => {
     database.crmOperationReceipt.update.mockResolvedValue({ id: "pair-1" });
 
     const result = await exchangePairing({
-      code: buildDialPairingQrPayload(PAIRING_TOKEN),
+      code: `  ${buildDialPairingQrPayload(PAIRING_TOKEN)}
+`,
       deviceName: "扫码手机",
       platform: "ANDROID",
       fingerprintHash: FINGERPRINT_A,
