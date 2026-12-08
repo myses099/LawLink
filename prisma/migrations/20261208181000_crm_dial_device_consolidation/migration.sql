@@ -16,7 +16,12 @@ FROM (
     ROW_NUMBER() OVER (
       PARTITION BY "userId"
       ORDER BY
-        "online" DESC NULLS LAST,
+        (
+          "lastHeartbeatAt" IS NOT NULL
+          AND "lastHeartbeatAt"
+            >= CURRENT_TIMESTAMP - INTERVAL '90 seconds'
+          AND "lastHeartbeatAt" <= CURRENT_TIMESTAMP
+        ) DESC,
         "lastHeartbeatAt" DESC NULLS LAST,
         CASE
           WHEN "appVersion" ~ '^[0-9]+(\.[0-9]+)*$'

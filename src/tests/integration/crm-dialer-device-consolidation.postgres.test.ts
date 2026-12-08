@@ -237,10 +237,11 @@ describe.skipIf(!configuredUrl)(
       await prisma?.$disconnect();
     });
 
-    it("保留在线设备并对其余设备执行完整的撤销状态收尾", async () => {
+    it("按有效在线保留最近心跳设备并对其余设备执行完整的撤销状态收尾", async () => {
       await withRolledBackTransaction(async (tx) => {
         await dropActiveIndexes(tx);
         const runId = randomUUID();
+        const heartbeatNow = Date.now();
         const user = await createUser(tx, "state");
         const client = await tx.client.create({
           data: {
@@ -265,8 +266,8 @@ describe.skipIf(!configuredUrl)(
               name: "在线保留设备",
               tokenHash: hash(`state-online-${runId}`),
               fingerprintHash: hash(`state-online-fp-${runId}`),
-              online: true,
-              lastHeartbeatAt: new Date("2026-01-01T00:00:00.000Z"),
+              online: false,
+              lastHeartbeatAt: new Date(heartbeatNow - 30_000),
               appVersion: "1.0.0",
             },
           }),
@@ -277,8 +278,8 @@ describe.skipIf(!configuredUrl)(
               name: "重复设备甲",
               tokenHash: hash(`state-first-${runId}`),
               fingerprintHash: hash(`state-first-fp-${runId}`),
-              online: false,
-              lastHeartbeatAt: new Date("2026-04-01T00:00:00.000Z"),
+              online: true,
+              lastHeartbeatAt: new Date(heartbeatNow - 120_000),
               appVersion: "1.3.0",
             },
           }),

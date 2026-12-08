@@ -544,8 +544,13 @@ describe("电脑控制安卓外呼 Prisma 迁移契约", () => {
       `FROM "CrmDialDevice" WHERE "revokedAt" IS NULL`,
     );
 
+    const effectiveOnline =
+      `"lastHeartbeatAt" IS NOT NULL AND "lastHeartbeatAt" >= CURRENT_TIMESTAMP - INTERVAL '90 seconds' AND "lastHeartbeatAt" <= CURRENT_TIMESTAMP`;
+    expect(sql).toContain(effectiveOnline);
+    expect(sql).not.toContain(`"online" DESC`);
+
     const orderedFragments = [
-      `"online" DESC NULLS LAST`,
+      effectiveOnline,
       `"lastHeartbeatAt" DESC NULLS LAST`,
       `WHEN "appVersion" ~ '^[0-9]+(\\.[0-9]+)*$'`,
       `regexp_split_to_array(`,
