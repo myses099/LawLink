@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { randomUUID } from "node:crypto";
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 import {
   afterAll,
   beforeAll,
@@ -14,6 +14,7 @@ import {
   hashDialDevicePairingCode,
   hashDialDeviceToken,
 } from "@/server/crm/dialer/devices";
+import { DIALER_STATE_LOCK_KEY } from "@/server/crm/dialer/locks";
 
 const configuredUrl =
   process.env.CRM_DIALER_TEST_DATABASE_URL?.trim() ?? "";
@@ -124,6 +125,14 @@ function exchange(input: {
   code: string;
   deviceName: string;
   fingerprintHash?: string;
+  pairingBudget?: {
+    totalMs?: number;
+    maxWaitMs?: number;
+    transactionTimeoutMs?: number;
+    minTransactionMs?: number;
+    safetyMs?: number;
+    clock?: () => number;
+  };
 }, db: PrismaClient = prisma) {
   return exchangeDialDevicePairingCode(db, {
     code: input.code,
@@ -132,6 +141,7 @@ function exchange(input: {
     fingerprintHash: input.fingerprintHash,
     now: NOW,
     generateToken: () => `token-${randomUUID()}-${randomUUID()}`,
+    pairingBudget: input.pairingBudget,
   } as never);
 }
 
@@ -453,6 +463,108 @@ describe.skipIf(!configuredUrl)("外呼设备唯一绑定", () => {
       await Promise.all([
         firstClient.$disconnect(),
         secondClient.$disconnect(),
+      ]);
+    }
+  });
+
+  it("advisory lock 超时在短预算内失败且释放后同一码可成功", async () => {
+    const actor = await createActor("advisory-timeout");
+    const fingerprintHash = fingerprint("7");
+    const pairing = await pairingCode(actor.id, "lock-timeout");
+    const holder = newPrismaClient();
+    const contender = newPrismaClient();
+    let releaseLock: () => void = () => undefined;
+    let markLocked: () => void = () => undefined;
+    const lockHeld = new Promise<void>((resolve) => {
+      markLocked = resolve;
+    });
+    const holdUntil = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+
+    try {
+      const holderTransaction = holder.$transaction(
+        async (tx) => {
+          await tx.$executeRaw(
+            Prisma.sql`
+              SELECT pg_advisory_xact_lock(
+                hashtextextended(${DIALER_STATE_LOCK_KEY}, 0)
+              )
+            `,
+          );
+          markLocked();
+          await holdUntil;
+        },
+        { maxWait: 5_000, timeout: 10_000 },
+      );
+      await lockHeld;
+
+      const startedAt = Date.now();
+      await expect(
+        exchange(
+          {
+            code: pairing.code,
+            deviceName: "锁超时手机",
+            fingerprintHash,
+            pairingBudget: {
+              totalMs: 1_200,
+              maxWaitMs: 100,
+              transactionTimeoutMs: 300,
+              minTransactionMs: 100,
+              safetyMs: 50,
+            },
+          },
+          contender,
+        ),
+      ).rejects.toMatchObject({
+        code: "SERVICE_BUSY",
+        status: 503,
+        retryable: true,
+      });
+      const elapsedMs = Date.now() - startedAt;
+      process.stderr.write(
+        `DIALER_ADVISORY_LOCK_TIMEOUT_ELAPSED_MS=${elapsedMs}\n`,
+      );
+      expect(elapsedMs).toBeGreaterThanOrEqual(600);
+      expect(elapsedMs).toBeLessThan(1_800);
+      await expect(receiptStatus(pairing.code)).resolves.toMatchObject({
+        status: "PENDING",
+        resultJson: null,
+      });
+      expect(
+        await prisma.crmDialDevice.count({
+          where: { userId: actor.id },
+        }),
+      ).toBe(0);
+
+      releaseLock();
+      await holderTransaction;
+
+      const retried = await exchange(
+        {
+          code: pairing.code,
+          deviceName: "锁释放后重试手机",
+          fingerprintHash,
+          pairingBudget: {
+            totalMs: 1_200,
+            maxWaitMs: 100,
+            transactionTimeoutMs: 300,
+            minTransactionMs: 100,
+            safetyMs: 50,
+          },
+        },
+        contender,
+      );
+      expect(retried.device.userId).toBe(actor.id);
+      await expect(receiptStatus(pairing.code)).resolves.toMatchObject({
+        status: "SUCCESS",
+        resultJson: { deviceId: retried.device.id },
+      });
+    } finally {
+      releaseLock();
+      await Promise.all([
+        holder.$disconnect(),
+        contender.$disconnect(),
       ]);
     }
   });

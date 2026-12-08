@@ -11,7 +11,10 @@ import {
   invalidDeviceError,
   type DialerDeviceBindingErrorCode,
 } from "./errors";
-import { lockDialerStateTx } from "./locks";
+import {
+  lockDialerStateTx,
+  setDialerTransactionLockTimeoutTx,
+} from "./locks";
 import {
   crmScopeFor,
   validGrants,
@@ -114,20 +117,61 @@ function assertDialDeviceFingerprint(
 }
 
 function isPairingTransactionRetry(error: unknown) {
-  const code =
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error
-      ? String(error.code)
-      : null;
-  if (code && PAIR_TRANSACTION_RETRY_CODES.has(code)) {
+  const codes = new Set<string>();
+  const messages: string[] = [];
+  const queue: Array<{ value: unknown; depth: number }> = [
+    { value: error, depth: 0 },
+  ];
+  const seen = new Set<object>();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || current.depth > 5) continue;
+    const { value, depth } = current;
+    if (typeof value === "string") {
+      messages.push(value);
+      continue;
+    }
+    if (typeof value !== "object" || value === null) continue;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    const record = value as Record<string, unknown>;
+    for (const key of ["code", "errorCode", "sqlState"]) {
+      const signal = record[key];
+      if (
+        typeof signal === "string" ||
+        typeof signal === "number"
+      ) {
+        codes.add(String(signal));
+      }
+    }
+    for (const key of ["message", "detail"]) {
+      const signal = record[key];
+      if (typeof signal === "string") messages.push(signal);
+    }
+    for (const key of [
+      "meta",
+      "cause",
+      "originalError",
+      "error",
+      "innerError",
+    ]) {
+      const nested = record[key];
+      if (nested !== undefined) {
+        queue.push({ value: nested, depth: depth + 1 });
+      }
+    }
+  }
+  if (
+    [...codes].some((code) =>
+      PAIR_TRANSACTION_RETRY_CODES.has(code),
+    )
+  ) {
     return true;
   }
-  const message =
-    error instanceof Error ? error.message : String(error);
-  return (
-    /Code:\s*`?55P03`?/i.test(message) ||
-    /lock timeout|could not obtain lock/i.test(message)
+  return messages.some(
+    (message) =>
+      /Code:\s*`?55P03`?/i.test(message) ||
+      /lock timeout|could not obtain lock/i.test(message),
   );
 }
 
@@ -415,6 +459,10 @@ export async function exchangeDialDevicePairingCode(
     try {
       return await prisma.$transaction(
         async (tx) => {
+          await setDialerTransactionLockTimeoutTx(
+            tx,
+            attemptBudget.timeout,
+          );
           await lockDialerStateTx(tx);
           const pairing = await requirePendingPairing(tx, {
             normalizedCode,

@@ -107,6 +107,46 @@ function p2028() {
   );
 }
 
+function p2010LockTimeout() {
+  return new Prisma.PrismaClientKnownRequestError(
+    "Raw query failed. Code: `P2010`",
+    {
+      code: "P2010",
+      clientVersion: "5.22.0",
+      meta: {
+        code: "55P03",
+        message:
+          "ERROR: canceling statement due to lock timeout",
+      },
+    },
+  );
+}
+
+function executeSql(call: unknown) {
+  const sql = call as
+    | {
+        strings?: readonly string[];
+        values?: readonly unknown[];
+      }
+    | undefined;
+  return {
+    text: sql?.strings?.join("?") ?? "",
+    values: sql?.values ?? [],
+  };
+}
+
+function isSetLockTimeoutCall(call: unknown) {
+  return /set_config\s*\(\s*'lock_timeout'/.test(
+    executeSql(call).text,
+  );
+}
+
+function isAdvisoryLockCall(call: unknown) {
+  return executeSql(call).text.includes(
+    "pg_advisory_xact_lock",
+  );
+}
+
 function deviceRow(overrides: Record<string, unknown> = {}) {
   return {
     id: "device-a",
@@ -215,8 +255,11 @@ describe("外呼设备配对与鉴权", () => {
     ).toBeLessThan(
       database.$executeRaw.mock.invocationCallOrder[0],
     );
+    const executeCalls = database.$executeRaw.mock.calls;
+    expect(isSetLockTimeoutCall(executeCalls[0]?.[0])).toBe(true);
+    expect(isAdvisoryLockCall(executeCalls[1]?.[0])).toBe(true);
     expect(
-      database.$executeRaw.mock.invocationCallOrder[0],
+      database.$executeRaw.mock.invocationCallOrder[1],
     ).toBeLessThan(
       database.crmOperationReceipt.findFirst.mock
         .invocationCallOrder[1],
@@ -406,7 +449,7 @@ describe("外呼设备配对与鉴权", () => {
         database.crmOperationReceipt.update,
       ).not.toHaveBeenCalled();
       expect(database.$transaction).toHaveBeenCalledTimes(2);
-      expect(database.$executeRaw).toHaveBeenCalledTimes(2);
+      expect(database.$executeRaw).toHaveBeenCalledTimes(4);
       expect(database.crmDialDevice.create).toHaveBeenCalledTimes(1);
     },
   );
@@ -459,7 +502,7 @@ describe("外呼设备配对与鉴权", () => {
       expect.any(Function),
       { maxWait: 500, timeout: 3_500 },
     );
-    expect(database.$executeRaw).toHaveBeenCalledTimes(2);
+    expect(database.$executeRaw).toHaveBeenCalledTimes(4);
     expect(database.crmDialDevice.create).toHaveBeenCalledTimes(2);
     expect(database.crmOperationReceipt.update).toHaveBeenCalledTimes(1);
     expect(database.crmOperationReceipt.update).toHaveBeenCalledWith({
@@ -496,7 +539,7 @@ describe("外呼设备配对与鉴权", () => {
       retryable: true,
     });
     expect(database.$transaction).toHaveBeenCalledTimes(3);
-    expect(database.$executeRaw).toHaveBeenCalledTimes(3);
+    expect(database.$executeRaw).toHaveBeenCalledTimes(6);
     expect(database.crmOperationReceipt.update).not.toHaveBeenCalled();
   });
 
@@ -510,9 +553,13 @@ describe("外呼设备配对与鉴权", () => {
     database.crmDialDevice.create.mockRejectedValueOnce(
       p2002("CrmDialDevice_fingerprint_active_key"),
     );
-    database.$executeRaw
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValue(p2028());
+    let advisoryLockAttempts = 0;
+    database.$executeRaw.mockImplementation(async (sql) => {
+      if (isSetLockTimeoutCall(sql)) return undefined;
+      if (!isAdvisoryLockCall(sql)) return undefined;
+      advisoryLockAttempts += 1;
+      if (advisoryLockAttempts > 1) throw p2028();
+    });
 
     await expect(
       exchangePairing({
@@ -530,6 +577,49 @@ describe("外呼设备配对与鉴权", () => {
     expect(database.crmOperationReceipt.update).not.toHaveBeenCalled();
   });
 
+  it("Prisma P2010 包装的 55P03 也按锁超时重试", async () => {
+    database.crmOperationReceipt.findFirst.mockResolvedValue(
+      pendingPairing(),
+    );
+    database.crmOperationReceipt.updateMany.mockResolvedValue({
+      count: 1,
+    });
+    database.$executeRaw.mockImplementation(async (sql) => {
+      if (isSetLockTimeoutCall(sql)) return undefined;
+      if (isAdvisoryLockCall(sql)) {
+        throw p2010LockTimeout();
+      }
+    });
+
+    await expect(
+      exchangePairing({
+        code: "ABCD2345EFGH",
+        deviceName: "P2010锁超时手机",
+        fingerprintHash: FINGERPRINT_A,
+        now: NOW,
+        generateToken: () => TOKEN,
+        pairingBudget: {
+          totalMs: 2_000,
+          maxWaitMs: 100,
+          transactionTimeoutMs: 300,
+          minTransactionMs: 100,
+          safetyMs: 50,
+          clock: () => 0,
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "SERVICE_BUSY",
+      status: 503,
+      retryable: true,
+    });
+    expect(database.$transaction).toHaveBeenCalledTimes(3);
+    expect(
+      database.$executeRaw.mock.calls.filter((call) =>
+        isAdvisoryLockCall(call[0]),
+      ),
+    ).toHaveLength(3);
+  });
+
   it("多次锁超时按总 deadline 收缩事务预算并提前返回 SERVICE_BUSY", async () => {
     let elapsed = 0;
     const clock = () => elapsed;
@@ -539,7 +629,9 @@ describe("外呼设备配对与鉴权", () => {
     database.crmOperationReceipt.updateMany.mockResolvedValue({
       count: 1,
     });
-    database.$executeRaw.mockImplementation(async () => {
+    database.$executeRaw.mockImplementation(async (sql) => {
+      if (isSetLockTimeoutCall(sql)) return undefined;
+      if (!isAdvisoryLockCall(sql)) return undefined;
       const options = database.$transaction.mock.calls.at(-1)?.[1] as
         | { maxWait: number; timeout: number }
         | undefined;
@@ -580,6 +672,65 @@ describe("外呼设备配对与鉴权", () => {
     );
     expect(elapsed).toBe(6_750);
     expect(elapsed).toBeLessThan(7_000);
+  });
+
+  it("每次事务先设置当前尝试的 lock_timeout，再获取 advisory lock", async () => {
+    let elapsed = 0;
+    const clock = () => elapsed;
+    database.crmOperationReceipt.findFirst.mockResolvedValue(
+      pendingPairing(),
+    );
+    database.crmOperationReceipt.updateMany.mockResolvedValue({
+      count: 1,
+    });
+    database.crmDialDevice.create
+      .mockImplementationOnce(async () => {
+        elapsed += 4_000;
+        throw p2002("CrmDialDevice_fingerprint_active_key");
+      })
+      .mockResolvedValueOnce(
+        deviceRow({
+          userId: "user-a",
+          tokenHash: hashDialDeviceToken(TOKEN),
+        }),
+      );
+    database.crmOperationReceipt.update.mockResolvedValue({
+      id: "pair-1",
+    });
+
+    await expect(
+      exchangePairing({
+        code: "ABCD2345EFGH",
+        deviceName: "锁预算手机",
+        fingerprintHash: FINGERPRINT_A,
+        now: NOW,
+        generateToken: () => TOKEN,
+        pairingBudget: {
+          totalMs: 7_000,
+          clock,
+        },
+      }),
+    ).resolves.toMatchObject({
+      token: TOKEN,
+      device: { userId: "user-a" },
+    });
+
+    const executeCalls = database.$executeRaw.mock.calls;
+    expect(executeCalls).toHaveLength(4);
+    expect(executeSql(executeCalls[0]?.[0])).toMatchObject({
+      text: expect.stringMatching(
+        /set_config\s*\(\s*'lock_timeout'/,
+      ),
+      values: ["3500ms"],
+    });
+    expect(isAdvisoryLockCall(executeCalls[1]?.[0])).toBe(true);
+    expect(executeSql(executeCalls[2]?.[0])).toMatchObject({
+      text: expect.stringMatching(
+        /set_config\s*\(\s*'lock_timeout'/,
+      ),
+      values: ["2250ms"],
+    });
+    expect(isAdvisoryLockCall(executeCalls[3]?.[0])).toBe(true);
   });
 
   it("总预算和事务预算求解器始终保留安全余量", () => {

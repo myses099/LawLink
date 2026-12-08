@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 
-const DIALER_STATE_LOCK_KEY =
+export const DIALER_STATE_LOCK_KEY =
   "lawlink:crm-dialer:state-order:v1";
 
 /**
@@ -14,6 +14,25 @@ export async function lockDialerStateTx(
   await tx.$executeRaw(Prisma.sql`
     SELECT pg_advisory_xact_lock(
       hashtextextended(${DIALER_STATE_LOCK_KEY}, 0)
+    )
+  `);
+}
+
+export async function setDialerTransactionLockTimeoutTx(
+  tx: Prisma.TransactionClient,
+  timeoutMs: number,
+) {
+  if (
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs <= 0
+  ) {
+    throw new Error("数据库锁超时预算无效");
+  }
+  await tx.$executeRaw(Prisma.sql`
+    SELECT set_config(
+      'lock_timeout',
+      ${`${timeoutMs}ms`},
+      true
     )
   `);
 }
