@@ -1,7 +1,6 @@
 const plugin = () => window.Capacitor?.Plugins?.LawLinkDialer;
 const pairButton = document.querySelector("#pair-button");
 const pairInput = document.querySelector("#pairing-code");
-const serverInput = document.querySelector("#server-url");
 const pairMessage = document.querySelector("#pair-message");
 const serviceMessage = document.querySelector("#service-message");
 const statusTitle = document.querySelector("#status-title");
@@ -23,9 +22,6 @@ const callResult = document.querySelector("#call-result");
 const pendingRevocationCard = document.querySelector(
   "#pending-revocation-card",
 );
-const pendingRevocationDeviceId = document.querySelector(
-  "#pending-revocation-device-id",
-);
 const retryPendingRevocationButton = document.querySelector(
   "#retry-pending-revocation-button",
 );
@@ -35,17 +31,11 @@ const retryPendingRevocationMessage = document.querySelector(
 const pairingDesktopGuidance = document.querySelector(
   "#pairing-desktop-guidance",
 );
-const defaultServerUrl = "https://lawlink.hlhlawyer.cn";
 let unpairConfirmationPending = false;
 let unpairConfirmationTimer = 0;
 let pairingInitialized = false;
 let lastActiveCall = null;
-let currentPendingRevocation = null;
 let pairingDesktopGuidancePinned = false;
-
-if (serverInput && !serverInput.value) {
-  serverInput.value = defaultServerUrl;
-}
 
 function resetUnpairConfirmation() {
   window.clearTimeout(unpairConfirmationTimer);
@@ -57,10 +47,6 @@ function resetUnpairConfirmation() {
 
 function normalizeCode(value) {
   return value.trim().toUpperCase().replace(/\s+/g, "");
-}
-
-function normalizeServerUrl(value) {
-  return value.trim().replace(/\/+$/, "");
 }
 
 function errorMessage(error, fallback) {
@@ -85,7 +71,6 @@ function clearPairingDesktopGuidance() {
 }
 
 function renderPendingRevocation(pending) {
-  currentPendingRevocation = pending ?? null;
   if (!pendingRevocationCard) return;
   pendingRevocationCard.hidden = !pending;
   if (!pending) {
@@ -95,8 +80,6 @@ function renderPendingRevocation(pending) {
   }
   pairingDesktopGuidancePinned = true;
   showPairingDesktopGuidance(true);
-  pendingRevocationDeviceId.textContent =
-    pending.deviceId || "设备编号不可用";
 }
 
 function setBusy(button, busy, label) {
@@ -256,9 +239,6 @@ async function refreshStatus() {
             : "基础外呼可用；建议开启后台拨号权限，避免回到电脑端后无法拉起拨号。"
           : "设备已绑定，还需要完成电话与通知权限设置。"
       : "请在电脑端生成一次性配对码，再回到此手机完成绑定。";
-    if (status.serverUrl && !serverInput.value) {
-      serverInput.value = status.serverUrl;
-    }
     renderActiveCall(status.activeCall);
   } catch (error) {
     serviceMessage.textContent = errorMessage(error, "读取设备状态失败。");
@@ -272,18 +252,6 @@ pairInput?.addEventListener("input", () => {
 pairButton?.addEventListener("click", async () => {
   const nativePlugin = plugin();
   const code = normalizeCode(pairInput?.value ?? "");
-  const serverUrl = normalizeServerUrl(serverInput?.value ?? "");
-  let parsedServerUrl = null;
-  try {
-    parsedServerUrl = new URL(serverUrl);
-  } catch {
-    parsedServerUrl = null;
-  }
-  if (parsedServerUrl?.protocol !== "https:") {
-    pairMessage.textContent = "请输入有效的 HTTPS 服务器地址。";
-    serverInput?.focus();
-    return;
-  }
   if (!/^[A-Z0-9]{12}$/.test(code)) {
     pairMessage.textContent = "请输入电脑端生成的 12 位配对码。";
     pairInput?.focus();
@@ -298,7 +266,6 @@ pairButton?.addEventListener("click", async () => {
   pairMessage.textContent = "";
   try {
     const result = await nativePlugin.pair({
-      serverUrl,
       code,
       deviceName: "",
     });
@@ -468,12 +435,8 @@ unpairButton?.addEventListener("click", async () => {
     await refreshStatus();
   } catch (error) {
     if (errorCode(error) === "PENDING_DEVICE_REVOCATION") {
-      const deviceId =
-        error?.data?.deviceId ||
-        currentPendingRevocation?.deviceId ||
-        "当前设备";
       serviceMessage.textContent =
-        `服务器设备撤销仍待处理（${deviceId}）。请使用上方重试按钮；无法恢复时到电脑后台撤销本设备。`;
+        "当前销售账号对应的当前设备仍待服务器撤销。请使用上方重试按钮；无法恢复时到电脑后台撤销本设备。";
       pairingDesktopGuidancePinned = true;
       showPairingDesktopGuidance(true);
       await refreshStatus();

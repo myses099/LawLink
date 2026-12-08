@@ -202,10 +202,6 @@ class DialerBindingRecoveryTest {
                 .PAIRING_LOCAL_STORAGE_FAILED_REVOKE_PENDING,
             DialerPairingCompensationState.snapshot()?.errorCode,
         )
-        assertEquals(
-            "device-a",
-            DialerPairingCompensationState.snapshot()?.deviceId,
-        )
     }
 
     @Test
@@ -262,15 +258,16 @@ class DialerBindingRecoveryTest {
 
         val snapshot = DialerPairingCompensationState.snapshot()
         assertNotNull(snapshot)
-        assertEquals("device-a", snapshot?.deviceId)
         assertTrue(snapshot?.retryable == true)
         assertFalse(snapshot.toString().contains("old-token"))
 
         val statusData = pendingRevocationStatusData(snapshot!!)
-        assertEquals("device-a", statusData.getString("deviceId"))
         assertTrue(statusData.getBoolean("retryable"))
+        assertFalse(statusData.has("serverUrl"))
+        assertFalse(statusData.has("deviceId"))
         assertFalse(statusData.has("token"))
         assertFalse(statusData.toString().contains("old-token"))
+        assertFalse(statusData.toString().contains("device-a"))
     }
 
     @Test
@@ -353,6 +350,43 @@ class DialerBindingRecoveryTest {
     }
 
     @Test
+    fun `pending 重试服务器成功后本地清理异常仍保持门锁`() {
+        val gate = DialerPairingGate()
+        gate.blockForUnbind()
+        DialerPairingCompensationState.recordPending(
+            credentials = credentials,
+            attempts = 3,
+        )
+
+        val result = retryPendingDeviceRevocation(
+            gate = gate,
+            revoke = {},
+            clearIfTokenMatches = {
+                throw DialerSecureStoreException(
+                    DialErrorPolicy.LOCAL_STATE_UNAVAILABLE,
+                    "clear failed",
+                )
+            },
+        )
+
+        assertEquals(
+            PendingRevocationRetryStatus.PENDING,
+            result.status,
+        )
+        assertEquals(
+            DialErrorPolicy.PENDING_DEVICE_REVOCATION,
+            result.errorCode,
+        )
+        assertEquals(
+            DialErrorPolicy.LOCAL_STATE_UNAVAILABLE,
+            result.localErrorCode,
+        )
+        assertTrue(result.retryable)
+        assertNotNull(DialerPairingCompensationState.snapshot())
+        assertTrue(gate.isBlocked())
+    }
+
+    @Test
     fun `pending 重试收到 INVALID_DEVICE 时也按解决处理`() {
         val gate = DialerPairingGate()
         gate.blockForUnbind()
@@ -409,7 +443,7 @@ class DialerBindingRecoveryTest {
     }
 
     @Test
-    fun `pending 时 clearPairing 返回稳定错误和 deviceId`() {
+    fun `pending 时 clearPairing 返回稳定错误但不泄露设备编号`() {
         DialerPairingCompensationState.recordPending(
             credentials = credentials,
             attempts = 3,
@@ -422,8 +456,10 @@ class DialerBindingRecoveryTest {
             DialErrorPolicy.PENDING_DEVICE_REVOCATION,
             failure!!.errorCode,
         )
-        assertEquals("device-a", failure.deviceId)
         assertFalse(failure.retryable)
+        val data = pairingFailureData(failure)
+        assertFalse(data.has("deviceId"))
+        assertFalse(data.toString().contains("device-a"))
     }
 
     @Test
@@ -440,5 +476,39 @@ class DialerBindingRecoveryTest {
             pairingStartFailure(gate, serviceActive = false)
                 ?.errorCode,
         )
+    }
+
+    @Test
+    fun `状态序列化不暴露服务器设备标识或 token`() {
+        DialerPairingCompensationState.recordPending(
+            credentials = credentials,
+            attempts = 4,
+        )
+        val statusData = buildDialerStatusData(
+            DialerStatusDataInput(
+                localStateAvailable = true,
+                localStateErrorCode = null,
+                paired = true,
+                serviceRunning = false,
+                permissionsGranted = true,
+                callLogGranted = true,
+                backgroundDialGranted = true,
+                backgroundActivityGranted = true,
+                pendingDeviceRevocation =
+                    DialerPairingCompensationState.snapshot(),
+            ),
+        )
+
+        assertFalse(statusData.has("serverUrl"))
+        assertFalse(statusData.has("deviceId"))
+        assertFalse(statusData.has("token"))
+        val pending = statusData.getJSONObject(
+            "pendingDeviceRevocation",
+        )
+        assertFalse(pending.has("serverUrl"))
+        assertFalse(pending.has("deviceId"))
+        assertFalse(pending.has("token"))
+        assertTrue(pending.getBoolean("retryable"))
+        assertEquals(4, pending.getInt("attempts"))
     }
 }

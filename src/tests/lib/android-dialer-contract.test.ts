@@ -53,6 +53,7 @@ describe("Android 外呼终端工程契约", () => {
     expect(appGradle).toContain(
       'applicationId "cn.hlhlawyer.lawlink.dialer"',
     );
+    expect(appGradle).toContain("LAWLINK_BASE_URL");
     expect(read("android/gradle.properties")).toContain(
       "android.overridePathCheck=true",
     );
@@ -207,6 +208,8 @@ describe("Android 外呼终端工程契约", () => {
     );
     expect(plugin).toContain("fun retryPendingRevocation");
     expect(plugin).toContain("PENDING_DEVICE_REVOCATION");
+    expect(plugin).toContain("BuildConfig.LAWLINK_BASE_URL");
+    expect(plugin).not.toContain('call.getString("serverUrl")');
     const mobileApp = read("src/mobile/dialer/app.js");
     expect(mobileApp).toContain(
       "clearPairing",
@@ -220,11 +223,14 @@ describe("Android 外呼终端工程契约", () => {
     expect(mobileApp).toContain("USER_ALREADY_HAS_DEVICE");
     expect(mobileApp).toContain("DEVICE_ALREADY_BOUND");
     expect(mobileApp).not.toContain("pendingDeviceRevocation.token");
+    expect(mobileApp).not.toContain("serverInput");
+    expect(mobileApp).not.toContain("serverUrl");
+    expect(mobileApp).not.toContain("normalizeServerUrl");
     expect(mobileApp).not.toContain("pendingRevocation.serverUrl");
+    expect(mobileApp).not.toContain("pendingRevocation.deviceId");
     const mobileIndex = read("src/mobile/dialer/index.html");
     for (const requiredText of [
       'id="pending-revocation-card"',
-      'id="pending-revocation-device-id"',
       'id="retry-pending-revocation-button"',
       'id="desktop-recovery-note"',
       "本地存储失败，服务器设备撤销待处理",
@@ -233,6 +239,12 @@ describe("Android 外呼终端工程契约", () => {
     ]) {
       expect(mobileIndex).toContain(requiredText);
     }
+    expect(mobileIndex).not.toContain('id="server-url"');
+    expect(mobileIndex).not.toContain("服务器地址");
+    expect(mobileIndex).not.toContain(
+      'id="pending-revocation-device-id"',
+    );
+    expect(mobileIndex).not.toContain("设备编号");
     const mobileStyles = read("src/mobile/dialer/styles.css");
     expect(mobileStyles).toContain(".pending-revocation");
     expect(mobileStyles).toContain(".desktop-recovery-note");

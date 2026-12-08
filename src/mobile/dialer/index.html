@@ -66,10 +66,6 @@
         <p class="description">
           手机未能安全保存新凭证，服务器上的临时设备绑定仍需撤销。
         </p>
-        <p class="pending-device">
-          设备编号
-          <code id="pending-revocation-device-id">—</code>
-        </p>
         <button id="retry-pending-revocation-button" type="button">
           重试服务器撤销
         </button>
@@ -121,14 +117,6 @@
           <span id="pairing-summary-status" class="summary-meta"> 未绑定 </span>
         </summary>
         <div class="panel-body">
-          <label for="server-url">LawLink 服务器地址</label>
-          <input
-            id="server-url"
-            inputmode="url"
-            autocomplete="url"
-            value="https://lawlink.hlhlawyer.cn"
-            placeholder="https://lawlink.hlhlawyer.cn"
-          />
           <label for="pairing-code">一次性配对码</label>
           <input
             id="pairing-code"
