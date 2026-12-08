@@ -359,6 +359,127 @@ describe.skipIf(!configuredUrl)(
       ).resolves.toEqual({ session: null });
     });
 
+    it("同一销售的新设备不能读取或控制旧设备撤销后的暂停会话", async () => {
+      const actor = await createActor();
+      const oldDevice = await createDevice(
+        actor.id,
+        "旧会话手机",
+      );
+      const oldSession = await startDialSession(prisma, {
+        actorId: actor.id,
+        deviceId: oldDevice.id,
+        now: NOW,
+      });
+
+      await revokeDialDevice(prisma, {
+        deviceId: oldDevice.id,
+        byUserId: actor.id,
+        revocationReason: "TEST_REPLACE_DEVICE",
+        now: NOW,
+      });
+      const newDevice = await createDevice(
+        actor.id,
+        "新会话手机",
+      );
+
+      await expect(
+        getDeviceDialSessionStatus(prisma, {
+          token: newDevice.token,
+        }),
+      ).resolves.toEqual({ session: null });
+      await expect(
+        controlDeviceDialSession(prisma, {
+          token: newDevice.token,
+          action: "pause",
+          now: NOW,
+        }),
+      ).resolves.toEqual({ session: null });
+      await expect(
+        getDeviceDialSessionStatus(prisma, {
+          token: oldDevice.token,
+        }),
+      ).rejects.toMatchObject({
+        code: "INVALID_DEVICE",
+        status: 401,
+      });
+      await expect(
+        prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: oldSession.id },
+          select: {
+            deviceId: true,
+            status: true,
+            pauseReason: true,
+          },
+        }),
+      ).resolves.toEqual({
+        deviceId: oldDevice.id,
+        status: "PAUSED",
+        pauseReason: "DEVICE_REVOKED",
+      });
+    });
+
+    it("Serializable 并发暂停不产生 500 或部分写入", async () => {
+      const actor = await createActor();
+      const device = await createDevice(actor.id, "并发暂停手机");
+      const session = await startDialSession(prisma, {
+        actorId: actor.id,
+        deviceId: device.id,
+        now: NOW,
+      });
+
+      const results = await Promise.allSettled([
+        controlDeviceDialSession(prisma, {
+          token: device.token,
+          action: "pause",
+          now: NOW,
+        }),
+        controlDeviceDialSession(prisma, {
+          token: device.token,
+          action: "pause",
+          now: NOW,
+        }),
+      ]);
+
+      for (const result of results) {
+        if (result.status === "fulfilled") {
+          expect(result.value.session?.status).toBe("PAUSED");
+        } else {
+          expect(result.reason).toMatchObject({
+            name: "DialerApiError",
+            code: "SESSION_CONFLICT",
+            status: 409,
+            retryable: true,
+          });
+        }
+      }
+      expect(
+        results.some((result) => result.status === "fulfilled"),
+      ).toBe(true);
+      await expect(
+        prisma.crmDialSession.findUniqueOrThrow({
+          where: { id: session.id },
+          select: {
+            status: true,
+            pauseReason: true,
+            currentCommandId: true,
+          },
+        }),
+      ).resolves.toEqual({
+        status: "PAUSED",
+        pauseReason: "MANUAL_PAUSE",
+        currentCommandId: null,
+      });
+      expect(
+        await prisma.auditLog.count({
+          where: {
+            action: "CRM_DIAL_SESSION_PAUSE",
+            targetType: "CrmDialSession",
+            targetId: session.id,
+          },
+        }),
+      ).toBe(1);
+    });
+
     it("设备长轮询持有全局锁时，暂停仍通过会话行优先完成", async () => {
       const actor = await createActor();
       const device = await createDevice(actor.id, "锁竞争暂停手机");

@@ -296,12 +296,64 @@ describe("外呼设备与指令 API", () => {
     expect(mocks.controlDeviceDialSession).not.toHaveBeenCalled();
   });
 
-  it("活动通话未结束时继续返回稳定 409 且不泄露内部信息", async () => {
+  it("活动通话未结束时继续返回可重试冲突且不泄露内部信息", async () => {
+    mocks.controlDeviceDialSession.mockRejectedValue(
+      new DialerApiError(
+        "SESSION_CONFLICT",
+        409,
+        "当前通话尚未结束，不能继续下一条外呼",
+        { retryable: true },
+      ),
+    );
+
+    const response = await controlSession(
+      jsonRequest(
+        "https://firm.test/api/dialer/session/control",
+        { action: "resume" },
+        { token: TOKEN },
+      ),
+    );
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      error: "SESSION_CONFLICT",
+      message: "当前通话尚未结束，不能继续下一条外呼",
+      retryable: true,
+    });
+  });
+
+  it("设备离线返回明确的 retryable DEVICE_OFFLINE", async () => {
+    mocks.controlDeviceDialSession.mockRejectedValue(
+      new DialerApiError(
+        "DEVICE_OFFLINE",
+        409,
+        "外呼手机当前离线，暂时不能继续",
+        { retryable: true },
+      ),
+    );
+
+    const response = await controlSession(
+      jsonRequest(
+        "https://firm.test/api/dialer/session/control",
+        { action: "resume" },
+        { token: TOKEN },
+      ),
+    );
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      error: "DEVICE_OFFLINE",
+      message: "外呼手机当前离线，暂时不能继续",
+      retryable: true,
+    });
+  });
+
+  it("非法状态转换继续使用 ILLEGAL_COMMAND_TRANSITION", async () => {
     mocks.controlDeviceDialSession.mockRejectedValue(
       new DialerApiError(
         "ILLEGAL_COMMAND_TRANSITION",
         409,
-        "当前通话尚未结束，不能继续下一条外呼",
+        "外呼会话状态不允许此操作",
       ),
     );
 
@@ -316,7 +368,33 @@ describe("外呼设备与指令 API", () => {
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toEqual({
       error: "ILLEGAL_COMMAND_TRANSITION",
-      message: "当前通话尚未结束，不能继续下一条外呼",
+      message: "外呼会话状态不允许此操作",
+    });
+  });
+
+  it("Serializable 冲突耗尽后返回 retryable SESSION_CONFLICT 而非 500", async () => {
+    mocks.controlDeviceDialSession.mockRejectedValue(
+      new DialerApiError(
+        "SESSION_CONFLICT",
+        409,
+        "外呼会话并发冲突，请稍后重试",
+        { retryable: true },
+      ),
+    );
+
+    const response = await controlSession(
+      jsonRequest(
+        "https://firm.test/api/dialer/session/control",
+        { action: "pause" },
+        { token: TOKEN },
+      ),
+    );
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      error: "SESSION_CONFLICT",
+      message: "外呼会话并发冲突，请稍后重试",
+      retryable: true,
     });
   });
 

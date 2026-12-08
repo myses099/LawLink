@@ -8,7 +8,7 @@ import { crmScopeFor, validGrants, type RoleUser } from "@/lib/roles/catalog";
 import { auditTx } from "@/server/audit";
 import type { DialerDatabase } from "./database";
 import {
-  hashDialDeviceToken,
+  authenticateDialDeviceByToken,
   isDeviceOnline,
 } from "./devices";
 import {
@@ -19,7 +19,35 @@ import { lockDialerStateTx } from "./locks";
 
 export type DialSessionAction = "PAUSE" | "RESUME" | "END";
 export type DeviceDialSessionAction = "pause" | "resume";
+export type DialSessionBusinessErrorCode =
+  | "FORBIDDEN"
+  | "DEVICE_OFFLINE"
+  | "SESSION_CONFLICT"
+  | "ILLEGAL_COMMAND_TRANSITION";
 export const DIAL_SESSION_END_RECOVERY_MS = 2 * 60_000;
+export const DIAL_SESSION_TRANSACTION_MAX_ATTEMPTS = 3;
+export const DIAL_SESSION_TRANSACTION_RETRY_BUDGET_MS = 12_000;
+
+const DIAL_SESSION_TRANSACTION_TIMEOUT_MS = 15_000;
+const DIAL_SESSION_RETRY_BASE_DELAY_MS = 25;
+const OPEN_DIAL_SESSION_STATUSES: CrmDialSessionStatus[] = [
+  "ACTIVE",
+  "PAUSED",
+  "PAUSED_WECHAT",
+];
+
+export class DialSessionBusinessError extends ActionError {
+  readonly code: DialSessionBusinessErrorCode;
+
+  constructor(
+    code: DialSessionBusinessErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "DialSessionBusinessError";
+    this.code = code;
+  }
+}
 
 export function recoveredDialDurationSeconds(
   recordedDurationSeconds: number | null | undefined,
@@ -112,15 +140,6 @@ export function hasDialSessionAccess(
   return Boolean(crmScopeFor(roleUser(actor), permission));
 }
 
-const sessionDeviceActorSelect = {
-  id: true,
-  userId: true,
-  revokedAt: true,
-  user: {
-    select: actorSelect,
-  },
-} satisfies Prisma.CrmDialDeviceSelect;
-
 const deviceSessionSummarySelect = {
   status: true,
   pauseReason: true,
@@ -148,23 +167,38 @@ function toDeviceSessionSummary(
   };
 }
 
+function openDeviceSessionWhere(input: {
+  userId: string;
+  deviceId: string;
+}): Prisma.CrmDialSessionWhereInput {
+  return {
+    startedById: input.userId,
+    deviceId: input.deviceId,
+    endedAt: null,
+    status: {
+      in: OPEN_DIAL_SESSION_STATUSES,
+    },
+  };
+}
+
+const OPEN_DEVICE_SESSION_ORDER: Prisma.CrmDialSessionOrderByWithRelationInput[] =
+  [{ startedAt: "desc" }, { id: "desc" }];
+
 export async function resolveAuthenticatedDialSessionActor(
   db: DialerDatabase,
-  token: string,
+  input: {
+    token: string;
+    expectedDeviceId?: string;
+    now?: Date;
+  },
 ) {
-  const normalizedToken = token.trim();
-  if (!normalizedToken) throw invalidDeviceError();
-  const device = await db.crmDialDevice.findUnique({
-    where: {
-      tokenHash: hashDialDeviceToken(normalizedToken),
-    },
-    select: sessionDeviceActorSelect,
+  const device = await authenticateDialDeviceByToken(db, {
+    token: input.token,
+    now: input.now,
   });
   if (
-    !device ||
-    device.revokedAt !== null ||
-    !hasDialSessionAccess(device.user, "crm.read") ||
-    !hasDialSessionAccess(device.user, "crm.write")
+    input.expectedDeviceId &&
+    device.id !== input.expectedDeviceId
   ) {
     throw invalidDeviceError();
   }
@@ -182,13 +216,11 @@ export async function getDeviceDialSessionStatus(
 ) {
   const actor = await resolveAuthenticatedDialSessionActor(
     db,
-    input.token,
+    { token: input.token },
   );
   const session = await db.crmDialSession.findFirst({
-    where: {
-      startedById: actor.userId,
-    },
-    orderBy: [{ startedAt: "desc" }, { id: "asc" }],
+    where: openDeviceSessionWhere(actor),
+    orderBy: OPEN_DEVICE_SESSION_ORDER,
     select: deviceSessionSummarySelect,
   });
   return {
@@ -209,7 +241,10 @@ async function loadAuthorizedActorTx(
     !hasDialSessionAccess(actor, "crm.read") ||
     !hasDialSessionAccess(actor, "crm.write")
   ) {
-    throw new ActionError("当前账号无客户外呼权限");
+    throw new DialSessionBusinessError(
+      "FORBIDDEN",
+      "当前账号无客户外呼权限",
+    );
   }
   return actor;
 }
@@ -233,7 +268,10 @@ export function transitionDialSessionStatus(
   if (action === "END") {
     return "ENDED";
   }
-  throw new ActionError("外呼会话状态不允许此操作");
+  throw new DialSessionBusinessError(
+    "ILLEGAL_COMMAND_TRANSITION",
+    "外呼会话状态不允许此操作",
+  );
 }
 
 function toDto(row: SessionRow): DialSessionDto {
@@ -258,6 +296,7 @@ async function loadSessionForActorTx(
   input: {
     sessionId: string;
     actorId: string;
+    expectedDeviceId?: string;
   },
 ) {
   const locked = await tx.$queryRaw<Array<{ id: string }>>(
@@ -268,19 +307,41 @@ async function loadSessionForActorTx(
       FOR UPDATE
     `,
   );
-  if (locked.length === 0) throw new ActionError("外呼会话不存在");
+  if (locked.length === 0) {
+    throw new DialSessionBusinessError(
+      "SESSION_CONFLICT",
+      "外呼会话不存在或已结束",
+    );
+  }
   const row = await tx.crmDialSession.findUnique({
     where: { id: input.sessionId },
     select: sessionSelect,
   });
-  if (!row) throw new ActionError("外呼会话不存在");
+  if (!row) {
+    throw new DialSessionBusinessError(
+      "SESSION_CONFLICT",
+      "外呼会话不存在或已结束",
+    );
+  }
+  if (
+    input.expectedDeviceId &&
+    row.deviceId !== input.expectedDeviceId
+  ) {
+    throw new DialSessionBusinessError(
+      "FORBIDDEN",
+      "无权操作其他设备的外呼会话",
+    );
+  }
   if (row.deviceId) {
     const owner = await tx.crmDialDevice.findUnique({
       where: { id: row.deviceId },
       select: { userId: true },
     });
     if (owner?.userId !== input.actorId) {
-      throw new ActionError("无权操作其他销售的外呼会话");
+      throw new DialSessionBusinessError(
+        "FORBIDDEN",
+        "无权操作其他销售的外呼会话",
+      );
     }
   }
   return row;
@@ -366,6 +427,7 @@ export async function changeDialSessionTx(
     sessionId: string;
     action: DialSessionAction;
     pauseReason?: string | null;
+    expectedDeviceId?: string;
     now?: Date;
     lockGlobalState?: boolean;
   },
@@ -376,6 +438,9 @@ export async function changeDialSessionTx(
   }
   await loadAuthorizedActorTx(tx, input.actorId);
   const current = await loadSessionForActorTx(tx, input);
+  if (input.action === "RESUME" && current.status === "ACTIVE") {
+    return toDto(current);
+  }
   if (input.action === "RESUME") {
     const activeCommand = await tx.crmDialCommand.findFirst({
       where: {
@@ -387,7 +452,10 @@ export async function changeDialSessionTx(
       select: { id: true },
     });
     if (activeCommand) {
-      throw new ActionError("当前通话尚未结束，不能继续下一条外呼");
+      throw new DialSessionBusinessError(
+        "SESSION_CONFLICT",
+        "当前通话尚未结束，不能继续下一条外呼",
+      );
     }
     const device = await tx.crmDialDevice.findUnique({
       where: { id: current.deviceId },
@@ -401,7 +469,10 @@ export async function changeDialSessionTx(
       device.revokedAt ||
       !isDeviceOnline(device.lastHeartbeatAt, now)
     ) {
-      throw new ActionError("外呼手机当前离线，暂时不能继续");
+      throw new DialSessionBusinessError(
+        "DEVICE_OFFLINE",
+        "外呼手机当前离线，暂时不能继续",
+      );
     }
   }
   if (input.action === "END" && current.status !== "ENDED") {
@@ -459,7 +530,8 @@ export async function changeDialSessionTx(
         hasBusinessResult ||
         commandAgeMs >= DIAL_SESSION_END_RECOVERY_MS;
       if (!canRecover) {
-        throw new ActionError(
+        throw new DialSessionBusinessError(
+          "SESSION_CONFLICT",
           "当前通话尚未结束，请先完成通话结果再结束外呼会话",
         );
       }
@@ -646,33 +718,143 @@ async function cancelPendingSessionCommandsTx(
   await tx.crmCompanyLease.deleteMany({ where: { sessionId } });
 }
 
-function runDialSessionTransaction<T>(
-  prisma: PrismaClient,
-  action: (tx: Prisma.TransactionClient) => Promise<T>,
-) {
-  return prisma.$transaction(action, {
-    isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-    timeout: 15_000,
+function dialSessionTransactionErrorCodes(error: unknown) {
+  const codes = new Set<string>();
+  const queue: Array<{ value: unknown; depth: number }> = [
+    { value: error, depth: 0 },
+  ];
+  const seen = new Set<object>();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || current.depth > 4) continue;
+    const { value, depth } = current;
+    if (typeof value !== "object" || value === null) continue;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    const record = value as Record<string, unknown>;
+    for (const key of ["code", "errorCode", "sqlState"]) {
+      const code = record[key];
+      if (
+        typeof code === "string" ||
+        typeof code === "number"
+      ) {
+        codes.add(String(code));
+      }
+    }
+    for (const key of [
+      "meta",
+      "cause",
+      "originalError",
+      "error",
+      "innerError",
+    ]) {
+      const nested = record[key];
+      if (nested !== undefined) {
+        queue.push({ value: nested, depth: depth + 1 });
+      }
+    }
+  }
+  return codes;
+}
+
+function isDialSessionTransactionRetry(error: unknown) {
+  const codes = dialSessionTransactionErrorCodes(error);
+  return (
+    codes.has("P2034") ||
+    codes.has("P2028") ||
+    codes.has("55P03")
+  );
+}
+
+function dialSessionConflictError() {
+  return new DialSessionBusinessError(
+    "SESSION_CONFLICT",
+    "外呼会话并发冲突，请稍后重试",
+  );
+}
+
+function wait(ms: number) {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
   });
 }
 
+async function runDialSessionTransaction<T>(
+  prisma: PrismaClient,
+  action: (tx: Prisma.TransactionClient) => Promise<T>,
+) {
+  const deadlineAt =
+    Date.now() + DIAL_SESSION_TRANSACTION_RETRY_BUDGET_MS;
+  for (
+    let attempt = 1;
+    attempt <= DIAL_SESSION_TRANSACTION_MAX_ATTEMPTS;
+    attempt += 1
+  ) {
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) throw dialSessionConflictError();
+    try {
+      return await prisma.$transaction(action, {
+        isolationLevel:
+          Prisma.TransactionIsolationLevel.Serializable,
+        timeout: Math.max(
+          1,
+          Math.min(
+            DIAL_SESSION_TRANSACTION_TIMEOUT_MS,
+            remainingMs,
+          ),
+        ),
+      });
+    } catch (error) {
+      if (!isDialSessionTransactionRetry(error)) throw error;
+      if (
+        attempt === DIAL_SESSION_TRANSACTION_MAX_ATTEMPTS ||
+        Date.now() >= deadlineAt
+      ) {
+        throw dialSessionConflictError();
+      }
+      const delayMs = Math.min(
+        250,
+        DIAL_SESSION_RETRY_BASE_DELAY_MS * attempt,
+      );
+      if (Date.now() + delayMs >= deadlineAt) {
+        throw dialSessionConflictError();
+      }
+      await wait(delayMs);
+    }
+  }
+  throw dialSessionConflictError();
+}
+
 function deviceSessionControlError(error: unknown) {
-  if (!(error instanceof ActionError)) return error;
-  if (error.message === "当前账号无客户外呼权限") {
-    return invalidDeviceError();
+  if (!(error instanceof DialSessionBusinessError)) return error;
+  switch (error.code) {
+    case "FORBIDDEN":
+      return new DialerApiError(
+        "FORBIDDEN",
+        403,
+        error.message,
+      );
+    case "DEVICE_OFFLINE":
+      return new DialerApiError(
+        "DEVICE_OFFLINE",
+        409,
+        error.message,
+        { retryable: true },
+      );
+    case "SESSION_CONFLICT":
+      return new DialerApiError(
+        "SESSION_CONFLICT",
+        409,
+        error.message,
+        { retryable: true },
+      );
+    case "ILLEGAL_COMMAND_TRANSITION":
+      return new DialerApiError(
+        "ILLEGAL_COMMAND_TRANSITION",
+        409,
+        error.message,
+      );
   }
-  if (error.message === "无权操作其他销售的外呼会话") {
-    return new DialerApiError(
-      "FORBIDDEN",
-      403,
-      error.message,
-    );
-  }
-  return new DialerApiError(
-    "ILLEGAL_COMMAND_TRANSITION",
-    409,
-    error.message,
-  );
 }
 
 export async function controlDeviceDialSession(
@@ -683,28 +865,26 @@ export async function controlDeviceDialSession(
     now?: Date;
   },
 ) {
-  return runDialSessionTransaction(prisma, async (tx) => {
-    const actor = await resolveAuthenticatedDialSessionActor(
-      tx,
-      input.token,
-    );
-    const current = await tx.crmDialSession.findFirst({
-      where: {
-        startedById: actor.userId,
-        endedAt: null,
-        status: {
-          in: ["ACTIVE", "PAUSED", "PAUSED_WECHAT"],
+  try {
+    return await runDialSessionTransaction(prisma, async (tx) => {
+      const actor = await resolveAuthenticatedDialSessionActor(
+        tx,
+        {
+          token: input.token,
+          now: input.now,
         },
-      },
-      orderBy: [{ startedAt: "desc" }, { id: "asc" }],
-      select: { id: true },
-    });
-    if (!current) return { session: null };
+      );
+      const current = await tx.crmDialSession.findFirst({
+        where: openDeviceSessionWhere(actor),
+        orderBy: OPEN_DEVICE_SESSION_ORDER,
+        select: { id: true },
+      });
+      if (!current) return { session: null };
 
-    try {
       const changed = await changeDialSessionTx(tx, {
         actorId: actor.userId,
         sessionId: current.id,
+        expectedDeviceId: actor.deviceId,
         action: input.action === "pause" ? "PAUSE" : "RESUME",
         ...(input.action === "pause"
           ? {
@@ -717,10 +897,10 @@ export async function controlDeviceDialSession(
       return {
         session: toDeviceSessionSummary(changed),
       };
-    } catch (error) {
-      throw deviceSessionControlError(error);
-    }
-  });
+    });
+  } catch (error) {
+    throw deviceSessionControlError(error);
+  }
 }
 
 export async function startDialSession(

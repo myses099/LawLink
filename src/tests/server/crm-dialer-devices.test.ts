@@ -49,6 +49,7 @@ vi.mock("qrcode", () => ({
 
 import {
   authenticateDialDevice,
+  authenticateDialDeviceByToken,
   buildDialPairingQrPayload,
   createDialDevicePairingCode,
   exchangeDialDevicePairingCode,
@@ -1102,6 +1103,47 @@ describe("外呼设备配对与鉴权", () => {
         now: NOW,
       }),
     ).rejects.toMatchObject({ code: "INVALID_DEVICE", status: 401 });
+  });
+
+  it("仅凭设备 token 的鉴权与 deviceId 鉴权共用同一套实时权限校验", async () => {
+    database.crmDialDevice.findUnique.mockResolvedValue(deviceRow());
+
+    await expect(
+      authenticateDialDeviceByToken(database as never, {
+        token: TOKEN,
+        now: NOW,
+      }),
+    ).resolves.toMatchObject({
+      id: "device-a",
+      userId: "user-a",
+      accountName: "王律师",
+    });
+    expect(database.crmDialDevice.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { tokenHash: hashDialDeviceToken(TOKEN) },
+        select: expect.objectContaining({
+          tokenHash: true,
+          user: expect.objectContaining({
+            select: expect.not.objectContaining({
+              email: true,
+            }),
+          }),
+        }),
+      }),
+    );
+
+    database.crmDialDevice.findUnique.mockResolvedValue(
+      deviceRow({ revokedAt: NOW }),
+    );
+    await expect(
+      authenticateDialDeviceByToken(database as never, {
+        token: TOKEN,
+        now: NOW,
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_DEVICE",
+      status: 401,
+    });
   });
 
   it("仅当前有效设备 token 可读取最小账号名称", async () => {

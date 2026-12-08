@@ -663,6 +663,29 @@ export type AuthenticatedDialDevice = PublicDialDevice & {
   accountName: string;
 };
 
+type AuthenticatedDeviceRow = Prisma.CrmDialDeviceGetPayload<{
+  select: typeof authDeviceSelect;
+}>;
+
+function authenticatedDialDevice(
+  device: AuthenticatedDeviceRow | null,
+  token: string,
+  now: Date,
+): AuthenticatedDialDevice {
+  if (
+    !device ||
+    !hasCurrentCrmAccess(device.user) ||
+    device.revokedAt !== null ||
+    !safeTokenHashMatch(token, device.tokenHash)
+  ) {
+    throw invalidDeviceError();
+  }
+  return {
+    ...toPublicDevice(device, now),
+    accountName: safeDialAccountName(device.user.name),
+  };
+}
+
 export async function authenticateDialDevice(
   db: DialerDatabase,
   input: {
@@ -693,19 +716,31 @@ export async function authenticateDialDevice(
     where: { id: deviceId },
     select: authDeviceSelect,
   });
-  if (
-    !device ||
-    !hasCurrentCrmAccess(device.user) ||
-    device.revokedAt !== null ||
-    !safeTokenHashMatch(token, device.tokenHash)
-  ) {
-    throw invalidDeviceError();
-  }
+  return authenticatedDialDevice(
+    device,
+    token,
+    input.now ?? new Date(),
+  );
+}
 
-  return {
-    ...toPublicDevice(device, input.now ?? new Date()),
-    accountName: safeDialAccountName(device.user.name),
-  };
+export async function authenticateDialDeviceByToken(
+  db: DialerDatabase,
+  input: {
+    token: string;
+    now?: Date;
+  },
+): Promise<AuthenticatedDialDevice> {
+  const token = input.token.trim();
+  if (!token) throw invalidDeviceError();
+  const device = await db.crmDialDevice.findUnique({
+    where: { tokenHash: hashDialDeviceToken(token) },
+    select: authDeviceSelect,
+  });
+  return authenticatedDialDevice(
+    device,
+    token,
+    input.now ?? new Date(),
+  );
 }
 
 export async function recordDialDeviceHeartbeat(
