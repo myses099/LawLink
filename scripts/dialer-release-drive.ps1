@@ -225,17 +225,20 @@ function Invoke-GradleHelpProbe {
 function Remove-JunctionLinkOnly {
     param([Parameter(Mandatory = $true)][string]$JunctionPath)
 
-    $junctionItem = Get-Item -LiteralPath $JunctionPath -Force
+    if (-not (Test-Path -LiteralPath $JunctionPath)) {
+        return
+    }
+    $junctionItem = Get-Item `
+        -LiteralPath $JunctionPath `
+        -Force `
+        -ErrorAction SilentlyContinue
+    if (-not $junctionItem) {
+        return
+    }
     if ($junctionItem.LinkType -ne "Junction") {
         throw "Refusing to remove a non-junction build path."
     }
-    try {
-        $junctionItem | Remove-Item -Force -ErrorAction Stop
-    } catch {
-        # Windows PowerShell 5.1 can throw NullReferenceException for
-        # junction reparse points even though the junction is valid.
-        [IO.Directory]::Delete($JunctionPath, $false)
-    }
+    [IO.Directory]::Delete($JunctionPath, $false)
     if (Test-Path -LiteralPath $JunctionPath) {
         throw "Junction cleanup did not remove the link."
     }

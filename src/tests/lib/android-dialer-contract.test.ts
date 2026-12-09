@@ -1164,8 +1164,35 @@ describe("Android 外呼终端工程契约", () => {
     ]) {
       expect(wrapper).toContain(required);
     }
+    expect(wrapper).toMatch(
+      /\[string\[\]\]\$VerificationGradleTasks = @\(\s*"clean",\s*"testDebugUnitTest",?\s*\)/,
+    );
+    expect(wrapper).toMatch(
+      /\[string\[\]\]\$ReleaseGradleTasks = @\(\s*"assembleRelease",?\s*\)/,
+    );
+    const buildActionStart = wrapper.indexOf('"Build" {');
+    const buildActionEnd = wrapper.indexOf(
+      '"CreateBackup" {',
+      buildActionStart,
+    );
+    expect(buildActionStart).toBeGreaterThan(-1);
+    expect(buildActionEnd).toBeGreaterThan(buildActionStart);
+    const buildAction = wrapper.slice(
+      buildActionStart,
+      buildActionEnd,
+    );
+    const verificationTaskIndex = buildAction.indexOf(
+      "-Tasks $VerificationGradleTasks",
+    );
+    const releaseTaskIndex = buildAction.indexOf(
+      "-Tasks $ReleaseGradleTasks",
+    );
+    expect(verificationTaskIndex).toBeGreaterThan(-1);
+    expect(releaseTaskIndex).toBeGreaterThan(verificationTaskIndex);
+    expect(buildAction).toContain("Invoke-GradleBuild");
+    expect(buildAction).toContain("Invoke-DialerReleaseBuild");
     expect(wrapper).toContain(
-      'Tasks @("clean", "assembleRelease")',
+      '$effectiveTasks = @("clean") + $Tasks | Select-Object -Unique',
     );
     expect(
       existsSync(

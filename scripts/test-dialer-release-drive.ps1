@@ -18,6 +18,9 @@ function Assert-True {
 $mapping = $null
 $occupiedPath = $null
 $failedJunctionPath = $null
+$cleanupJunctionPath = $null
+$cleanupProcess = $null
+$cleanupScriptPath = $null
 $sourceSentinel = $null
 $temporaryRoots = New-Object Collections.Generic.List[string]
 try {
@@ -35,6 +38,46 @@ try {
             -Message "A runtime script still references the removed drive strategy."
     }
     Write-Output "PASS: no removable-drive mapping strategy in runtime scripts."
+
+    $driveHelperPath = Join-Path (
+        $PSScriptRoot
+    ) "dialer-release-drive.ps1"
+    $driveHelperContents = [IO.File]::ReadAllText($driveHelperPath)
+    $cleanupFunctionStart = $driveHelperContents.IndexOf(
+        "function Remove-JunctionLinkOnly"
+    )
+    $cleanupFunctionEnd = $driveHelperContents.IndexOf(
+        "function New-AsciiRepoJunction",
+        $cleanupFunctionStart
+    )
+    Assert-True `
+        -Condition (
+            $cleanupFunctionStart -ge 0 -and
+            $cleanupFunctionEnd -gt $cleanupFunctionStart
+        ) `
+        -Message "Junction cleanup function could not be inspected."
+    $cleanupFunction = $driveHelperContents.Substring(
+        $cleanupFunctionStart,
+        $cleanupFunctionEnd - $cleanupFunctionStart
+    )
+    Assert-True `
+        -Condition (-not $cleanupFunction.Contains("Remove-Item")) `
+        -Message "Junction cleanup still uses Remove-Item."
+    Assert-True `
+        -Condition (
+            $cleanupFunction.Contains(
+                '[IO.Directory]::Delete($JunctionPath, $false)'
+            )
+        ) `
+        -Message "Junction cleanup does not use link-only Directory.Delete."
+    Assert-True `
+        -Condition (
+            -not $cleanupFunction.Contains(
+                '[IO.Directory]::Delete($JunctionPath, $true)'
+            )
+        ) `
+        -Message "Junction cleanup must never recurse."
+    Write-Output "PASS: junction cleanup is link-only and non-interactive."
 
     $repoFixture = Join-Path (
         [IO.Path]::GetTempPath()
@@ -172,6 +215,113 @@ try {
     Write-Output "PASS: junction lifecycle and link-only cleanup."
 
     $localRoot = Get-LocalFixedVolumeRoot -PreferredRoot "D:\"
+    $cleanupSourceFixture = Join-Path (
+        [IO.Path]::GetTempPath()
+    ) ("lawlink-junction-cleanup-source-" + [Guid]::NewGuid().ToString("N"))
+    $temporaryRoots.Add($cleanupSourceFixture)
+    $cleanupNestedDirectory = Join-Path (
+        $cleanupSourceFixture
+    ) "nested\deeper"
+    [void][IO.Directory]::CreateDirectory($cleanupNestedDirectory)
+    $cleanupSentinelPath = Join-Path (
+        $cleanupSourceFixture
+    ) "source-sentinel.txt"
+    $cleanupNestedPath = Join-Path (
+        $cleanupNestedDirectory
+    ) "nested-sentinel.txt"
+    [IO.File]::WriteAllText($cleanupSentinelPath, "root-must-remain")
+    [IO.File]::WriteAllText($cleanupNestedPath, "nested-must-remain")
+    $cleanupSentinelHash = Get-FileSha256Hex -Path $cleanupSentinelPath
+    $cleanupNestedHash = Get-FileSha256Hex -Path $cleanupNestedPath
+    do {
+        $cleanupJunctionPath = Join-Path $localRoot (
+            "LawLinkRepoBuild-" + [Guid]::NewGuid().ToString("N")
+        )
+    } while (Test-Path -LiteralPath $cleanupJunctionPath)
+    New-Item `
+        -ItemType Junction `
+        -Path $cleanupJunctionPath `
+        -Target $cleanupSourceFixture |
+        Out-Null
+    $cleanupScriptPath = Join-Path $gradleTempRoot (
+        "lawlink-junction-cleanup-child-" +
+        [Guid]::NewGuid().ToString("N") +
+        ".ps1"
+    )
+    $helperLiteral = $driveHelperPath.Replace("'", "''")
+    $junctionLiteral = $cleanupJunctionPath.Replace("'", "''")
+    $cleanupChildScript = (
+        '$ErrorActionPreference = "Stop"' + "`r`n" +
+        ". '$helperLiteral'" + "`r`n" +
+        "Remove-JunctionLinkOnly -JunctionPath '$junctionLiteral'" +
+        "`r`n" +
+        'Write-Output "CHILD_CLEANUP_OK"' + "`r`n"
+    )
+    [IO.File]::WriteAllText(
+        $cleanupScriptPath,
+        $cleanupChildScript,
+        [Text.Encoding]::Unicode
+    )
+
+    $cleanupStartInfo = New-Object Diagnostics.ProcessStartInfo
+    $cleanupStartInfo.FileName = Join-Path $env:SystemRoot (
+        "System32\WindowsPowerShell\v1.0\powershell.exe"
+    )
+    $cleanupStartInfo.Arguments = (
+        '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f
+            $cleanupScriptPath
+    )
+    $cleanupStartInfo.UseShellExecute = $false
+    $cleanupStartInfo.CreateNoWindow = $true
+    $cleanupStartInfo.RedirectStandardOutput = $true
+    $cleanupStartInfo.RedirectStandardError = $true
+    $cleanupProcess = New-Object Diagnostics.Process
+    $cleanupProcess.StartInfo = $cleanupStartInfo
+    if (-not $cleanupProcess.Start()) {
+        throw "Unable to start the junction cleanup child process."
+    }
+    if (-not $cleanupProcess.WaitForExit(15000)) {
+        try {
+            $cleanupProcess.Kill()
+        } catch {
+        }
+        throw "Junction cleanup child process timed out or prompted."
+    }
+    $cleanupStdout = $cleanupProcess.StandardOutput.ReadToEnd()
+    $cleanupStderr = $cleanupProcess.StandardError.ReadToEnd()
+    if (
+        $cleanupProcess.ExitCode -ne 0 -or
+        -not $cleanupStdout.Contains("CHILD_CLEANUP_OK")
+    ) {
+        throw (
+            "Junction cleanup child process failed.`r`n" +
+            $cleanupStdout +
+            $cleanupStderr
+        )
+    }
+    $cleanupProcess.Dispose()
+    $cleanupProcess = $null
+    Assert-True `
+        -Condition (-not (Test-Path -LiteralPath $cleanupJunctionPath)) `
+        -Message "Child cleanup left the junction behind."
+    Assert-True `
+        -Condition (
+            (Get-FileSha256Hex -Path $cleanupSentinelPath) -eq
+            $cleanupSentinelHash
+        ) `
+        -Message "Child cleanup changed the source sentinel."
+    Assert-True `
+        -Condition (
+            (Get-FileSha256Hex -Path $cleanupNestedPath) -eq
+            $cleanupNestedHash
+        ) `
+        -Message "Child cleanup changed nested source content."
+    Remove-JunctionLinkOnly -JunctionPath $cleanupJunctionPath
+    [IO.File]::Delete($cleanupScriptPath)
+    $cleanupScriptPath = $null
+    $cleanupJunctionPath = $null
+    Write-Output "PASS: non-interactive junction cleanup preserves source."
+
     $failedRepoFixture = Join-Path (
         [IO.Path]::GetTempPath()
     ) ("lawlink-junction-failure-" + [Guid]::NewGuid().ToString("N"))
@@ -273,6 +423,27 @@ try {
         $failedItem = Get-Item -LiteralPath $failedJunctionPath -Force
         if ($failedItem.LinkType -eq "Junction") {
             Remove-JunctionLinkOnly -JunctionPath $failedJunctionPath
+        }
+    }
+    if ($cleanupProcess) {
+        try {
+            if (-not $cleanupProcess.HasExited) {
+                $cleanupProcess.Kill()
+            }
+        } catch {
+        }
+        $cleanupProcess.Dispose()
+    }
+    if ($cleanupScriptPath -and (Test-Path -LiteralPath $cleanupScriptPath)) {
+        [IO.File]::Delete($cleanupScriptPath)
+    }
+    if (
+        $cleanupJunctionPath -and
+        (Test-Path -LiteralPath $cleanupJunctionPath)
+    ) {
+        $cleanupItem = Get-Item -LiteralPath $cleanupJunctionPath -Force
+        if ($cleanupItem.LinkType -eq "Junction") {
+            [IO.Directory]::Delete($cleanupJunctionPath, $false)
         }
     }
     if ($occupiedPath -and (Test-Path -LiteralPath $occupiedPath)) {
