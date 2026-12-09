@@ -801,21 +801,12 @@ function Get-KeytoolCertificateSha256 {
     }
 }
 
-function Get-ReleaseBuildPath {
-    if ($repoRoot -match "^[\x00-\x7F]+$") {
-        return [pscustomobject]@{
-            Root = $repoRoot
-            Drive = $null
-        }
-    }
-    return Get-VerifiedReleaseBuildPath -RepoRoot $repoRoot
-}
-
 function Invoke-GradleBuild {
     param(
         [Parameter(Mandatory = $true)][string[]]$Tasks,
         [AllowNull()]$Credentials,
-        [string]$AndroidBuildRoot = ""
+        [string]$AndroidBuildRoot = "",
+        $Mapping = $null
     )
 
     if ($Tasks.Count -eq 0) {
@@ -826,14 +817,22 @@ function Invoke-GradleBuild {
             throw "Invalid Gradle task name."
         }
     }
-    $mapping = Get-ReleaseBuildPath
+    if ($AndroidBuildRoot -and $AndroidBuildRoot -notmatch "^[\x00-\x7F]+$") {
+        throw "LAWLINK_ANDROID_BUILD_ROOT must be ASCII."
+    }
+    $ownsMapping = -not $Mapping
+    if ($ownsMapping) {
+        $Mapping = New-AsciiRepoJunction -RepoRoot $repoRoot
+    }
     $launcherPath = $null
     try {
-        $gradlew = Join-Path $mapping.Root "android\gradlew.bat"
-        $androidProject = Join-Path $mapping.Root "android"
+        $gradlew = Join-Path $Mapping.Root "android\gradlew.bat"
+        $androidProject = Join-Path $Mapping.Root "android"
         if (-not (Test-Path -LiteralPath $gradlew -PathType Leaf)) {
             throw "Gradle wrapper is missing."
         }
+        $gradleTempRoot = Get-AsciiGradleTempRoot `
+            -PreferredVolumeRoot "D:\"
         $launcherDirectory = Join-Path (
             [IO.Path]::GetTempPath()
         ) ("lawlink-dialer-gradle-" + [Guid]::NewGuid().ToString("N"))
@@ -856,8 +855,11 @@ function Invoke-GradleBuild {
         $startInfo = New-Object Diagnostics.ProcessStartInfo
         $startInfo.FileName = $env:ComSpec
         $startInfo.Arguments = '/d /s /c ""{0}""' -f $launcherPath
-        $startInfo.WorkingDirectory = $repoRoot
+        $startInfo.WorkingDirectory = $androidProject
         $startInfo.UseShellExecute = $false
+        $startInfo.EnvironmentVariables["TEMP"] = $gradleTempRoot
+        $startInfo.EnvironmentVariables["TMP"] = $gradleTempRoot
+        $startInfo.EnvironmentVariables["TMPDIR"] = $gradleTempRoot
         $startInfo.EnvironmentVariables["JAVA_HOME"] = $JavaHome
         $startInfo.EnvironmentVariables["ANDROID_HOME"] =
             $AndroidSdkRoot
@@ -870,9 +872,6 @@ function Invoke-GradleBuild {
             "LAWLINK_ANDROID_BUILD_ROOT"
         )
         if ($AndroidBuildRoot) {
-            if ($AndroidBuildRoot -notmatch "^[\x00-\x7F]+$") {
-                throw "LAWLINK_ANDROID_BUILD_ROOT must be ASCII."
-            }
             $startInfo.EnvironmentVariables[
                 "LAWLINK_ANDROID_BUILD_ROOT"
             ] = $AndroidBuildRoot
@@ -914,11 +913,53 @@ function Invoke-GradleBuild {
                 Remove-Item -LiteralPath $launcherDirectory -Force
             }
         }
-        if ($mapping.Drive) {
-            [void](Remove-VerifiedReleaseDrive `
-                -DriveLetter $mapping.Drive)
+        if ($ownsMapping -and $Mapping) {
+            Remove-AsciiRepoJunction `
+                -Mapping $Mapping `
+                -RepoRoot $repoRoot
         }
     }
+}
+
+function Get-ExactReleaseApkPath {
+    param([Parameter(Mandatory = $true)][string]$AndroidBuildRoot)
+
+    $buildRoot = [IO.Path]::GetFullPath($AndroidBuildRoot)
+    if ($buildRoot -notmatch "^[\x00-\x7F]+$") {
+        throw "LAWLINK_ANDROID_BUILD_ROOT must be ASCII."
+    }
+    $apkPath = Join-Path $buildRoot (
+        "app\outputs\apk\release\app-release.apk"
+    )
+    if (-not (Test-Path -LiteralPath $apkPath -PathType Leaf)) {
+        throw "Gradle did not produce app-release.apk under LAWLINK_ANDROID_BUILD_ROOT."
+    }
+    return [IO.Path]::GetFullPath($apkPath)
+}
+
+function Invoke-DialerReleaseBuild {
+    param(
+        [Parameter(Mandatory = $true)][string]$AndroidBuildRoot,
+        [Parameter(Mandatory = $true)][AllowNull()]$Credentials,
+        [Parameter(Mandatory = $true)]$Mapping,
+        [string[]]$Tasks = @("assembleRelease")
+    )
+
+    if (-not $Credentials) {
+        throw "Release signing credentials are required."
+    }
+    $effectiveTasks = @("clean") + $Tasks | Select-Object -Unique
+    if ($effectiveTasks -notcontains "assembleRelease") {
+        throw "Release build must include assembleRelease."
+    }
+    Invoke-GradleBuild `
+        -Tasks $effectiveTasks `
+        -Credentials $Credentials `
+        -AndroidBuildRoot $AndroidBuildRoot `
+        -Mapping $Mapping
+    $apkPath = Get-ExactReleaseApkPath `
+        -AndroidBuildRoot $AndroidBuildRoot
+    return Test-SignedReleaseApk -ApkPath $apkPath
 }
 
 function New-KeystoreBackup {
@@ -1136,12 +1177,17 @@ function Get-LatestBuildToolsDirectory {
 }
 
 function New-EmptyAsciiDirectory {
-    param([Parameter(Mandatory = $true)][string]$Prefix)
-
-    $bases = @(
-        [IO.Path]::GetTempPath(),
-        (Join-Path $env:USERPROFILE ".lawlink\builds")
+    param(
+        [Parameter(Mandatory = $true)][string]$Prefix,
+        [string]$PreferredVolumeRoot = ""
     )
+
+    $bases = @()
+    if ($PreferredVolumeRoot) {
+        $bases += $PreferredVolumeRoot
+    }
+    $bases += [IO.Path]::GetTempPath()
+    $bases += (Join-Path $env:USERPROFILE ".lawlink\builds")
     foreach ($base in $bases) {
         if ($base -notmatch "^[\x00-\x7F]+$") {
             continue
@@ -1166,98 +1212,81 @@ function New-EmptyAsciiDirectory {
 }
 
 function Test-SignedReleaseApk {
-    param([string]$ApkPath = "")
-    $mapping = $null
-    try {
-        if ($ApkPath) {
-            $apkPath = [IO.Path]::GetFullPath($ApkPath)
-            if ($apkPath -notmatch "^[\x00-\x7F]+$") {
-                throw "Fresh recovery APK path must be ASCII."
-            }
-        } else {
-            $mapping = Get-ReleaseBuildPath
-            $apkPath = Join-Path $mapping.Root (
-                "android\app\build\outputs\apk\release\app-release.apk"
-            )
-        }
-        if (-not (Test-Path -LiteralPath $apkPath -PathType Leaf)) {
-            throw "Recovered release APK is missing."
-        }
-        $buildTools = Get-LatestBuildToolsDirectory
-        $aapt = Join-Path $buildTools "aapt.exe"
-        $apksignerJar = Join-Path $buildTools "lib\apksigner.jar"
-        if (-not (Test-Path -LiteralPath $apksignerJar -PathType Leaf)) {
-            $apksignerJar = Join-Path $buildTools "apksigner.jar"
-        }
-        if (
-            -not (Test-Path -LiteralPath $aapt -PathType Leaf) -or
-            -not (Test-Path -LiteralPath $apksignerJar -PathType Leaf)
-        ) {
-            throw "aapt or apksigner.jar is missing."
-        }
+    param([Parameter(Mandatory = $true)][string]$ApkPath)
+    $apkPath = [IO.Path]::GetFullPath($ApkPath)
+    if ($apkPath -notmatch "^[\x00-\x7F]+$") {
+        throw "Release APK path must be ASCII."
+    }
+    if (-not (Test-Path -LiteralPath $apkPath -PathType Leaf)) {
+        throw "Release APK is missing."
+    }
+    $buildTools = Get-LatestBuildToolsDirectory
+    $aapt = Join-Path $buildTools "aapt.exe"
+    $apksignerJar = Join-Path $buildTools "lib\apksigner.jar"
+    if (-not (Test-Path -LiteralPath $apksignerJar -PathType Leaf)) {
+        $apksignerJar = Join-Path $buildTools "apksigner.jar"
+    }
+    if (
+        -not (Test-Path -LiteralPath $aapt -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $apksignerJar -PathType Leaf)
+    ) {
+        throw "aapt or apksigner.jar is missing."
+    }
 
-        $badging = Invoke-CapturedProcess `
-            -FileName $aapt `
-            -Arguments ('dump badging "{0}"' -f $apkPath)
-        $badgingText = $badging.StdOut + $badging.StdErr
-        if (
-            $badging.ExitCode -ne 0 -or
-            $badgingText -notmatch "package: name='cn\.hlhlawyer\.lawlink\.dialer' versionCode='4' versionName='1\.3'"
-        ) {
-            throw "Recovered APK metadata does not match App 1.3."
-        }
-        if ($badgingText -match "(?m)^application-debuggable$") {
-            throw "Recovered APK is debuggable."
-        }
+    $badging = Invoke-CapturedProcess `
+        -FileName $aapt `
+        -Arguments ('dump badging "{0}"' -f $apkPath)
+    $badgingText = $badging.StdOut + $badging.StdErr
+    if (
+        $badging.ExitCode -ne 0 -or
+        $badgingText -notmatch "package: name='cn\.hlhlawyer\.lawlink\.dialer' versionCode='4' versionName='1\.3'"
+    ) {
+        throw "Release APK metadata does not match App 1.3."
+    }
+    if ($badgingText -match "(?m)^application-debuggable$") {
+        throw "Release APK is debuggable."
+    }
 
-        $java = Join-Path $JavaHome "bin\java.exe"
-        $signerArguments = (
-            '-Xmx1024M -Xss1m -jar "{0}" ' +
-            'verify --verbose --print-certs "{1}"'
-        ) -f $apksignerJar, $apkPath
-        $signer = Invoke-CapturedProcess `
-            -FileName $java `
-            -Arguments $signerArguments
-        $signerText = $signer.StdOut + $signer.StdErr
-        if ($signer.ExitCode -ne 0) {
-            throw "Recovered APK signature does not verify."
-        }
-        if (
-            $signerText -notmatch "v1 scheme[^:]*:\s*true" -or
-            $signerText -notmatch "v2 scheme[^:]*:\s*true"
-        ) {
-            throw "Recovered APK is missing v1/v2 signatures."
-        }
-        $signerCount = [regex]::Match(
-            $signerText,
-            "Number of signers:\s*(\d+)"
-        ).Groups[1].Value
-        if ($signerCount -ne "1") {
-            throw "Recovered APK must have exactly one signer."
-        }
-        $certificateSha256 = [regex]::Match(
-            $signerText,
-            "certificate SHA-256 digest:\s*([0-9a-f]+)"
-        ).Groups[1].Value.ToLowerInvariant()
-        if (
-            $certificateSha256 -ne
-            (Get-ExpectedReleaseCertificateSha256)
-        ) {
-            throw "Recovered APK certificate does not match."
-        }
-        return [pscustomobject]@{
-            apkPath = $apkPath
-            certificateSha256 = $certificateSha256
-            size = (Get-Item -LiteralPath $apkPath).Length
-            sha256 = (Get-FileHash `
-                -LiteralPath $apkPath `
-                -Algorithm SHA256).Hash.ToLowerInvariant()
-        }
-    } finally {
-        if ($mapping -and $mapping.Drive) {
-            [void](Remove-VerifiedReleaseDrive `
-                -DriveLetter $mapping.Drive)
-        }
+    $java = Join-Path $JavaHome "bin\java.exe"
+    $signerArguments = (
+        '-Xmx1024M -Xss1m -jar "{0}" ' +
+        'verify --verbose --print-certs "{1}"'
+    ) -f $apksignerJar, $apkPath
+    $signer = Invoke-CapturedProcess `
+        -FileName $java `
+        -Arguments $signerArguments
+    $signerText = $signer.StdOut + $signer.StdErr
+    if ($signer.ExitCode -ne 0) {
+        throw "Release APK signature does not verify."
+    }
+    if (
+        $signerText -notmatch "v1 scheme[^:]*:\s*true" -or
+        $signerText -notmatch "v2 scheme[^:]*:\s*true"
+    ) {
+        throw "Release APK is missing v1/v2 signatures."
+    }
+    $signerCount = [regex]::Match(
+        $signerText,
+        "Number of signers:\s*(\d+)"
+    ).Groups[1].Value
+    if ($signerCount -ne "1") {
+        throw "Release APK must have exactly one signer."
+    }
+    $certificateSha256 = [regex]::Match(
+        $signerText,
+        "certificate SHA-256 digest:\s*([0-9a-f]+)"
+    ).Groups[1].Value.ToLowerInvariant()
+    if (
+        $certificateSha256 -ne
+        (Get-ExpectedReleaseCertificateSha256)
+    ) {
+        throw "Release APK certificate does not match."
+    }
+    return [pscustomobject]@{
+        apkPath = $apkPath
+        certificateSha256 = $certificateSha256
+        size = (Get-Item -LiteralPath $apkPath).Length
+        sha256 = Get-FileSha256Hex -Path $apkPath
     }
 }
 
@@ -1393,7 +1422,7 @@ function Export-RecoveryKit {
         Set-UserOnlyAcl -Path $kitBackupPath
 
         $hashLines = @(
-            "$((Get-FileHash -LiteralPath $kitBackupPath -Algorithm SHA256).Hash.ToLowerInvariant())  lawlink-dialer-release-keystore.aes256"
+            "$(Get-FileSha256Hex -Path $kitBackupPath)  lawlink-dialer-release-keystore.aes256"
         ) -join "`r`n"
         $hashPath = Join-Path $RecoveryKitPath "SHA256SUMS.txt"
         Write-AtomicBytes `
@@ -1601,21 +1630,25 @@ function Restore-KeystoreBackup {
             keyPassword = [string]$bundle.keyPassword
             keyAlias = [string]$bundle.keyAlias
         }
+        $localVolumeRoot = Get-LocalFixedVolumeRoot `
+            -PreferredRoot "D:\"
         $restoreBuildRoot = New-EmptyAsciiDirectory `
-            -Prefix "lawlink-dialer-restore-build"
+            -Prefix "LawLinkRestoreBuild" `
+            -PreferredVolumeRoot $localVolumeRoot
         $restoreOutputRoot = New-EmptyAsciiDirectory `
-            -Prefix "lawlink-dialer-restore-output"
-        Invoke-GradleBuild `
-            -Tasks @("clean", "assembleRelease") `
-            -Credentials $recoveredCredentials `
-            -AndroidBuildRoot $restoreBuildRoot
-        $freshApkPath = Join-Path $restoreBuildRoot (
-            "app\outputs\apk\release\app-release.apk"
-        )
-        if (-not (Test-Path -LiteralPath $freshApkPath -PathType Leaf)) {
-            throw "Fresh recovered build did not produce app-release.apk."
+            -Prefix "LawLinkRestoreOutput" `
+            -PreferredVolumeRoot $localVolumeRoot
+        $restoreMapping = New-AsciiRepoJunction -RepoRoot $repoRoot
+        try {
+            $verification = Invoke-DialerReleaseBuild `
+                -AndroidBuildRoot $restoreBuildRoot `
+                -Credentials $recoveredCredentials `
+                -Mapping $restoreMapping
+        } finally {
+            Remove-AsciiRepoJunction `
+                -Mapping $restoreMapping `
+                -RepoRoot $repoRoot
         }
-        $verification = Test-SignedReleaseApk -ApkPath $freshApkPath
         if (
             $verification.certificateSha256 -ne
             $restoredCertificateSha256 -or
@@ -1624,7 +1657,7 @@ function Restore-KeystoreBackup {
         ) {
             throw "Fresh APK certificate does not match recovered and pinned certificates."
         }
-        $freshApkBytes = [IO.File]::ReadAllBytes($freshApkPath)
+        $freshApkBytes = [IO.File]::ReadAllBytes($verification.apkPath)
         $restoredApkCopyPath = Join-Path $restoreOutputRoot (
             "lawlink-dialer-restored-v4.apk"
         )
@@ -1681,19 +1714,47 @@ switch ($Action) {
         if ($ReleaseGradleTasks -notcontains "assembleRelease") {
             throw "Build must include assembleRelease."
         }
-        Write-Output "Running unprivileged verification Gradle."
-        Invoke-GradleBuild `
-            -Tasks $VerificationGradleTasks `
-            -Credentials $null
-        $credentials = Get-ReleaseCredentials
-        try {
-            Write-Output "Running isolated release signing Gradle."
-            Invoke-GradleBuild `
-                -Tasks $ReleaseGradleTasks `
-                -Credentials $credentials
-        } finally {
-            $credentials = $null
+        if ($VerificationGradleTasks -notcontains "clean") {
+            throw "Verification build must include clean."
         }
+        $localVolumeRoot = Get-LocalFixedVolumeRoot `
+            -PreferredRoot "D:\"
+        $buildRoot = New-EmptyAsciiDirectory `
+            -Prefix "LawLinkBuild" `
+            -PreferredVolumeRoot $localVolumeRoot
+        $buildMapping = New-AsciiRepoJunction -RepoRoot $repoRoot
+        try {
+            Write-Output "Running unprivileged verification Gradle."
+            Invoke-GradleBuild `
+                -Tasks $VerificationGradleTasks `
+                -Credentials $null `
+                -AndroidBuildRoot $buildRoot `
+                -Mapping $buildMapping
+            $credentials = Get-ReleaseCredentials
+            try {
+                Write-Output "Running isolated release signing Gradle."
+                $verification = Invoke-DialerReleaseBuild `
+                    -AndroidBuildRoot $buildRoot `
+                    -Credentials $credentials `
+                    -Mapping $buildMapping `
+                    -Tasks $ReleaseGradleTasks
+            } finally {
+                $credentials = $null
+            }
+        } finally {
+            Remove-AsciiRepoJunction `
+                -Mapping $buildMapping `
+                -RepoRoot $repoRoot
+        }
+        Write-Output "ASCII build root:"
+        Write-Output $buildRoot
+        Write-Output "Release APK:"
+        Write-Output $verification.apkPath
+        Write-Output ("APK SHA256: " + $verification.sha256)
+        Write-Output (
+            "Certificate SHA256: " +
+            $verification.certificateSha256
+        )
         Write-Output "Release build completed."
     }
     "CreateBackup" {

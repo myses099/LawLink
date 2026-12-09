@@ -21,10 +21,16 @@ foreach ($name in $signingEnvironmentNames) {
     )
     [Environment]::SetEnvironmentVariable($name, $null, "Process")
 }
+$savedTemp = $env:TEMP
+$savedTmp = $env:TMP
+$gradleTempRoot = Get-AsciiGradleTempRoot `
+    -PreferredVolumeRoot "D:\"
+$env:TEMP = $gradleTempRoot
+$env:TMP = $gradleTempRoot
 
 $mapping = $null
 try {
-    $mapping = Get-VerifiedReleaseBuildPath -RepoRoot $repoRoot
+    $mapping = New-AsciiRepoJunction -RepoRoot $repoRoot
 
     $env:JAVA_HOME =
         "C:\Program Files\Microsoft\jdk-21.0.13.103-hotspot"
@@ -92,7 +98,7 @@ try {
             ) {
                 throw (
                     "Release signing fail-closed test failed for an unexpected " +
-                    "reason: " + $case.Name
+                    "reason: " + $case.Name + "`r`n" + $output
                 )
             }
             $passed += 1
@@ -152,8 +158,8 @@ try {
         }
     }
 } finally {
-    if ($mapping -and $mapping.Drive) {
-        [void](Remove-VerifiedReleaseDrive -DriveLetter $mapping.Drive)
+    if ($mapping) {
+        Remove-AsciiRepoJunction -Mapping $mapping -RepoRoot $repoRoot
     }
     foreach ($name in $signingEnvironmentNames) {
         [Environment]::SetEnvironmentVariable(
@@ -162,4 +168,6 @@ try {
             "Process"
         )
     }
+    $env:TEMP = $savedTemp
+    $env:TMP = $savedTmp
 }

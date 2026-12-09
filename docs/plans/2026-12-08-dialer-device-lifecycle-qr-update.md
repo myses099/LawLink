@@ -240,8 +240,16 @@ Golden vector: `cn.hlhlawyer.lawlink.dialer` + `android-id-1` must hash to
 ```powershell
 $env:JAVA_HOME='C:\Program Files\Microsoft\jdk-21.0.13.103-hotspot'
 $env:ANDROID_HOME='D:\AndroidSdkLawLink'
-subst Z: 'D:\CODEX数据库\AI法律\.tmp\lawlink-upstream'
-& 'Z:\android\gradlew.bat' -p Z:\android testDebugUnitTest --tests '*DeviceIdentityTest'
+. scripts/dialer-release-drive.ps1
+$mapping = New-AsciiRepoJunction -RepoRoot (Get-Location)
+try {
+  & "$($mapping.Root)\android\gradlew.bat" `
+    -p "$($mapping.Root)\android" `
+    testDebugUnitTest --tests '*DeviceIdentityTest' `
+    --no-daemon --console=plain
+} finally {
+  Remove-AsciiRepoJunction -Mapping $mapping -RepoRoot (Get-Location)
+}
 ```
 
 Expected: FAIL because the package-scoped hash/read seam and stable failure
@@ -969,13 +977,16 @@ traverse symbolic links or junctions.
 npm run release:dialer:build
 ```
 
-The wrapper handles JDK 21, Android SDK, and the ASCII `subst` path required
-by the current Windows checkout. Drive letters are tried sequentially by
-attempting `subst` and verifying readable mapped `gradlew.bat` and
-`variables.gradle` bytes against the repository. Failed mappings are
-immediately removed before trying the next letter. Tests cover occupied,
-disconnected, and wrong/unreadable mapped-drive scenarios. All Gradle calls
-use `--console=plain`.
+The wrapper handles JDK 21, Android SDK, and the ASCII build path through a
+unique NTFS junction on a local fixed volume. It verifies mapped
+`settings.gradle`, `gradlew.bat`, and `variables.gradle` bytes, creates and
+deletes a probe under `android/build`, and runs `gradlew help` before any build
+task. Failure removes the junction and aborts; cleanup removes only the link
+and verifies the source repository remains. Tests cover occupied paths,
+junction content, help execution, link-only cleanup, and absence of removable
+drive mapping calls. Gradle child processes use a short ASCII `TEMP`/`TMP`
+root to avoid JDK loopback socket path failures. All Gradle calls use
+`--console=plain`.
 
 **Step 5: Verify signature and version**
 

@@ -151,9 +151,11 @@ D:\LawLinkAndroidBuild\app\outputs\apk\debug\app-debug.apk
 4. `scripts/build-dialer-release.ps1` 负责解密 DPAPI 凭据，仅把四个签名变量
    注入单独的 `assembleRelease` Gradle 子进程。`clean/testDebugUnitTest`
    先在无签名变量的独立子进程执行，并处理 JDK 21、Android SDK 与非 ASCII
-   路径映射。盘符映射必须校验收到仓库对应的 `gradlew.bat` 与
-   `variables.gradle`；失败立即 `subst /D` 后继续。所有 Gradle 使用
-   `--console=plain`。
+   路径。Wrapper 在本地固定卷创建唯一 ASCII NTFS junction，校验映射的
+   `settings.gradle`、`gradlew.bat`、`variables.gradle`，在 `android/build`
+   写删探针并执行 `gradlew help`。Gradle 子进程的 `TEMP`/`TMP` 同时指向
+   短 ASCII 本地临时根，避免 JDK loopback socket 路径失败。所有 Gradle
+   使用 `--console=plain`。
 5. keystore 另做 AES-256/HMAC 可携加密备份；随机恢复口令同时保存在 DPAPI
    CurrentUser 文件和 Windows Credential Manager。备份必须能解密并通过
    keystore hash 与证书指纹校验。

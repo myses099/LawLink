@@ -222,9 +222,12 @@
   DPAPI CurrentUser 记录。
 - 所有秘密路径先规范化，必须位于仓库外，且路径组件不得包含 symlink 或
   junction。仓库忽略 `*.p12`、`*.pfx`。
-- Windows ASCII 盘符映射逐盘尝试 `subst`，映射成功后校验收到的
-  `gradlew.bat` 与 `variables.gradle` 内容；不可读或内容不符立即 `/D`
-  卸载并继续，不以盘符可访问性作为映射成功依据。
+- Windows ASCII 构建路径在本地固定卷创建唯一
+  `LawLinkRepoBuild-<guid>` NTFS junction 指向仓库。创建后校验映射的
+  `settings.gradle`、`gradlew.bat`、`variables.gradle`，在 `android/build`
+  写删探针并成功运行 `gradlew help`；任一失败立即删除 junction 并报错。
+  清理只删除 junction link，不递归删除，也不影响源仓库。Gradle 子进程的
+  `TEMP`/`TMP` 指向短 ASCII 本地临时根，避免 JDK loopback socket 路径失败。
 - 所有 Gradle 调用使用 `--console=plain`。Fail-closed 任务摘要连续执行
   3 轮，并覆盖 `aR`、`packageRelease`、`bundle`、`assemble`、`build`、
   `signingReport`。
