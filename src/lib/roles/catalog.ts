@@ -34,6 +34,7 @@ export const PERMISSIONS = [
   { key: "reports.read", label: "查看报表", group: "归档与导出", scopes: ["OWN", "ALL"] },
   { key: "reports.export", label: "导出报表", group: "归档与导出", scopes: ["OWN", "ALL"] },
   { key: "announcements.manage", label: "管理公告", group: "行政事务", scopes: ["ALL"] },
+  { key: "equipment.manage", label: "管理设备资产", group: "行政事务", scopes: ["ALL"] },
   { key: "firm-files.manage", label: "管理律所公共资料", group: "行政事务", scopes: ["ALL"] },
   { key: "express.manage", label: "登记及维护快递", group: "行政事务", scopes: ["OWN", "ALL"] },
   { key: "contacts.manage", label: "录入及维护外部联系人", group: "行政事务", scopes: ["OWN", "ALL"] },
@@ -45,7 +46,7 @@ export type EnterprisePermissionKey = Extract<PermissionKey, `enterprise.${strin
 export type CrmPermissionKey = Extract<PermissionKey, `crm.${string}`>;
 export type RoleScope = "OWN" | "TEAM" | "ALL";
 export type RoleGrant = { permissionKey: PermissionKey; scope: RoleScope };
-export type RoleUser = { role: string; rolePermissions?: RoleGrant[]; roleName?: string; managerAuthorized?: boolean };
+export type RoleUser = { role: string; systemRole?: string | null; rolePermissions?: RoleGrant[]; roleName?: string; managerAuthorized?: boolean };
 export const MANAGER_AUTHORIZABLE_EXCLUDED_ROLES = [
   "CUSTOM",
   "CLIENT_ADVISOR",

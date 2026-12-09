@@ -13,7 +13,7 @@ export default async function EnterpriseImportPage() {
   }
 
   const history = await listEnterpriseImportBatches({
-    take: 20,
+    take: 100,
     requireEnterpriseImportAdmin: async () => ({ user: session.user }),
   });
   return (
