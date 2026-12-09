@@ -386,6 +386,14 @@ export async function applyDialCompletionTx(
     throw new ActionError("外呼规则尚未初始化");
   }
 
+  const claimed = isConnectedDialResult(input.technicalResult)
+    ? await claimConnectedLeadTx(tx, {
+        command,
+        now,
+        defaultFollowUpDays: settings.defaultFollowUpDays,
+      })
+    : { claimed: false, followUpAt: null, conflict: null };
+
   if (input.technicalResult !== "FAILED") {
     await tx.salesLead.updateMany({
       where: {
@@ -399,14 +407,6 @@ export async function applyDialCompletionTx(
       },
     });
   }
-
-  const claimed = isConnectedDialResult(input.technicalResult)
-    ? await claimConnectedLeadTx(tx, {
-        command,
-        now,
-        defaultFollowUpDays: settings.defaultFollowUpDays,
-      })
-    : { claimed: false, followUpAt: null, conflict: null };
 
   const pauseForWechat =
     command.session.status === "ACTIVE" &&
