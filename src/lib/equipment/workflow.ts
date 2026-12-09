@@ -37,7 +37,8 @@ export const EQUIPMENT_VIEWS = {
 export type EquipmentView = keyof typeof EQUIPMENT_VIEWS;
 
 export function canManageEquipment(user: RoleUser) {
-  return user.role === "CUSTOM" && scopeFor(user, "equipment.manage") === "ALL";
+  return user.systemRole === "SUPER_ADMIN" ||
+    (user.role === "CUSTOM" && scopeFor(user, "equipment.manage") === "ALL");
 }
 
 export function normalizeAssetTag(value: string) {

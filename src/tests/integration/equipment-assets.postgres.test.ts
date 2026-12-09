@@ -26,6 +26,7 @@ describe.skipIf(!databaseUrl)("资产保管 · PostgreSQL", () => {
   let manager: string;
   let alice: string;
   let bob: string;
+  let systemAdmin: string;
   let outsider: string;
   let former: string;
   const run = randomUUID().slice(0, 8);
@@ -47,9 +48,9 @@ describe.skipIf(!databaseUrl)("资产保管 · PostgreSQL", () => {
         name, email: `${name}-${run}@example.test`, passwordHash: "fixture-not-a-password",
         role: fields.roleDefinitionId ? "CUSTOM" : "LAWYER", ...fields,
       } }).then(user => user.id);
-    [manager, alice, bob, outsider, former] = await Promise.all([
+    [manager, alice, bob, systemAdmin, outsider, former] = await Promise.all([
       add("行政", { roleDefinitionId: role.id }), add("甲"), add("乙"),
-      add("旁人", { systemRole: "SUPER_ADMIN" }), add("待停用"),
+      add("系统管理员", { systemRole: "SUPER_ADMIN" }), add("旁人"), add("待停用"),
     ]);
   });
 
@@ -72,8 +73,9 @@ describe.skipIf(!databaseUrl)("资产保管 · PostgreSQL", () => {
     return db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } });
   }
 
-  it("显式资产授权才允许建档，超级管理员身份不顶替", async () => {
-    await expect(registerEquipment(db, outsider, registration())).rejects.toThrow(/资产管理权限/);
+  it("系统管理员和显式资产授权都可以建档", async () => {
+    const adminAsset = await registerEquipment(db, systemAdmin, registration());
+    expect(adminAsset.state).toBe("IN_STOCK");
     const asset = await registerEquipment(db, manager, registration());
     expect(asset.state).toBe("IN_STOCK");
     await expect(registerEquipment(db, manager, { ...registration(), tag: asset.tag.toLowerCase() }))
@@ -153,6 +155,7 @@ describe.skipIf(!databaseUrl)("资产保管 · PostgreSQL", () => {
     });
     expect((await listEquipment(db, manager, { view: "offboarding", query: asset.tag })).items).toHaveLength(1);
     expect(await db.notification.count({ where: { userId: manager, refType: "EquipmentOffboarding", refId: former } })).toBe(1);
+    expect(await db.notification.count({ where: { userId: systemAdmin, refType: "EquipmentOffboarding", refId: former } })).toBe(1);
     await expect(beginHandover(db, former, { assetId: asset.id, version: asset.version, kind: "RETURN" })).rejects.toThrow(/停用/);
     const request = await beginHandover(db, manager, { assetId: asset.id, version: asset.version, kind: "RETURN" });
     await decideHandover(db, manager, { handoverId: request.id, outcome: "CONFIRMED", checked: true });

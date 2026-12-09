@@ -46,7 +46,7 @@ export type EnterprisePermissionKey = Extract<PermissionKey, `enterprise.${strin
 export type CrmPermissionKey = Extract<PermissionKey, `crm.${string}`>;
 export type RoleScope = "OWN" | "TEAM" | "ALL";
 export type RoleGrant = { permissionKey: PermissionKey; scope: RoleScope };
-export type RoleUser = { role: string; rolePermissions?: RoleGrant[]; roleName?: string; managerAuthorized?: boolean };
+export type RoleUser = { role: string; systemRole?: string | null; rolePermissions?: RoleGrant[]; roleName?: string; managerAuthorized?: boolean };
 export const MANAGER_AUTHORIZABLE_EXCLUDED_ROLES = [
   "CUSTOM",
   "CLIENT_ADVISOR",

@@ -8,6 +8,7 @@ export const equipmentPerson = {
   name: true,
   active: true,
   role: true,
+  systemRole: true,
   roleDefinition: { select: { active: true } },
 } satisfies Prisma.UserSelect;
 
@@ -26,8 +27,13 @@ export const unavailableEquipmentAccount = {
 
 export const equipmentManagerWhere = {
   active: true,
-  role: "CUSTOM",
-  roleDefinition: { active: true, permissions: { some: { permissionKey: "equipment.manage", scope: "ALL" } } },
+  OR: [
+    { systemRole: "SUPER_ADMIN" },
+    {
+      role: "CUSTOM",
+      roleDefinition: { active: true, permissions: { some: { permissionKey: "equipment.manage", scope: "ALL" } } },
+    },
+  ],
 } satisfies Prisma.UserWhereInput;
 
 /** Compatible with the existing role edit lock; account disable uses the row lock. */
@@ -46,7 +52,9 @@ export async function equipmentActor(db: Prisma.TransactionClient, id: string, w
   return {
     id: actor.id,
     manager: canManageEquipment({
-      role: actor.role, rolePermissions: validGrants(actor.roleDefinition?.permissions ?? []),
+      role: actor.role,
+      systemRole: actor.systemRole,
+      rolePermissions: validGrants(actor.roleDefinition?.permissions ?? []),
     }),
   };
 }
