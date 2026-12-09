@@ -9,7 +9,7 @@ import {
 import { requireCrmSession } from "@/lib/crm/session";
 import { prisma } from "@/lib/prisma";
 import { crmScopeFor } from "@/lib/roles/catalog";
-import { isDeviceOnline } from "@/server/crm/dialer/devices";
+import { loadCallConsoleData } from "@/server/crm/dialer/call-console-data";
 import { CallConsole, type DialConsoleCall } from "./_components/call-console";
 
 const consoleCommandSelect = {
@@ -61,57 +61,14 @@ export default async function CrmCallConsolePage() {
   const canWrite = Boolean(crmScopeFor(login.user, "crm.write"));
   const now = new Date();
   const recentDecisionWindow = new Date(now.getTime() - 10 * 60_000);
-  const [deviceRows, activeDeviceCount, dialSession, dialSettings] =
-    await Promise.all([
-      prisma.crmDialDevice.findMany({
-        where: {
-          userId: login.user.id,
-          revokedAt: null,
-        },
-        orderBy: [
-          { lastHeartbeatAt: "desc" },
-          { updatedAt: "desc" },
-          { id: "asc" },
-        ],
-        take: 1,
-        select: {
-          id: true,
-          name: true,
-          platform: true,
-          appVersion: true,
-          lastHeartbeatAt: true,
-        },
-      }),
-      prisma.crmDialDevice.count({
-        where: {
-          userId: login.user.id,
-          revokedAt: null,
-        },
-      }),
-      prisma.crmDialSession.findFirst({
-        where: {
-          startedById: login.user.id,
-          status: { in: ["ACTIVE", "PAUSED", "PAUSED_WECHAT"] },
-          endedAt: null,
-        },
-        orderBy: [{ startedAt: "desc" }, { id: "asc" }],
-        select: {
-          id: true,
-          deviceId: true,
-          status: true,
-          pauseReason: true,
-          pausedAt: true,
-          processedCount: true,
-          connectedCount: true,
-          wechatCount: true,
-        },
-      }),
-      prisma.crmDialSettings.findUnique({
-        where: { id: "default" },
-        select: { wechatPauseSeconds: true },
-      }),
-    ]);
-  const deviceConflict = activeDeviceCount > 1;
+  const consoleData = await loadCallConsoleData(prisma, login.user, now);
+  const device = consoleData.device;
+  const deviceConflict = consoleData.deviceState === "CONFLICT";
+  const dialSession = consoleData.session;
+  const dialSettings = await prisma.crmDialSettings.findUnique({
+    where: { id: "default" },
+    select: { wechatPauseSeconds: true },
+  });
   const pausedAt = dialSession?.pausedAt ?? null;
   const shouldQuerySetupFailure =
     dialSession?.status === "PAUSED" &&
@@ -311,19 +268,6 @@ export default async function CrmCallConsolePage() {
     };
   }
 
-  const currentDeviceRow = deviceRows[0];
-  const device =
-    !deviceConflict && currentDeviceRow
-      ? {
-          id: currentDeviceRow.id,
-          name: currentDeviceRow.name,
-          platform: currentDeviceRow.platform,
-          appVersion: currentDeviceRow.appVersion,
-          online: isDeviceOnline(currentDeviceRow.lastHeartbeatAt, now),
-          lastHeartbeatAt:
-            currentDeviceRow.lastHeartbeatAt?.toISOString() ?? null,
-        }
-      : null;
   const session = dialSession
     ? {
         ...dialSession,

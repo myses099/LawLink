@@ -46,6 +46,11 @@ import {
   type DialConsoleSession,
 } from "@/app/(app)/crm/call-console/_components/call-console";
 import type { DialConsoleDevice } from "@/app/(app)/crm/call-console/_components/device-pairing";
+import type { CrmDialSessionStatus } from "@/lib/crm/dialer/constants";
+import {
+  loadCallConsoleData,
+  type CallConsoleLoaderDatabase,
+} from "@/server/crm/dialer/call-console-data";
 
 const DEVICE: DialConsoleDevice = {
   id: "cmdevice00000000000000001",
@@ -98,6 +103,160 @@ const PENDING_CALL: DialConsoleCall = {
   canMarkDecisionMaker: true,
 };
 
+const CALL_CONSOLE_NOW = new Date("2026-12-09T06:00:00.000Z");
+
+type FakeDeviceRow = {
+  id: string;
+  name: string;
+  platform: string;
+  appVersion: string | null;
+  lastHeartbeatAt: Date | null;
+  updatedAt: Date;
+  userId: string;
+  revokedAt: Date | null;
+};
+
+type FakeSessionRow = {
+  id: string;
+  deviceId: string;
+  startedById: string;
+  status: CrmDialSessionStatus;
+  pauseReason: string | null;
+  pausedAt: Date | null;
+  processedCount: number;
+  connectedCount: number;
+  wechatCount: number;
+  startedAt: Date;
+  endedAt: Date | null;
+};
+
+function fakeDevice(
+  overrides: Partial<FakeDeviceRow> = {},
+): FakeDeviceRow {
+  return {
+    id: DEVICE.id,
+    name: DEVICE.name,
+    platform: DEVICE.platform,
+    appVersion: DEVICE.appVersion,
+    lastHeartbeatAt: new Date(CALL_CONSOLE_NOW.getTime() - 30_000),
+    updatedAt: new Date(CALL_CONSOLE_NOW.getTime() - 60_000),
+    userId: "user-current",
+    revokedAt: null,
+    ...overrides,
+  };
+}
+
+function fakeSession(
+  overrides: Partial<FakeSessionRow> = {},
+): FakeSessionRow {
+  return {
+    id: "cmsession000000000000010",
+    deviceId: DEVICE.id,
+    startedById: "user-current",
+    status: "PAUSED",
+    pauseReason: "销售手动暂停",
+    pausedAt: new Date(CALL_CONSOLE_NOW.getTime() - 30_000),
+    processedCount: 3,
+    connectedCount: 1,
+    wechatCount: 0,
+    startedAt: new Date(CALL_CONSOLE_NOW.getTime() - 60_000),
+    endedAt: null,
+    ...overrides,
+  };
+}
+
+function fakeCallConsoleDatabase(input: {
+  devices: FakeDeviceRow[];
+  sessions: FakeSessionRow[];
+}) {
+  const calls: string[] = [];
+  const findMany = vi.fn(async (raw: unknown) => {
+    calls.push("device");
+    const query = raw as {
+      where: { userId: string; revokedAt: null };
+      orderBy: Array<{
+        lastHeartbeatAt?: "desc";
+        updatedAt?: "desc";
+        id?: "asc";
+      }>;
+      take: number;
+    };
+    return input.devices
+      .filter(
+        (device) =>
+          device.userId === query.where.userId &&
+          device.revokedAt === query.where.revokedAt,
+      )
+      .sort((left, right) => {
+        const heartbeatDifference =
+          (right.lastHeartbeatAt?.getTime() ?? -Infinity) -
+          (left.lastHeartbeatAt?.getTime() ?? -Infinity);
+        if (heartbeatDifference !== 0) return heartbeatDifference;
+        const updatedDifference =
+          right.updatedAt.getTime() - left.updatedAt.getTime();
+        if (updatedDifference !== 0) return updatedDifference;
+        return left.id.localeCompare(right.id);
+      })
+      .slice(0, query.take)
+      .map((device) => ({
+        id: device.id,
+        name: device.name,
+        platform: device.platform,
+        appVersion: device.appVersion,
+        lastHeartbeatAt: device.lastHeartbeatAt,
+      }));
+  });
+  const findFirst = vi.fn(async (raw: unknown) => {
+    calls.push("session");
+    const query = raw as {
+      where: {
+        startedById: string;
+        deviceId: string;
+        status: { in: CrmDialSessionStatus[] };
+        endedAt: null;
+      };
+      orderBy: Array<{ startedAt?: "desc"; id?: "desc" }>;
+    };
+    const session =
+      input.sessions
+        .filter(
+          (candidate) =>
+            candidate.startedById === query.where.startedById &&
+            candidate.deviceId === query.where.deviceId &&
+            candidate.endedAt === query.where.endedAt &&
+            query.where.status.in.includes(candidate.status),
+        )
+        .sort((left, right) => {
+          const startedDifference =
+            right.startedAt.getTime() - left.startedAt.getTime();
+          if (startedDifference !== 0) return startedDifference;
+          return right.id.localeCompare(left.id);
+        })[0] ?? null;
+    return session
+      ? {
+          id: session.id,
+          deviceId: session.deviceId,
+          status: session.status,
+          pauseReason: session.pauseReason,
+          pausedAt: session.pausedAt,
+          processedCount: session.processedCount,
+          connectedCount: session.connectedCount,
+          wechatCount: session.wechatCount,
+        }
+      : null;
+  });
+
+  return {
+    calls,
+    findMany,
+    findFirst,
+    database: {
+      crmDialDevice: { findMany },
+      crmDialSession: { findFirst },
+    } as unknown as CallConsoleLoaderDatabase,
+  };
+}
+
 describe("电脑端自动外呼控制台", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -114,40 +273,150 @@ describe("电脑端自动外呼控制台", () => {
     });
   });
 
-  it("页面只查询当前用户一台未撤销设备，且异常重复时进入支持错误态", () => {
-    const source = readFileSync(
-      path.join(
-        process.cwd(),
-        "src/app/(app)/crm/call-console/page.tsx",
-      ),
-      "utf8",
-    );
-    const queryStart = source.indexOf(
-      "prisma.crmDialDevice.findMany({",
-    );
-    const queryEnd = source.indexOf(
-      "prisma.crmDialSession.findFirst({",
-      queryStart,
+  it("loader 在无设备时返回空状态且不查询会话", async () => {
+    const fake = fakeCallConsoleDatabase({
+      devices: [],
+      sessions: [fakeSession()],
+    });
+
+    const result = await loadCallConsoleData(
+      fake.database,
+      { id: "user-current" },
+      CALL_CONSOLE_NOW,
     );
 
-    expect(queryStart).toBeGreaterThan(-1);
-    expect(queryEnd).toBeGreaterThan(queryStart);
-    const query = source.slice(queryStart, queryEnd);
+    expect(result).toEqual({
+      deviceState: "NONE",
+      device: null,
+      session: null,
+    });
+    expect(fake.calls).toEqual(["device"]);
+    expect(fake.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          userId: "user-current",
+          revokedAt: null,
+        },
+        orderBy: [
+          { lastHeartbeatAt: "desc" },
+          { updatedAt: "desc" },
+          { id: "asc" },
+        ],
+        take: 2,
+      }),
+    );
+    expect(fake.findFirst).not.toHaveBeenCalled();
+  });
 
-    expect(query).toContain("userId: login.user.id");
-    expect(query).toContain("revokedAt: null");
-    expect(query).toContain('lastHeartbeatAt: "desc"');
-    expect(query).toContain('updatedAt: "desc"');
-    expect(query).toContain('id: "asc"');
-    expect(query).toContain("take: 1");
-    expect(query).not.toContain("revokedAt: true");
-    expect(source).toContain("prisma.crmDialDevice.count({");
-    expect(source).toContain(
-      "const deviceConflict = activeDeviceCount > 1",
+  it("loader 只加载当前设备的开放会话", async () => {
+    const currentDevice = fakeDevice();
+    const oldSession = fakeSession({
+      id: "cmsession-old",
+      deviceId: "cmdevice-old",
+      status: "PAUSED",
+      startedAt: new Date(CALL_CONSOLE_NOW.getTime() - 120_000),
+    });
+    const currentSession = fakeSession({
+      id: "cmsession-current",
+      status: "PAUSED_WECHAT",
+      startedAt: new Date(CALL_CONSOLE_NOW.getTime() - 30_000),
+    });
+    const fake = fakeCallConsoleDatabase({
+      devices: [currentDevice],
+      sessions: [oldSession, currentSession],
+    });
+
+    const result = await loadCallConsoleData(
+      fake.database,
+      { id: "user-current" },
+      CALL_CONSOLE_NOW,
     );
-    expect(source).toContain(
-      "deviceConflict={deviceConflict}",
+
+    expect(result.deviceState).toBe("CURRENT");
+    expect(result.device).toMatchObject({
+      id: currentDevice.id,
+      online: true,
+    });
+    expect(result.session?.id).toBe(currentSession.id);
+    expect(fake.calls).toEqual(["device", "session"]);
+    expect(fake.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          startedById: "user-current",
+          deviceId: currentDevice.id,
+          status: {
+            in: ["ACTIVE", "PAUSED", "PAUSED_WECHAT"],
+          },
+          endedAt: null,
+        },
+      }),
     );
+  });
+
+  it("loader 在存在两台未撤销设备时返回冲突且不查询会话", async () => {
+    const fake = fakeCallConsoleDatabase({
+      devices: [
+        fakeDevice({ id: "cmdevice-current" }),
+        fakeDevice({
+          id: "cmdevice-duplicate",
+          lastHeartbeatAt: new Date(
+            CALL_CONSOLE_NOW.getTime() - 20_000,
+          ),
+        }),
+      ],
+      sessions: [fakeSession()],
+    });
+
+    const result = await loadCallConsoleData(
+      fake.database,
+      { id: "user-current" },
+      CALL_CONSOLE_NOW,
+    );
+
+    expect(result).toEqual({
+      deviceState: "CONFLICT",
+      device: null,
+      session: null,
+    });
+    expect(fake.calls).toEqual(["device"]);
+    expect(fake.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ take: 2 }),
+    );
+    expect(fake.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("旧设备的暂停会话不会阻止新设备开始自动外呼", async () => {
+    const currentDevice = fakeDevice({ id: "cmdevice-new" });
+    const oldPausedSession = fakeSession({
+      id: "cmsession-old-paused",
+      deviceId: "cmdevice-old",
+      status: "PAUSED",
+    });
+    const fake = fakeCallConsoleDatabase({
+      devices: [currentDevice],
+      sessions: [oldPausedSession],
+    });
+
+    const result = await loadCallConsoleData(
+      fake.database,
+      { id: "user-current" },
+      CALL_CONSOLE_NOW,
+    );
+
+    expect(result.deviceState).toBe("CURRENT");
+    expect(result.session).toBeNull();
+
+    render(
+      <CallConsole
+        canWrite
+        device={result.device}
+        session={null}
+        call={null}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "开始自动外呼" }),
+    ).toBeEnabled();
   });
 
   it("只有一台当前设备时不渲染设备下拉框", () => {

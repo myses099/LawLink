@@ -178,7 +178,7 @@ function toDeviceSessionSummary(
   };
 }
 
-function openDeviceSessionWhere(input: {
+export function openDeviceSessionWhere(input: {
   userId: string;
   deviceId: string;
 }): Prisma.CrmDialSessionWhereInput {
@@ -192,7 +192,7 @@ function openDeviceSessionWhere(input: {
   };
 }
 
-const OPEN_DEVICE_SESSION_ORDER: Prisma.CrmDialSessionOrderByWithRelationInput[] =
+export const OPEN_DEVICE_SESSION_ORDER: Prisma.CrmDialSessionOrderByWithRelationInput[] =
   [{ startedAt: "desc" }, { id: "desc" }];
 
 export async function resolveAuthenticatedDialSessionActor(
