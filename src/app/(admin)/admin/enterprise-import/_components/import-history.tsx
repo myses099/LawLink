@@ -42,7 +42,9 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 const POLL_INTERVAL_MS = 2_000;
+const POLL_REQUEST_TIMEOUT_MS = 8_000;
 const MAX_POLL_ATTEMPTS = 300;
+const MAX_POLL_FAILURES = 3;
 
 function delay(milliseconds: number) {
   return new Promise<void>((resolve) => {
@@ -150,13 +152,100 @@ export function ImportHistory({
     0,
   );
 
-  const waitForStableBatch = async (batchId: string) => {
-    for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt += 1) {
-      const summary = await pollEnterpriseImportBatchAction({ batchId });
-      if (!summary || summary.status !== "RUNNING") return summary;
-      await delay(POLL_INTERVAL_MS);
+  const pollBatchOnce = async (batchId: string) => {
+    let timeout: number | undefined;
+    try {
+      return await Promise.race([
+        pollEnterpriseImportBatchAction({ batchId }),
+        new Promise<never>((_, reject) => {
+          timeout = window.setTimeout(
+            () => reject(new Error("batch status request timed out")),
+            POLL_REQUEST_TIMEOUT_MS,
+          );
+        }),
+      ]);
+    } finally {
+      if (timeout !== undefined) window.clearTimeout(timeout);
     }
-    return null;
+  };
+
+  const applyAndTrackBatch = async (batchId: string) => {
+    let applyPending = true;
+    let actionError: unknown = null;
+    let actionSummary: PublicEnterpriseImportSummary | null = null;
+    let pollFailures = 0;
+
+    const applyOutcome = applyEnterpriseImportAction({ batchId }).then(
+      (summary) => {
+        applyPending = false;
+        actionSummary = summary;
+        return { kind: "summary" as const, summary };
+      },
+      (error: unknown) => {
+        applyPending = false;
+        actionError = error;
+        return { kind: "error" as const, error };
+      },
+    );
+
+    for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt += 1) {
+      const lead = applyPending
+        ? await Promise.race([
+            applyOutcome,
+            delay(POLL_INTERVAL_MS).then(
+              () => ({ kind: "poll" as const }),
+            ),
+          ])
+        : await delay(POLL_INTERVAL_MS).then(
+            () => ({ kind: "poll" as const }),
+          );
+
+      if (lead.kind === "summary") {
+        if (isTerminalEnterpriseImportStatus(lead.summary.status)) {
+          return { summary: lead.summary, error: null };
+        }
+      } else if (
+        lead.kind === "error" &&
+        lead.error !== null &&
+        lead.error !== undefined
+      ) {
+        actionError = lead.error;
+      }
+
+      let summary: PublicEnterpriseImportSummary | null = null;
+      try {
+        summary = await pollBatchOnce(batchId);
+        pollFailures = 0;
+      } catch (error) {
+        pollFailures += 1;
+        if (pollFailures >= MAX_POLL_FAILURES) {
+          return { summary: null, error: actionError ?? error };
+        }
+      }
+
+      if (summary) {
+        if (isTerminalEnterpriseImportStatus(summary.status)) {
+          return { summary, error: actionError };
+        }
+        if (summary.status === "PREVIEW") {
+          return {
+            summary: null,
+            error:
+              actionError ??
+              new Error("enterprise import did not leave preview"),
+          };
+        }
+      } else if (actionError) {
+        return { summary: null, error: actionError };
+      }
+    }
+
+    return {
+      summary: actionSummary,
+      error:
+        actionError ??
+        new Error("enterprise import status did not become stable"),
+    };
   };
 
   const setDialogOpen = (open: boolean) => {
@@ -196,6 +285,7 @@ export function ImportHistory({
       total: targets.length,
       currentFile: targets[0]?.fileName ?? "",
     });
+    const skippedBatches: string[] = [];
 
     try {
       for (let index = 0; index < targets.length; index += 1) {
@@ -221,39 +311,35 @@ export function ImportHistory({
           ),
         );
 
-        let summary: PublicEnterpriseImportSummary | null = null;
-        try {
-          summary = await applyEnterpriseImportAction({
-            batchId: target.id,
-          });
-          if (!isTerminalEnterpriseImportStatus(summary.status)) {
-            summary = await waitForStableBatch(target.id);
-          }
-        } catch (error) {
-          summary = await waitForStableBatch(target.id).catch(() => null);
-          if (!summary || !isTerminalEnterpriseImportStatus(summary.status)) {
-            setApplyError(
-              userFacingActionErrorMessage(
-                error,
-                "历史批次导入连接中断；已完成的批次会保留，刷新后可继续剩余批次。",
-              ),
-            );
-            setItems((current) =>
-              current.map((batch) =>
-                batch.id === target.id
-                  ? { ...batch, status: "PREVIEW" }
-                  : batch,
-              ),
-            );
-            break;
-          }
-        }
-
-        if (!summary) {
-          setApplyError(
-            "当前批次状态未确认，请刷新页面后继续。",
+        const { summary, error } = await applyAndTrackBatch(target.id);
+        if (!summary || !isTerminalEnterpriseImportStatus(summary.status)) {
+          skippedBatches.push(
+            `${target.fileName}（${userFacingActionErrorMessage(
+              error,
+              "状态未确认",
+            )}）`,
           );
-          break;
+          setItems((current) =>
+            current.map((batch) =>
+              batch.id === target.id
+                ? {
+                    ...batch,
+                    status: "FAILED",
+                    times: {
+                      ...batch.times,
+                      completedAt: new Date(),
+                      updatedAt: new Date(),
+                    },
+                  }
+                : batch,
+            ),
+          );
+          setProgress({
+            done: index + 1,
+            total: targets.length,
+            currentFile: target.fileName,
+          });
+          continue;
         }
         setItems((current) =>
           current.map((batch) =>
@@ -267,11 +353,20 @@ export function ImportHistory({
           total: targets.length,
           currentFile: target.fileName,
         });
+        if (summary.status === "FAILED") {
+          skippedBatches.push(`${target.fileName}（批次处理失败）`);
+        }
       }
     } finally {
       applyLock.current = false;
       setApplying(false);
       setProgress(null);
+      if (skippedBatches.length > 0) {
+        setApplyError(
+          `${skippedBatches.length} 个批次未成功，已跳过并继续后续批次：` +
+            `${skippedBatches.join("；")}。可分别点击“重试”。`,
+        );
+      }
       router.refresh();
     }
   };

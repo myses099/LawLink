@@ -788,6 +788,67 @@ describe("企业档案导入历史", () => {
     });
     expect(mocks.refresh).toHaveBeenCalled();
   });
+
+  it("单个历史批次请求悬挂时按服务端失败结束并继续后续批次", async () => {
+    const pending = [
+      historyItem({
+        id: "batch-pending-1",
+        fileName: "待确认一.xlsx",
+        status: "PREVIEW",
+      }),
+      historyItem({
+        id: "batch-pending-2",
+        fileName: "待确认二.xlsx",
+        status: "PREVIEW",
+      }),
+    ];
+    const stalled = deferred<PublicEnterpriseImportSummary>();
+    mocks.apply
+      .mockReturnValueOnce(stalled.promise)
+      .mockResolvedValueOnce(
+        completedSummary({
+          batchId: "batch-pending-2",
+          fileName: "待确认二.xlsx",
+        }),
+      );
+    mocks.poll.mockResolvedValueOnce({
+      ...previewSummary(),
+      batchId: "batch-pending-1",
+      fileName: "待确认一.xlsx",
+      status: "FAILED",
+      completedAt: new Date("2026-12-03T08:03:00.000Z"),
+    });
+
+    render(<ImportHistory batches={pending} />);
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "继续导入 2 个待确认批次",
+      }),
+    );
+    fireEvent.click(screen.getByLabelText("我已核对历史批次"));
+    fireEvent.click(screen.getByRole("button", { name: "开始导入" }));
+
+    await waitFor(
+      () => expect(mocks.apply).toHaveBeenCalledTimes(2),
+      { timeout: 4_000 },
+    );
+    expect(mocks.apply.mock.calls).toEqual([
+      [{ batchId: "batch-pending-1" }],
+      [{ batchId: "batch-pending-2" }],
+    ]);
+    expect(mocks.poll).toHaveBeenCalledWith({ batchId: "batch-pending-1" });
+    expect(
+      await screen.findByText(/1 个批次未成功，已跳过并继续后续批次/),
+    ).toBeVisible();
+    const desktop = screen.getByRole("region", {
+      name: "桌面导入历史",
+    });
+    const failedRow = within(desktop)
+      .getByText("待确认一.xlsx")
+      .closest("tr");
+    expect(within(failedRow!).getByText("失败")).toBeVisible();
+  });
 });
 
 describe("企业档案导入权限", () => {
