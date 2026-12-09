@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
+import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -22,11 +24,13 @@ internal const val APP_UPDATE_APK_URL =
         "lawlink-dialer-latest.apk"
 private const val APP_UPDATE_FILE_NAME = "lawlink-dialer-latest.apk"
 private const val APP_UPDATE_DIRECTORY = "updates"
-private const val APP_UPDATE_PROVIDER_ROOT = "dialer_updates"
 private const val APP_UPDATE_MIME =
     "application/vnd.android.package-archive"
 private const val MAX_APK_BYTES = 256L * 1024L * 1024L
 private const val DOWNLOAD_BUFFER_BYTES = 32 * 1024
+private const val CONNECT_TIMEOUT_MILLIS = 15_000
+private const val READ_TIMEOUT_MILLIS = 30_000
+private const val UPDATE_TOTAL_TIMEOUT_MILLIS = 5L * 60L * 1_000L
 private val APP_UPDATE_SHA256 = Regex("^[0-9a-f]{64}$")
 
 internal data class AppUpdateRequest(
@@ -129,9 +133,110 @@ internal class AppUpdateException(
     val retryable: Boolean = false,
 ) : Exception(message)
 
+internal interface AppUpdateConnection {
+    fun configure(
+        connectTimeoutMillis: Int,
+        readTimeoutMillis: Int,
+    )
+
+    fun responseCode(): Int
+
+    fun contentLength(): Long
+
+    fun openInputStream(): InputStream
+
+    fun disconnect()
+}
+
+private class HttpAppUpdateConnection(
+    uri: URI,
+) : AppUpdateConnection {
+    private val connection =
+        URL(uri.toString()).openConnection() as HttpURLConnection
+
+    override fun configure(
+        connectTimeoutMillis: Int,
+        readTimeoutMillis: Int,
+    ) {
+        connection.requestMethod = "GET"
+        connection.connectTimeout = connectTimeoutMillis
+        connection.readTimeout = readTimeoutMillis
+        connection.instanceFollowRedirects = false
+        connection.setRequestProperty("Accept", APP_UPDATE_MIME)
+        connection.setRequestProperty("Accept-Encoding", "identity")
+    }
+
+    override fun responseCode(): Int = connection.responseCode
+
+    override fun contentLength(): Long =
+        connection.contentLength.toLong()
+
+    override fun openInputStream(): InputStream =
+        connection.inputStream
+
+    override fun disconnect() {
+        connection.disconnect()
+    }
+}
+
+internal class AppUpdateInstallCoordinator {
+    private val lock = Any()
+    private var running = false
+    private var cancelAction: (() -> Unit)? = null
+
+    fun start(action: () -> Unit): Boolean {
+        synchronized(lock) {
+            if (running) return false
+            cancelAction = action
+            running = true
+            return true
+        }
+    }
+
+    fun finish() {
+        synchronized(lock) {
+            cancelAction = null
+            running = false
+        }
+    }
+
+    fun cancelActive() {
+        val action = synchronized(lock) {
+            val current = cancelAction
+            cancelAction = null
+            running = false
+            current
+        }
+        runCatching { action?.invoke() }
+    }
+
+    val isRunning: Boolean
+        get() = synchronized(lock) { running }
+}
+
 internal class AppUpdateInstaller(
     private val context: Context,
+    private val connectionFactory: (URI) -> AppUpdateConnection = {
+        HttpAppUpdateConnection(it)
+    },
+    private val elapsedRealtime: () -> Long = {
+        SystemClock.elapsedRealtime()
+    },
+    private val totalTimeoutMillis: Long =
+        UPDATE_TOTAL_TIMEOUT_MILLIS,
 ) {
+    @Volatile
+    private var cancelled = false
+
+    @Volatile
+    private var activeConnection: AppUpdateConnection? = null
+
+    @Volatile
+    private var activeInputStream: InputStream? = null
+
+    @Volatile
+    private var activeDestination: File? = null
+
     fun requiresUnknownSourcesPermission(): Boolean {
         val canInstall =
             Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
@@ -150,6 +255,19 @@ internal class AppUpdateInstaller(
         )
     }
 
+    fun cancelActiveDownload() {
+        cancelled = true
+        runCatching { activeInputStream?.close() }
+        runCatching { activeConnection?.disconnect() }
+        activeDestination?.delete()
+    }
+
+    fun cleanupTemporaryFile() {
+        runCatching {
+            File(updateDirectory(context), APP_UPDATE_FILE_NAME).delete()
+        }
+    }
+
     fun downloadAndVerify(
         request: AppUpdateRequest,
         onProgress: (AppUpdateProgress) -> Unit = {},
@@ -157,60 +275,78 @@ internal class AppUpdateInstaller(
         val directory = updateDirectory(context)
         val destination = File(directory, APP_UPDATE_FILE_NAME)
         destination.delete()
+        cancelled = false
+        activeDestination = destination
+        val startedAtMillis = elapsedRealtime()
+        var connection: AppUpdateConnection? = null
+        var input: InputStream? = null
+        var completed = false
 
-        val connection = try {
-            URL(request.uri.toString()).openConnection()
-                as HttpURLConnection
-        } catch (error: Exception) {
-            throw AppUpdateException(
-                "UPDATE_DOWNLOAD_FAILED",
-                "无法连接更新下载服务",
-                retryable = true,
-            )
+        fun checkTransport() {
+            if (cancelled) {
+                throw AppUpdateException(
+                    "UPDATE_CANCELLED",
+                    "更新下载已取消",
+                    retryable = true,
+                )
+            }
+            if (
+                elapsedRealtime() - startedAtMillis >=
+                totalTimeoutMillis
+            ) {
+                throw AppUpdateException(
+                    "UPDATE_TOTAL_TIMEOUT",
+                    "更新下载超过总时限",
+                    retryable = true,
+                )
+            }
         }
 
         try {
-            connection.requestMethod = "GET"
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 30_000
-            connection.instanceFollowRedirects = false
-            connection.setRequestProperty(
-                "Accept",
-                APP_UPDATE_MIME,
+            checkTransport()
+            connection = connectionFactory(request.uri)
+            activeConnection = connection
+            connection.configure(
+                connectTimeoutMillis = CONNECT_TIMEOUT_MILLIS,
+                readTimeoutMillis = READ_TIMEOUT_MILLIS,
             )
-            connection.setRequestProperty(
-                "Accept-Encoding",
-                "identity",
-            )
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+            checkTransport()
+            if (
+                connection.responseCode() !=
+                HttpURLConnection.HTTP_OK
+            ) {
                 throw AppUpdateException(
-                    "UPDATE_DOWNLOAD_FAILED",
+                    "UPDATE_HTTP",
                     "更新下载服务暂不可用",
                     retryable = true,
                 )
             }
-            val contentLength = connection.contentLength.toLong()
+            checkTransport()
+            val contentLength = connection.contentLength()
             if (contentLength <= 0L) {
                 throw AppUpdateException(
-                    "UPDATE_LENGTH_MISSING",
-                    "更新包缺少 Content-Length",
+                    "UPDATE_LENGTH",
+                    "更新包 Content-Length 无效",
                     retryable = true,
                 )
             }
             if (contentLength > MAX_APK_BYTES) {
                 throw AppUpdateException(
-                    "UPDATE_TOO_LARGE",
+                    "UPDATE_LENGTH",
                     "更新包超过允许大小",
                 )
             }
 
             onProgress(AppUpdateProgress("DOWNLOADING", 0))
             var lastPercent = -1
-            connection.inputStream.use { input ->
+            input = connection.openInputStream()
+            activeInputStream = input
+            input.use { stream ->
                 writeDownloadToFile(
-                    input = input,
+                    input = stream,
                     declaredLength = contentLength,
                     destination = destination,
+                    checkTransport = ::checkTransport,
                     onProgress = { copied, total ->
                         val percent = (
                             (copied * 100L) / total
@@ -227,28 +363,42 @@ internal class AppUpdateInstaller(
                     },
                 )
             }
+            input = null
+            activeInputStream = null
+            checkTransport()
             onProgress(AppUpdateProgress("VERIFYING"))
             verifyDownloadedFile(
                 file = destination,
                 expectedSha256 = request.sha256,
                 expectedLength = contentLength,
             )
-            return PreparedAppUpdate(
+            val prepared = PreparedAppUpdate(
                 file = destination,
                 contentUri = fileProviderUri(context, destination),
             )
-        } catch (error: AppUpdateException) {
-            destination.delete()
-            throw error
+            completed = true
+            return prepared
         } catch (error: Exception) {
-            destination.delete()
+            if (cancelled) {
+                throw AppUpdateException(
+                    "UPDATE_CANCELLED",
+                    "更新下载已取消",
+                    retryable = true,
+                )
+            }
+            if (error is AppUpdateException) throw error
             throw AppUpdateException(
-                "UPDATE_DOWNLOAD_FAILED",
+                "UPDATE_NETWORK",
                 "更新包下载失败",
                 retryable = true,
             )
         } finally {
-            connection.disconnect()
+            runCatching { input?.close() }
+            activeInputStream = null
+            activeConnection = null
+            runCatching { connection?.disconnect() }
+            activeDestination = null
+            if (!completed) destination.delete()
         }
     }
 
@@ -325,18 +475,18 @@ internal class AppUpdateInstaller(
                     "拒绝缓存目录之外的文件",
                 )
             }
-            return Uri.Builder()
-                .scheme("content")
-                .authority("${context.packageName}.fileprovider")
-                .appendPath(APP_UPDATE_PROVIDER_ROOT)
-                .appendPath(canonical.name)
-                .build()
+            return FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                canonical,
+            )
         }
 
         fun writeDownloadToFile(
             input: InputStream,
             declaredLength: Long,
             destination: File,
+            checkTransport: (() -> Unit)? = null,
             onProgress: ((Long, Long) -> Unit)? = null,
         ): Long {
             if (
@@ -345,7 +495,7 @@ internal class AppUpdateInstaller(
             ) {
                 destination.delete()
                 throw AppUpdateException(
-                    "UPDATE_LENGTH_MISMATCH",
+                    "UPDATE_LENGTH",
                     "更新包长度无效",
                 )
             }
@@ -355,13 +505,15 @@ internal class AppUpdateInstaller(
                 FileOutputStream(destination).use { output ->
                     val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
                     while (true) {
+                        checkTransport?.invoke()
                         val read = input.read(buffer)
                         if (read < 0) break
                         if (read == 0) continue
+                        checkTransport?.invoke()
                         copied += read
                         if (copied > declaredLength) {
                             throw AppUpdateException(
-                                "UPDATE_LENGTH_MISMATCH",
+                                "UPDATE_LENGTH",
                                 "更新包实际长度超过声明值",
                             )
                         }
@@ -372,16 +524,21 @@ internal class AppUpdateInstaller(
                 }
                 if (copied != declaredLength) {
                     throw AppUpdateException(
-                        "UPDATE_LENGTH_MISMATCH",
+                        "UPDATE_LENGTH",
                         "更新包实际长度与 Content-Length 不一致",
                     )
                 }
                 return copied
             } catch (error: Exception) {
                 destination.delete()
+                try {
+                    checkTransport?.invoke()
+                } catch (transportError: AppUpdateException) {
+                    throw transportError
+                }
                 if (error is AppUpdateException) throw error
                 throw AppUpdateException(
-                    "UPDATE_DOWNLOAD_FAILED",
+                    "UPDATE_NETWORK",
                     "写入更新包失败",
                     retryable = true,
                 )
@@ -405,7 +562,7 @@ internal class AppUpdateInstaller(
             ) {
                 file.delete()
                 throw AppUpdateException(
-                    "UPDATE_LENGTH_MISMATCH",
+                    "UPDATE_LENGTH",
                     "更新包长度校验失败",
                 )
             }
@@ -418,7 +575,7 @@ internal class AppUpdateInstaller(
             ) {
                 file.delete()
                 throw AppUpdateException(
-                    "UPDATE_HASH_MISMATCH",
+                    "UPDATE_HASH",
                     "更新包完整性校验失败",
                 )
             }

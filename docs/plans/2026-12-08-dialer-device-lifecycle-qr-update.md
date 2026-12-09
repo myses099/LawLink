@@ -851,6 +851,38 @@ git commit -m "feat(dialer): download and verify APK updates"
 
 ---
 
+### Task15/16 transport hardening amendment
+
+Review adds these mandatory controls to Tasks 15 and 16:
+
+- Manifest fetch uses `redirect: "error"` and rejects any response whose
+  `redirected` flag is not false or whose URL differs from the fixed HTTPS
+  manifest URL.
+- Read the manifest response body through `ReadableStreamDefaultReader`,
+  enforce the 64 KiB limit on received bytes, cancel the reader on overflow or
+  failure, release the lock in `finally`, and decode UTF-8 only after the byte
+  limit is proven.
+- Preserve fixed transport codes such as `UPDATE_HTTP`, `UPDATE_REDIRECT`,
+  `UPDATE_LENGTH`, `UPDATE_SCHEMA`, `UPDATE_NETWORK`, `UPDATE_TIMEOUT`,
+  `UPDATE_TOTAL_TIMEOUT`, and `UPDATE_HASH`; the UI displays only mapped safe
+  diagnostics.
+- Android downloads have a five-minute total deadline in addition to connect
+  and read timeouts. Every read checks cancellation and elapsed time, and all
+  failure paths disconnect, close streams, delete temporary files, and release
+  the single-update lock.
+- Plugin destruction cancels the active connection, cleans temporary files,
+  releases the update lock, and shuts down its executors.
+- Background refresh never overwrites an in-flight download UI. Repeated
+  updates use “重新下载并安装”; “重新打开安装器” is not shown unless a prepared
+  URI is retained.
+
+Tests must exercise real stream bodies, never-resolving fetch with abort,
+redirects, missing or forged length headers, slow trickle downloads, injected
+clock and connection, cancellation, lifecycle lock release, FileProvider
+registration, and safe error-code propagation.
+
+---
+
 ## Task 17: Add stable release signing and Android 1.3 metadata
 
 **Files:**

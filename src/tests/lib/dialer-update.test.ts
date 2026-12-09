@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DIALER_UPDATE_APK_URL,
   DIALER_UPDATE_MANIFEST_URL,
@@ -21,18 +21,76 @@ const VALID_MANIFEST = {
   releaseNotes: "修复外呼稳定性并改进设备权限提示。",
 };
 
-function jsonResponse(payload: unknown) {
+function streamingResponse(
+  payload: unknown,
+  {
+    redirected = false,
+    url = DIALER_UPDATE_MANIFEST_URL,
+    ok = true,
+    status = 200,
+    headers = {},
+    chunks,
+  }: {
+    redirected?: boolean;
+    url?: string;
+    ok?: boolean;
+    status?: number;
+    headers?: Record<string, string>;
+    chunks?: Uint8Array[];
+  } = {},
+) {
   const text =
     typeof payload === "string" ? payload : JSON.stringify(payload);
+  const bodyChunks =
+    chunks || [new TextEncoder().encode(text)];
+  let index = 0;
+  const cancel = vi.fn(async () => undefined);
+  const releaseLock = vi.fn();
+  const reader = {
+    read: vi.fn(async () => {
+      if (index >= bodyChunks.length) {
+        return { done: true, value: undefined };
+      }
+      const value = bodyChunks[index];
+      index += 1;
+      return { done: false, value };
+    }),
+    cancel,
+    releaseLock,
+  };
+  const textSpy = vi.fn(async () => {
+    throw new Error("response.text must not be called");
+  });
   return {
-    ok: true,
-    status: 200,
+    response: {
+      ok,
+      status,
+      redirected,
+      url,
+      headers: new Headers(headers),
+      body: {
+        getReader: () => reader,
+      },
+      text: textSpy,
+    },
+    reader,
+    cancel,
+    releaseLock,
+    textSpy,
+  };
+}
+
+function jsonResponse(
+  payload: unknown,
+  options: Parameters<typeof streamingResponse>[1] = {},
+) {
+  return streamingResponse(payload, {
+    ...options,
     headers: new Headers({
       "content-type": "application/json",
-      "content-length": String(new TextEncoder().encode(text).length),
+      ...options.headers,
     }),
-    text: vi.fn(async () => text),
-  };
+  }).response;
 }
 
 function updateElements() {
@@ -130,6 +188,10 @@ describe("Dialer App 更新清单", () => {
 });
 
 describe("Dialer App 更新检查", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("使用固定清单地址发起不使用凭据的 GET 请求", async () => {
     const fetchImpl = vi.fn(async () => jsonResponse(VALID_MANIFEST));
 
@@ -147,6 +209,7 @@ describe("Dialer App 更新检查", () => {
         method: "GET",
         credentials: "omit",
         cache: "no-store",
+        redirect: "error",
       }),
     );
   });
@@ -193,39 +256,106 @@ describe("Dialer App 更新检查", () => {
     expect(JSON.stringify(result)).not.toContain("server=internal");
   });
 
-  it("远端缺失、HTTP 失败、超长响应或格式错误都安全降级", async () => {
-    const cases = [
-      vi.fn(async () => ({
-        ok: false,
-        status: 404,
-        headers: new Headers(),
-        text: async () => "",
-      })),
-      vi.fn(async () => jsonResponse("{")),
-      vi.fn(async () => jsonResponse({ ...VALID_MANIFEST, sha256: "bad" })),
-      vi.fn(async () => ({
-        ok: true,
-        status: 200,
-        headers: new Headers({ "content-length": "1000000" }),
-        text: async () => "{}",
-      })),
-    ];
+  it("HTTP 失败使用固定错误码，不读取 response.text", async () => {
+    const streamed = streamingResponse("", {
+      ok: false,
+      status: 404,
+    });
+    const result = await checkForDialerUpdate({
+      fetchImpl: async () => streamed.response,
+      readCurrentVersion: async () => ({
+        versionCode: 3,
+        versionName: "1.2",
+      }),
+    });
 
-    for (const fetchImpl of cases) {
+    expect(result.status).toBe("unavailable");
+    expect(result.diagnostic?.code).toBe("UPDATE_HTTP");
+    expect(streamed.textSpy).not.toHaveBeenCalled();
+  });
+
+  it("拒绝重定向响应和 URL 被改写的响应", async () => {
+    for (const response of [
+      streamingResponse(VALID_MANIFEST, {
+        redirected: true,
+      }).response,
+      streamingResponse(VALID_MANIFEST, {
+        url: "https://evil.example/latest.json",
+      }).response,
+    ]) {
       const result = await checkForDialerUpdate({
-        fetchImpl,
+        fetchImpl: async () => response,
         readCurrentVersion: async () => ({
           versionCode: 3,
           versionName: "1.2",
         }),
       });
       expect(result.status).toBe("unavailable");
-      expect(result.manifest).toBeNull();
-      expect(result.diagnostic?.code).toMatch(/^UPDATE_/);
+      expect(result.diagnostic?.code).toBe("UPDATE_REDIRECT");
     }
   });
 
-  it("网络异常和超时都不阻塞、不泄漏底层异常文本", async () => {
+  it("无 Content-Length 的超限流被取消并返回 UPDATE_LENGTH", async () => {
+    const streamed = streamingResponse(null, {
+      chunks: [new Uint8Array(64 * 1024 + 1)],
+    });
+    const result = await checkForDialerUpdate({
+      fetchImpl: async () => streamed.response,
+      readCurrentVersion: async () => ({
+        versionCode: 3,
+        versionName: "1.2",
+      }),
+    });
+
+    expect(result.status).toBe("unavailable");
+    expect(result.diagnostic?.code).toBe("UPDATE_LENGTH");
+    expect(streamed.cancel).toHaveBeenCalledTimes(1);
+    expect(streamed.releaseLock).toHaveBeenCalledTimes(1);
+    expect(streamed.textSpy).not.toHaveBeenCalled();
+  });
+
+  it("以实际流字节为准，不能因伪造压缩长度误拒绝", async () => {
+    const result = await checkForDialerUpdate({
+      fetchImpl: async () =>
+        jsonResponse(VALID_MANIFEST, {
+          headers: {
+            "content-encoding": "gzip",
+            "content-length": "9999999",
+          },
+        }),
+      readCurrentVersion: async () => ({
+        versionCode: 3,
+        versionName: "1.2",
+      }),
+    });
+
+    expect(result.status).toBe("update");
+    expect(result.diagnostic).toBeNull();
+  });
+
+  it("非法 UTF-8、非法 JSON 和模式错误都映射为 UPDATE_SCHEMA", async () => {
+    const cases = [
+      streamingResponse(null, {
+        chunks: [new Uint8Array([0xff])],
+      }).response,
+      jsonResponse("{"),
+      jsonResponse({ ...VALID_MANIFEST, sha256: "bad" }),
+    ];
+
+    for (const response of cases) {
+      const result = await checkForDialerUpdate({
+        fetchImpl: async () => response,
+        readCurrentVersion: async () => ({
+          versionCode: 3,
+          versionName: "1.2",
+        }),
+      });
+      expect(result.status).toBe("unavailable");
+      expect(result.diagnostic?.code).toBe("UPDATE_SCHEMA");
+    }
+  });
+
+  it("网络异常保留固定错误码且不泄漏底层异常文本", async () => {
     const result = await checkForDialerUpdate({
       fetchImpl: async () => {
         throw new Error("https://internal.example/?token=secret");
@@ -237,12 +367,91 @@ describe("Dialer App 更新检查", () => {
     });
 
     expect(result.status).toBe("unavailable");
-    expect(result.diagnostic?.code).toBe("UPDATE_CHECK_FAILED");
+    expect(result.diagnostic?.code).toBe("UPDATE_NETWORK");
     expect(result.diagnostic?.message).toBe(
       "暂时无法检查 App 更新，稍后会自动重试。",
     );
     expect(JSON.stringify(result)).not.toContain("internal.example");
     expect(JSON.stringify(result)).not.toContain("secret");
+  });
+
+  it("永不返回的 fetch 由 AbortSignal 在超时后收敛为 UPDATE_TIMEOUT", async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        }),
+    );
+    const pending = checkForDialerUpdate({
+      fetchImpl: fetchImpl as typeof fetch,
+      readCurrentVersion: async () => ({
+        versionCode: 3,
+        versionName: "1.2",
+      }),
+      timeoutMillis: 50,
+    });
+    await vi.advanceTimersByTimeAsync(50);
+
+    await expect(pending).resolves.toMatchObject({
+      status: "unavailable",
+      diagnostic: {
+        code: "UPDATE_TIMEOUT",
+      },
+    });
+  });
+
+  it("响应流停滞时也由同一超时收敛为 UPDATE_TIMEOUT", async () => {
+    vi.useFakeTimers();
+    const cancel = vi.fn(async () => undefined);
+    const releaseLock = vi.fn();
+    const fetchImpl = vi.fn(
+      (_url: string, init?: RequestInit) => {
+        const reader = {
+          read: vi.fn(
+            () =>
+              new Promise((_resolve, reject) => {
+                init?.signal?.addEventListener("abort", () => {
+                  reject(new DOMException("aborted", "AbortError"));
+                });
+              }),
+          ),
+          cancel,
+          releaseLock,
+        };
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          redirected: false,
+          url: DIALER_UPDATE_MANIFEST_URL,
+          headers: new Headers(),
+          body: {
+            getReader: () => reader,
+          },
+          text: vi.fn(),
+        });
+      },
+    );
+    const pending = checkForDialerUpdate({
+      fetchImpl: fetchImpl as typeof fetch,
+      readCurrentVersion: async () => ({
+        versionCode: 3,
+        versionName: "1.2",
+      }),
+      timeoutMillis: 50,
+    });
+    await vi.advanceTimersByTimeAsync(50);
+
+    await expect(pending).resolves.toMatchObject({
+      status: "unavailable",
+      diagnostic: {
+        code: "UPDATE_TIMEOUT",
+      },
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(releaseLock).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -348,12 +557,17 @@ describe("Dialer App 更新提示卡", () => {
       expect(elements.message.textContent).toContain("42%");
     });
 
-    rejectInstall(new Error("internal token=secret"));
+    rejectInstall(
+      Object.assign(new Error("internal token=secret"), {
+        code: "UPDATE_HASH",
+      }),
+    );
     await expect(installing).resolves.toBe(false);
     expect(elements.card.hidden).toBe(false);
     expect(elements.button.disabled).toBe(false);
-    expect(elements.message.textContent).toContain("下载或校验失败");
+    expect(elements.message.textContent).toContain("UPDATE_HASH");
     expect(elements.message.textContent).not.toContain("secret");
+    expect(elements.button.textContent).toBe("重新下载并安装");
   });
 
   it("安装器打开后提示必须由用户手动确认，绝不宣称已安装", async () => {
@@ -377,6 +591,7 @@ describe("Dialer App 更新提示卡", () => {
     await expect(controller.installUpdate()).resolves.toBe(true);
     expect(elements.message.textContent).toContain("手动确认");
     expect(elements.message.textContent).not.toMatch(/已安装|安装完成/);
+    expect(elements.button.textContent).toBe("重新下载并安装");
   });
 
   it("未知源权限缺失时提示先到系统设置授权后重试", async () => {
@@ -408,5 +623,45 @@ describe("Dialer App 更新提示卡", () => {
     expect(elements.message.textContent).not.toContain(
       "已打开系统安装器",
     );
+  });
+
+  it("busy 时刷新不会覆盖下载按钮和进度状态", async () => {
+    const elements = updateElements();
+    let rejectInstall!: (error: Error) => void;
+    const pendingInstall = new Promise<void>((_resolve, reject) => {
+      rejectInstall = reject;
+    });
+    const check = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: "update",
+        currentVersion: { versionCode: 3, versionName: "1.2" },
+        manifest: validateDialerUpdateManifest(VALID_MANIFEST),
+        diagnostic: null,
+      })
+      .mockResolvedValue({
+        status: "current",
+        currentVersion: { versionCode: 4, versionName: "1.3" },
+        manifest: null,
+        diagnostic: null,
+      });
+    const controller = createDialerUpdateController({
+      elements,
+      check,
+      installUpdate: async () => {
+        await pendingInstall;
+      },
+    });
+    await controller.refresh();
+
+    const installing = controller.installUpdate();
+    expect(elements.button.disabled).toBe(true);
+    await controller.refresh();
+    expect(elements.card.hidden).toBe(false);
+    expect(elements.button.disabled).toBe(true);
+    expect(elements.button.textContent).toBe("正在下载并校验…");
+
+    rejectInstall(new Error("stop test"));
+    await expect(installing).resolves.toBe(false);
   });
 });

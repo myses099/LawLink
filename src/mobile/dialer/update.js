@@ -20,6 +20,24 @@ const REQUIRED_FIELDS = [
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const ISO_TIMESTAMP_PATTERN =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const SAFE_DIAGNOSTICS = Object.freeze({
+  UPDATE_HTTP: "更新下载服务暂不可用，稍后会自动重试。",
+  UPDATE_REDIRECT:
+    "更新服务返回了不允许的重定向，本次不更新 App。",
+  UPDATE_LENGTH: "更新清单超过安全大小限制，本次不更新 App。",
+  UPDATE_SCHEMA:
+    "更新清单缺失或格式错误，本次不更新 App。",
+  UPDATE_NETWORK:
+    "暂时无法检查 App 更新，稍后会自动重试。",
+  UPDATE_TIMEOUT:
+    "更新检查超时，当前版本保持不变，稍后会自动重试。",
+  UPDATE_TOTAL_TIMEOUT:
+    "更新下载超时，当前版本保持不变，请稍后重试。",
+  UPDATE_HASH: "更新包完整性校验失败，当前版本保持不变。",
+  UPDATE_FILE_MISSING: "更新包不存在，当前版本保持不变。",
+  UPDATE_CANCELLED: "更新已取消，当前版本保持不变。",
+  UPDATE_BUSY: "已有更新任务正在进行，请稍后重试。",
+});
 
 export class DialerUpdateError extends Error {
   constructor(code, message) {
@@ -170,40 +188,118 @@ function unavailable(code, message, currentVersion = null) {
   };
 }
 
-async function readManifestResponse(response) {
-  if (!response || response.ok !== true) {
-    invalid(
-      "UPDATE_MANIFEST_UNAVAILABLE",
-      "更新清单暂不可用",
-    );
-  }
-  const contentLength = Number.parseInt(
-    response.headers?.get?.("content-length") || "",
-    10,
+function normalizeTransportCode(code) {
+  if (typeof code !== "string") return "UPDATE_NETWORK";
+  if (code.startsWith("UPDATE_")) return code;
+  if (code.startsWith("INVALID_")) return "UPDATE_SCHEMA";
+  return "UPDATE_NETWORK";
+}
+
+function safeDiagnosticMessage(code) {
+  return (
+    SAFE_DIAGNOSTICS[code] ||
+    "更新失败，当前版本保持不变，请稍后重试。"
   );
+}
+
+function isUint8Array(value) {
+  return (
+    ArrayBuffer.isView(value) &&
+    Object.prototype.toString.call(value) === "[object Uint8Array]"
+  );
+}
+
+async function readLimitedBytes(response) {
   if (
-    Number.isFinite(contentLength) &&
-    contentLength > MAX_MANIFEST_BYTES
+    !response?.body ||
+    typeof response.body.getReader !== "function"
   ) {
-    invalid("UPDATE_MANIFEST_TOO_LARGE", "更新清单过大");
+    invalid("UPDATE_SCHEMA", "更新清单响应流无效");
   }
-  if (typeof response.text !== "function") {
-    invalid("UPDATE_MANIFEST_INVALID", "更新清单响应无效");
+  const reader = response.body.getReader();
+  const chunks = [];
+  let totalBytes = 0;
+  let completed = false;
+  let cancelled = false;
+  try {
+    while (true) {
+      let result;
+      try {
+        result = await reader.read();
+      } catch {
+        invalid("UPDATE_NETWORK", "读取更新清单失败");
+      }
+      if (!result || typeof result !== "object") {
+        invalid("UPDATE_SCHEMA", "更新清单响应流格式错误");
+      }
+      if (result.done) {
+        completed = true;
+        break;
+      }
+      const value = result.value;
+      if (!isUint8Array(value)) {
+        invalid("UPDATE_SCHEMA", "更新清单数据块格式错误");
+      }
+      if (value.byteLength === 0) continue;
+      if (totalBytes + value.byteLength > MAX_MANIFEST_BYTES) {
+        cancelled = true;
+        await reader.cancel("manifest-too-large").catch(() => undefined);
+        invalid("UPDATE_LENGTH", "更新清单超过安全大小限制");
+      }
+      totalBytes += value.byteLength;
+      chunks.push(value);
+    }
+  } finally {
+    if (!completed && !cancelled) {
+      await reader.cancel("manifest-read-failed").catch(() => undefined);
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // Reader cleanup must not replace the safe diagnostic.
+    }
   }
-  const text = await response.text();
+
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+async function readManifestResponse(response) {
   if (
-    typeof text !== "string" ||
-    new TextEncoder().encode(text).byteLength > MAX_MANIFEST_BYTES
+    response?.redirected !== false ||
+    response?.url !== DIALER_UPDATE_MANIFEST_URL
   ) {
-    invalid("UPDATE_MANIFEST_TOO_LARGE", "更新清单过大");
+    invalid("UPDATE_REDIRECT", "更新清单响应发生重定向");
+  }
+  if (!response || response.ok !== true) {
+    invalid("UPDATE_HTTP", "更新清单 HTTP 响应失败");
+  }
+  const bytes = await readLimitedBytes(response);
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    invalid("UPDATE_SCHEMA", "更新清单不是有效 UTF-8");
   }
   let parsed;
   try {
     parsed = JSON.parse(text);
   } catch {
-    invalid("UPDATE_MANIFEST_INVALID", "更新清单不是有效 JSON");
+    invalid("UPDATE_SCHEMA", "更新清单不是有效 JSON");
   }
-  return validateDialerUpdateManifest(parsed);
+  try {
+    return validateDialerUpdateManifest(parsed);
+  } catch (error) {
+    if (error instanceof DialerUpdateError) {
+      invalid("UPDATE_SCHEMA", "更新清单字段不符合要求");
+    }
+    throw error;
+  }
 }
 
 async function fetchUpdateManifest({
@@ -214,18 +310,40 @@ async function fetchUpdateManifest({
     typeof AbortController === "function"
       ? new AbortController()
       : null;
+  let timedOut = false;
   const timeout = globalThis.setTimeout(() => {
+    timedOut = true;
     controller?.abort();
   }, timeoutMillis);
   try {
-    const response = await fetchImpl(DIALER_UPDATE_MANIFEST_URL, {
-      method: "GET",
-      credentials: "omit",
-      cache: "no-store",
-      headers: { Accept: "application/json" },
-      signal: controller?.signal,
-    });
-    return await readManifestResponse(response);
+    let response;
+    try {
+      response = await fetchImpl(DIALER_UPDATE_MANIFEST_URL, {
+        method: "GET",
+        credentials: "omit",
+        cache: "no-store",
+        redirect: "error",
+        headers: { Accept: "application/json" },
+        signal: controller?.signal,
+      });
+    } catch (error) {
+      if (
+        timedOut ||
+        error?.name === "AbortError"
+      ) {
+        invalid("UPDATE_TIMEOUT", "更新检查超时");
+      }
+      invalid("UPDATE_NETWORK", "更新检查网络失败");
+    }
+    try {
+      return await readManifestResponse(response);
+    } catch (error) {
+      if (timedOut) {
+        invalid("UPDATE_TIMEOUT", "读取更新清单超时");
+      }
+      if (error instanceof DialerUpdateError) throw error;
+      invalid("UPDATE_NETWORK", "读取更新清单网络失败");
+    }
   } finally {
     globalThis.clearTimeout(timeout);
   }
@@ -270,16 +388,14 @@ export async function checkForDialerUpdate({
       timeoutMillis,
     });
   } catch (error) {
-    const code =
-      error instanceof DialerUpdateError &&
-      error.code.startsWith("UPDATE_")
-        ? error.code
-        : "UPDATE_CHECK_FAILED";
-    const message =
-      code === "UPDATE_CHECK_FAILED"
-        ? "暂时无法检查 App 更新，稍后会自动重试。"
-        : "更新清单缺失或格式错误，本次不更新 App。";
-    return unavailable(code, message, currentVersion);
+    const code = normalizeTransportCode(
+      error instanceof DialerUpdateError ? error.code : null,
+    );
+    return unavailable(
+      code,
+      safeDiagnosticMessage(code),
+      currentVersion,
+    );
   }
 
   if (manifest.versionCode <= currentVersion.versionCode) {
@@ -299,7 +415,26 @@ export async function checkForDialerUpdate({
 }
 
 function diagnosticText(diagnostic) {
-  return `更新检查暂不可用（${diagnostic.code}）：${diagnostic.message}`;
+  return (
+    `更新检查暂不可用（${diagnostic.code}）：` +
+    safeDiagnosticMessage(diagnostic.code)
+  );
+}
+
+function errorCode(error) {
+  for (const candidate of [
+    error?.code,
+    error?.errorCode,
+    error?.data?.errorCode,
+  ]) {
+    if (
+      typeof candidate === "string" &&
+      /^UPDATE_[A-Z0-9_]+$/.test(candidate)
+    ) {
+      return candidate;
+    }
+  }
+  return "UPDATE_NETWORK";
 }
 
 function progressText(progress) {
@@ -379,6 +514,7 @@ export function createDialerUpdateController({
   }
 
   async function refresh() {
+    if (busy) return false;
     if (refreshInFlight) return refreshInFlight;
     refreshInFlight = Promise.resolve()
       .then(check)
@@ -388,7 +524,10 @@ export function createDialerUpdateController({
           "暂时无法检查 App 更新，稍后会自动重试。",
         ),
       )
-      .then(applyResult)
+      .then((result) => {
+        if (!busy) applyResult(result);
+        return result;
+      })
       .finally(() => {
         refreshInFlight = null;
       });
@@ -415,13 +554,15 @@ export function createDialerUpdateController({
       } else {
         elements.message.textContent =
           "已打开系统安装器，请手动确认安装。";
-        elements.button.textContent = "重新打开安装器";
+        elements.button.textContent = "重新下载并安装";
       }
       return true;
-    } catch {
+    } catch (error) {
+      const code = errorCode(error);
       elements.message.textContent =
-        "下载或校验失败，当前版本未改变，请稍后重试。";
-      elements.button.textContent = "重新下载并更新";
+        `下载或校验失败（${code}）：` +
+        safeDiagnosticMessage(code);
+      elements.button.textContent = "重新下载并安装";
       return false;
     } finally {
       busy = false;

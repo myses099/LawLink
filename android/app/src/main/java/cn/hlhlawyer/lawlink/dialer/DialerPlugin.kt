@@ -655,7 +655,11 @@ internal fun revokeThenClearPairing(
 class DialerPlugin : Plugin() {
     private val executor = Executors.newSingleThreadExecutor()
     private val updateExecutor = Executors.newSingleThreadExecutor()
-    private val updateInstallRunning = AtomicBoolean(false)
+    private val updateInstallCoordinator =
+        AppUpdateInstallCoordinator()
+    private val updateInstaller by lazy {
+        AppUpdateInstaller(context)
+    }
 
     @PluginMethod
     fun pair(call: PluginCall) {
@@ -838,7 +842,11 @@ class DialerPlugin : Plugin() {
             rejectUpdate(call, error)
             return
         }
-        if (!updateInstallRunning.compareAndSet(false, true)) {
+        if (
+            !updateInstallCoordinator.start {
+                updateInstaller.cancelActiveDownload()
+            }
+        ) {
             call.reject(
                 "更新包正在下载或校验",
                 "UPDATE_BUSY",
@@ -847,36 +855,40 @@ class DialerPlugin : Plugin() {
             return
         }
 
-        updateExecutor.execute {
-            val installer = AppUpdateInstaller(context)
-            if (installer.requiresUnknownSourcesPermission()) {
-                bridge.executeOnMainThread {
-                    try {
-                        call.resolve(
-                            updateResultData(
-                                installer.openUnknownSourcesSettings(),
-                            ),
-                        )
-                    } catch (error: Exception) {
-                        rejectUpdate(
-                            call,
-                            error as? AppUpdateException
-                                ?: AppUpdateException(
-                                    "UPDATE_SETTINGS_UNAVAILABLE",
-                                    "无法打开未知应用安装设置",
-                                    retryable = false,
-                                ),
-                        )
-                    } finally {
-                        updateInstallRunning.set(false)
+        try {
+            updateExecutor.execute {
+                try {
+                    if (
+                        updateInstaller
+                            .requiresUnknownSourcesPermission()
+                    ) {
+                        bridge.executeOnMainThread {
+                            try {
+                                call.resolve(
+                                    updateResultData(
+                                        updateInstaller
+                                            .openUnknownSourcesSettings(),
+                                    ),
+                                )
+                            } catch (error: Exception) {
+                                rejectUpdate(
+                                    call,
+                                    error as? AppUpdateException
+                                        ?: AppUpdateException(
+                                            "UPDATE_SETTINGS_UNAVAILABLE",
+                                            "无法打开未知应用安装设置",
+                                            retryable = false,
+                                        ),
+                                )
+                            } finally {
+                                updateInstallCoordinator.finish()
+                            }
+                        }
+                        return@execute
                     }
-                }
-                return@execute
-            }
 
-            try {
                 var lastPercent = -1
-                val prepared = installer.downloadAndVerify(
+                val prepared = updateInstaller.downloadAndVerify(
                     request = request,
                 ) { progress ->
                     if (
@@ -897,7 +909,7 @@ class DialerPlugin : Plugin() {
                         )
                         call.resolve(
                             updateResultData(
-                                installer.launchInstaller(prepared),
+                                updateInstaller.launchInstaller(prepared),
                             ),
                         )
                     } catch (error: Exception) {
@@ -911,21 +923,32 @@ class DialerPlugin : Plugin() {
                                 ),
                         )
                     } finally {
-                        updateInstallRunning.set(false)
+                        updateInstallCoordinator.finish()
                     }
                 }
-            } catch (error: Exception) {
-                updateInstallRunning.set(false)
-                rejectUpdate(
-                    call,
-                    error as? AppUpdateException
-                        ?: AppUpdateException(
-                            "UPDATE_FAILED",
-                            "App 更新失败",
-                            retryable = true,
-                        ),
-                )
+                } catch (error: Exception) {
+                    updateInstallCoordinator.finish()
+                    rejectUpdate(
+                        call,
+                        error as? AppUpdateException
+                            ?: AppUpdateException(
+                                "UPDATE_NETWORK",
+                                "App 更新失败",
+                                retryable = true,
+                            ),
+                    )
+                }
             }
+        } catch (error: Exception) {
+            updateInstallCoordinator.finish()
+            rejectUpdate(
+                call,
+                AppUpdateException(
+                    "UPDATE_CANCELLED",
+                    "更新任务未能启动，请稍后重试",
+                    retryable = true,
+                ),
+            )
         }
     }
 
@@ -1405,6 +1428,8 @@ class DialerPlugin : Plugin() {
 
     override fun handleOnDestroy() {
         executor.shutdownNow()
+        updateInstallCoordinator.cancelActive()
+        updateInstaller.cleanupTemporaryFile()
         updateExecutor.shutdownNow()
         super.handleOnDestroy()
     }
