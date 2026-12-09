@@ -402,7 +402,7 @@ class OutboundDialService : Service() {
             message = "等待系统电话派发确认",
         )
         dispatchMarkerStore.clear()
-        CallLaunchCoordinator.prepare(
+        val launch = CallLaunchCoordinator.prepare(
             commandId = command.id,
             phone = normalizedPhone,
             phoneAccountHandle = phoneAccountHandle,
@@ -424,6 +424,7 @@ class OutboundDialService : Service() {
             credentials = credentials,
             command = command,
             normalizedPhone = normalizedPhone,
+            launchToken = launch.token,
         )
     }
 
@@ -432,8 +433,10 @@ class OutboundDialService : Service() {
         credentials: DeviceCredentials,
         command: DialCommand,
         normalizedPhone: String,
+        launchToken: String,
     ) {
         val waitStartedAtElapsed = SystemClock.elapsedRealtime()
+        var committedUncertainStartedAtElapsed: Long? = null
         while (running.get()) {
             val launchFailure =
                 CallLaunchCoordinator.consumeFailure(command.id)
@@ -469,16 +472,31 @@ class OutboundDialService : Service() {
                     val lineFailure =
                         CallDispatchFencePolicy.evaluate(lineState)
                     if (lineFailure != null) {
+                        if (
+                            !CallLaunchCoordinator
+                                .abortBeforeAction(
+                                    command.id,
+                                    launchToken,
+                                )
+                        ) {
+                            sleepInterruptibly(250L)
+                            continue
+                        }
+                        val pendingFailure =
+                            CallLaunchCoordinator
+                                .consumeFailure(command.id)
+                                ?: lineFailure
                         failBeforeCallStarts(
                             api = api,
                             credentials = credentials,
                             command = command,
-                            failure = lineFailure,
+                            failure = pendingFailure,
                         )
                         return
                     }
                 }
             }
+            val nowElapsed = SystemClock.elapsedRealtime()
             if (marker != null) {
                 if (
                     !dispatchMarkerStore.isTakeoverCandidate(
@@ -526,23 +544,91 @@ class OutboundDialService : Service() {
                 dispatchMarkerStore.clear()
                 return
             }
+            val uncertainStartedAt =
+                committedUncertainStartedAtElapsed
+            if (uncertainStartedAt != null) {
+                if (
+                    nowElapsed - uncertainStartedAt >=
+                    COMMITTED_UNCERTAIN_WAIT_MILLIS
+                ) {
+                    if (
+                        CallLaunchCoordinator
+                            .abortBeforeAction(
+                                command.id,
+                                launchToken,
+                            )
+                    ) {
+                        val pendingFailure =
+                            CallLaunchCoordinator
+                                .consumeFailure(command.id)
+                                ?: CallSetupFailure(
+                                    errorCode =
+                                        CallSetupErrorCodes
+                                            .CALL_DISPATCH_UNCERTAIN,
+                                    message =
+                                        "电话派发状态不确定，已暂停防止连拨",
+                                )
+                        failBeforeCallStarts(
+                            api = api,
+                            credentials = credentials,
+                            command = command,
+                            failure = pendingFailure,
+                        )
+                    } else {
+                        DialerRuntimeState.failed(
+                            command.id,
+                            "电话可能正在由系统电话派发，外呼服务已停止",
+                        )
+                        updateNotification(
+                            "电话派发状态未知，外呼服务已停止",
+                        )
+                        running.set(false)
+                        serviceRunning.set(false)
+                        stopSelf()
+                    }
+                    return
+                }
+                sleepInterruptibly(250L)
+                continue
+            }
             val waitedMillis =
-                SystemClock.elapsedRealtime() - waitStartedAtElapsed
+                nowElapsed - waitStartedAtElapsed
             if (
                 waitedMillis >=
                 CallDispatchFencePolicy.DISPATCH_CONFIRM_TIMEOUT_MILLIS
             ) {
-                failBeforeCallStarts(
-                    api = api,
-                    credentials = credentials,
-                    command = command,
-                    failure = CallSetupFailure(
-                        errorCode = CallSetupErrorCodes
-                            .SYSTEM_DIALER_NOT_OPENED,
-                        message = "未确认启动，已暂停防止连拨",
-                    ),
-                )
-                return
+                when (
+                    CallLaunchCoordinator.invalidateIfUncommitted(
+                        command.id,
+                        launchToken,
+                    )
+                ) {
+                    CallLaunchInvalidation.INVALIDATED -> {
+                        val pendingFailure =
+                            CallLaunchCoordinator
+                                .consumeFailure(command.id)
+                                ?: CallSetupFailure(
+                                    errorCode =
+                                        CallSetupErrorCodes
+                                            .SYSTEM_DIALER_NOT_OPENED,
+                                    message =
+                                        "未确认启动，已暂停防止连拨",
+                                )
+                        failBeforeCallStarts(
+                            api = api,
+                            credentials = credentials,
+                            command = command,
+                            failure = pendingFailure,
+                        )
+                        return
+                    }
+                    CallLaunchInvalidation.COMMITTED,
+                    CallLaunchInvalidation.ACTION_STARTING -> {
+                        committedUncertainStartedAtElapsed =
+                            nowElapsed
+                    }
+                    CallLaunchInvalidation.STALE -> return
+                }
             }
             sleepInterruptibly(250L)
         }
@@ -1660,6 +1746,8 @@ class OutboundDialService : Service() {
         private const val OUTGOING_CALL_NOTIFICATION_ID = 1702
         private const val HEARTBEAT_INTERVAL_MS = 20_000L
         private const val CALL_LOG_LOOKUP_ATTEMPTS = 6
+        private const val COMMITTED_UNCERTAIN_WAIT_MILLIS =
+            5_000L
         private val CHINA_MOBILE_PATTERN =
             Regex("^1[3-9]\\d{9}$")
         private const val LOG_TAG = "LawLinkDialer"

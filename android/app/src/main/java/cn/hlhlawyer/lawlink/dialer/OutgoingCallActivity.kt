@@ -15,16 +15,36 @@ import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import java.util.UUID
 
 internal data class PendingCallLaunch(
     val commandId: String,
+    val token: String,
     val phone: String,
     val phoneAccountHandle: PhoneAccountHandle,
 )
 
+internal enum class CallLaunchState {
+    IDLE,
+    PREPARED,
+    CLAIMED,
+    COMMITTED,
+    ACTION_STARTING,
+    INVALIDATED,
+}
+
+internal enum class CallLaunchInvalidation {
+    INVALIDATED,
+    COMMITTED,
+    ACTION_STARTING,
+    STALE,
+}
+
 internal object CallLaunchCoordinator {
     private val lock = Any()
     private var expectedCommandId: String? = null
+    private var launchToken: String? = null
+    private var state = CallLaunchState.IDLE
     private var pending: PendingCallLaunch? = null
     private var failure: CallSetupFailure? = null
     private var dispatched: CallDispatchMarker? = null
@@ -33,36 +53,159 @@ internal object CallLaunchCoordinator {
         commandId: String,
         phone: String,
         phoneAccountHandle: PhoneAccountHandle,
-    ) {
+    ): PendingCallLaunch {
+        val launch = PendingCallLaunch(
+            commandId = commandId,
+            token = UUID.randomUUID().toString(),
+            phone = phone,
+            phoneAccountHandle = phoneAccountHandle,
+        )
         synchronized(lock) {
             expectedCommandId = commandId
-            pending = PendingCallLaunch(
-                commandId = commandId,
-                phone = phone,
-                phoneAccountHandle = phoneAccountHandle,
-            )
+            launchToken = launch.token
+            state = CallLaunchState.PREPARED
+            pending = launch
             failure = null
             dispatched = null
         }
+        return launch
     }
 
     fun claim(commandId: String): PendingCallLaunch? {
         synchronized(lock) {
             if (expectedCommandId != commandId) return null
+            if (state != CallLaunchState.PREPARED) return null
+            if (failure != null) return null
             val current = pending ?: return null
             pending = null
+            state = CallLaunchState.CLAIMED
             return current
+        }
+    }
+
+    fun currentState(
+        commandId: String,
+        token: String,
+    ): CallLaunchState? {
+        synchronized(lock) {
+            if (
+                expectedCommandId != commandId ||
+                launchToken != token
+            ) {
+                return null
+            }
+            return state
+        }
+    }
+
+    fun tryCommitDispatch(
+        commandId: String,
+        token: String,
+    ): Boolean {
+        synchronized(lock) {
+            if (
+                expectedCommandId != commandId ||
+                launchToken != token ||
+                state != CallLaunchState.CLAIMED ||
+                failure != null
+            ) {
+                return false
+            }
+            state = CallLaunchState.COMMITTED
+            return true
+        }
+    }
+
+    fun invalidateIfUncommitted(
+        commandId: String,
+        token: String,
+    ): CallLaunchInvalidation {
+        synchronized(lock) {
+            if (
+                expectedCommandId != commandId ||
+                launchToken != token
+            ) {
+                return CallLaunchInvalidation.STALE
+            }
+            return when (state) {
+                CallLaunchState.PREPARED,
+                CallLaunchState.CLAIMED -> {
+                    state = CallLaunchState.INVALIDATED
+                    CallLaunchInvalidation.INVALIDATED
+                }
+                CallLaunchState.COMMITTED ->
+                    CallLaunchInvalidation.COMMITTED
+                CallLaunchState.ACTION_STARTING ->
+                    CallLaunchInvalidation.ACTION_STARTING
+                CallLaunchState.INVALIDATED ->
+                    CallLaunchInvalidation.INVALIDATED
+                CallLaunchState.IDLE ->
+                    CallLaunchInvalidation.STALE
+            }
+        }
+    }
+
+    fun tryBeginActionCall(
+        commandId: String,
+        token: String,
+    ): Boolean {
+        synchronized(lock) {
+            if (
+                expectedCommandId != commandId ||
+                launchToken != token ||
+                state != CallLaunchState.COMMITTED ||
+                failure != null
+            ) {
+                return false
+            }
+            state = CallLaunchState.ACTION_STARTING
+            return true
+        }
+    }
+
+    fun abortBeforeAction(
+        commandId: String,
+        token: String,
+    ): Boolean {
+        synchronized(lock) {
+            if (
+                expectedCommandId != commandId ||
+                launchToken != token
+            ) {
+                return false
+            }
+            return when (state) {
+                CallLaunchState.PREPARED,
+                CallLaunchState.CLAIMED,
+                CallLaunchState.COMMITTED,
+                CallLaunchState.INVALIDATED -> {
+                    state = CallLaunchState.INVALIDATED
+                    true
+                }
+                CallLaunchState.ACTION_STARTING,
+                CallLaunchState.IDLE -> false
+            }
         }
     }
 
     fun reportFailure(
         commandId: String,
+        token: String,
         errorCode: String,
         message: String,
     ) {
         synchronized(lock) {
-            if (expectedCommandId != commandId) return
+            if (
+                expectedCommandId != commandId ||
+                launchToken != token
+            ) {
+                return
+            }
+            if (state == CallLaunchState.INVALIDATED) return
             failure = CallSetupFailure(errorCode, message)
+            if (state != CallLaunchState.ACTION_STARTING) {
+                state = CallLaunchState.INVALIDATED
+            }
         }
     }
 
@@ -75,9 +218,18 @@ internal object CallLaunchCoordinator {
         }
     }
 
-    fun reportDispatched(marker: CallDispatchMarker) {
+    fun reportDispatched(
+        marker: CallDispatchMarker,
+        token: String,
+    ) {
         synchronized(lock) {
-            if (expectedCommandId != marker.commandId) return
+            if (
+                expectedCommandId != marker.commandId ||
+                launchToken != token
+            ) {
+                return
+            }
+            if (state != CallLaunchState.ACTION_STARTING) return
             dispatched = marker
         }
     }
@@ -97,6 +249,8 @@ internal object CallLaunchCoordinator {
         synchronized(lock) {
             if (expectedCommandId != commandId) return
             expectedCommandId = null
+            launchToken = null
+            state = CallLaunchState.IDLE
             pending = null
             failure = null
             dispatched = null
@@ -127,6 +281,7 @@ class OutgoingCallActivity : AppCompatActivity() {
         if (!CHINA_MOBILE_PATTERN.matches(normalizedPhone)) {
             failAndFinish(
                 commandId = commandId,
+                token = launch.token,
                 errorCode = INVALID_CALL_LAUNCH,
                 message = "外呼号码无效，系统电话未打开",
             )
@@ -137,6 +292,7 @@ class OutgoingCallActivity : AppCompatActivity() {
         if (permissionFailure != null) {
             failAndFinish(
                 commandId = commandId,
+                token = launch.token,
                 errorCode = permissionFailure.errorCode,
                 message = permissionFailure.message,
             )
@@ -148,9 +304,20 @@ class OutgoingCallActivity : AppCompatActivity() {
         if (dispatchFenceFailure != null) {
             failAndFinish(
                 commandId = commandId,
+                token = launch.token,
                 errorCode = dispatchFenceFailure.errorCode,
                 message = dispatchFenceFailure.message,
             )
+            return
+        }
+
+        if (
+            !CallLaunchCoordinator.tryCommitDispatch(
+                commandId,
+                launch.token,
+            )
+        ) {
+            finish()
             return
         }
 
@@ -160,9 +327,10 @@ class OutgoingCallActivity : AppCompatActivity() {
         if (dispatchMarkerStore == null) {
             failAndFinish(
                 commandId = commandId,
+                token = launch.token,
                 errorCode =
-                    CallSetupErrorCodes.CALL_STATE_UNAVAILABLE,
-                message = "无法创建派发凭据，系统电话未打开",
+                    CallSetupErrorCodes.CALL_DISPATCH_UNCERTAIN,
+                message = "无法创建派发凭据，已暂停自动外呼",
             )
             return
         }
@@ -172,10 +340,21 @@ class OutgoingCallActivity : AppCompatActivity() {
         if (dispatchingMarker == null) {
             failAndFinish(
                 commandId = commandId,
+                token = launch.token,
                 errorCode =
-                    CallSetupErrorCodes.CALL_STATE_UNAVAILABLE,
-                message = "无法保存派发凭据，系统电话未打开",
+                    CallSetupErrorCodes.CALL_DISPATCH_UNCERTAIN,
+                message = "无法保存派发凭据，已暂停自动外呼",
             )
+            return
+        }
+        if (
+            !CallLaunchCoordinator.tryBeginActionCall(
+                commandId,
+                launch.token,
+            )
+        ) {
+            runCatching { dispatchMarkerStore.clear() }
+            finish()
             return
         }
         try {
@@ -198,6 +377,7 @@ class OutgoingCallActivity : AppCompatActivity() {
             if (dispatchedMarker == null) {
                 failAndFinish(
                     commandId = commandId,
+                    token = launch.token,
                     errorCode =
                         CallSetupErrorCodes
                             .CALL_DISPATCH_UNCERTAIN,
@@ -208,6 +388,7 @@ class OutgoingCallActivity : AppCompatActivity() {
             }
             CallLaunchCoordinator.reportDispatched(
                 dispatchedMarker,
+                launch.token,
             )
         } catch (error: Exception) {
             runCatching { dispatchMarkerStore.clear() }
@@ -215,6 +396,7 @@ class OutgoingCallActivity : AppCompatActivity() {
                 CallLaunchExceptionPolicy.classify(error)
             failAndFinish(
                 commandId = commandId,
+                token = launch.token,
                 errorCode = failure.errorCode,
                 message = failure.message,
             )
@@ -293,11 +475,13 @@ class OutgoingCallActivity : AppCompatActivity() {
 
     private fun failAndFinish(
         commandId: String,
+        token: String,
         errorCode: String,
         message: String,
     ) {
         CallLaunchCoordinator.reportFailure(
             commandId = commandId,
+            token = token,
             errorCode = errorCode,
             message = message,
         )

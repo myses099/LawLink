@@ -289,9 +289,13 @@ describe("Android 外呼终端工程契约", () => {
     expect(service).toContain("stopAfterCallSetupFailure()");
     expect(service).toContain("awaitDispatchConfirmation(");
     expect(service).toContain("dispatchMarkerStore.load()");
+    expect(service).toContain("invalidateIfUncommitted(");
+    expect(service).toContain("abortBeforeAction(");
     expect(outgoingCallActivity).toContain(
       "CallLaunchExceptionPolicy.classify(error)",
     );
+    expect(outgoingCallActivity).toContain("tryCommitDispatch(");
+    expect(outgoingCallActivity).toContain("tryBeginActionCall(");
     expect(callSetupPolicy).toContain("NO_DIALER_HANDLER");
     expect(callSetupPolicy).toContain(
       "CALL_PERMISSION_REQUIRED",

@@ -57,6 +57,44 @@ class CallLaunchContractTest {
             service.contains("awaitDispatchConfirmation("),
         )
         assertTrue(service.contains("CALL_DISPATCH_UNCERTAIN"))
+        assertTrue(
+            service.contains("invalidateIfUncommitted("),
+        )
+        assertTrue(
+            service.contains("abortBeforeAction("),
+        )
+        assertTrue(
+            service.contains("CallLaunchInvalidation.COMMITTED"),
+        )
+        val timeoutStart = service.indexOf(
+            "CallLaunchCoordinator.invalidateIfUncommitted(",
+        )
+        val timeoutEnd = service.indexOf(
+            "sleepInterruptibly(250L)",
+            timeoutStart,
+        )
+        assertTrue(timeoutStart >= 0)
+        assertTrue(timeoutEnd > timeoutStart)
+        val timeoutBlock = service.substring(
+            timeoutStart,
+            timeoutEnd,
+        )
+        val invalidatedBranch = timeoutBlock.indexOf(
+            "CallLaunchInvalidation.INVALIDATED ->",
+        )
+        val notOpenedBranch = timeoutBlock.indexOf(
+            ".SYSTEM_DIALER_NOT_OPENED",
+        )
+        val committedBranch = timeoutBlock.indexOf(
+            "CallLaunchInvalidation.COMMITTED",
+        )
+        assertTrue(invalidatedBranch >= 0)
+        assertTrue(notOpenedBranch > invalidatedBranch)
+        assertTrue(committedBranch > notOpenedBranch)
+        assertFalse(
+            timeoutBlock.substring(committedBranch)
+                .contains(".SYSTEM_DIALER_NOT_OPENED"),
+        )
         assertTrue(service.contains("restartDecision("))
         assertTrue(
             service.contains(
@@ -199,19 +237,31 @@ class CallLaunchContractTest {
         assertTrue(activity.contains("CALL_PERMISSION_REQUIRED"))
         assertTrue(setupPolicy.contains("NO_DIALER_HANDLER"))
         val dispatchingIndex = activity.indexOf(
+            "tryCommitDispatch(",
+        )
+        val markerBeginIndex = activity.indexOf(
             "dispatchMarkerStore.begin(",
+            dispatchingIndex,
+        )
+        val actionRightIndex = activity.indexOf(
+            "tryBeginActionCall(",
+            markerBeginIndex,
         )
         val startActivityIndex = activity.indexOf(
             "startActivity(",
-            dispatchingIndex,
+            actionRightIndex,
         )
         val markerDispatchedIndex = activity.indexOf(
             "dispatchMarkerStore.markDispatched(",
             startActivityIndex,
         )
         assertTrue(dispatchingIndex >= 0)
-        assertTrue(startActivityIndex > dispatchingIndex)
+        assertTrue(markerBeginIndex > dispatchingIndex)
+        assertTrue(actionRightIndex > markerBeginIndex)
+        assertTrue(startActivityIndex > actionRightIndex)
         assertTrue(markerDispatchedIndex > startActivityIndex)
+        assertTrue(activity.contains("CallLaunchState.CLAIMED"))
+        assertTrue(activity.contains("synchronized(lock)"))
         assertTrue(activity.contains("finish()"))
     }
 
