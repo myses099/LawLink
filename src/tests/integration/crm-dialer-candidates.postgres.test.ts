@@ -432,6 +432,7 @@ describe.skipIf(!configuredUrl)(
           sessionId: session.id,
           commandId: command.id,
           expiresAt: new Date(NOW.getTime() + 120_000),
+          createdAt: NOW,
         },
       });
 

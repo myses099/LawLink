@@ -1,7 +1,14 @@
 // @vitest-environment node
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "vitest";
 import { companyKeyFromClientId } from "@/lib/crm/dialer/company-key";
 import { deriveDialPhoneKey } from "@/lib/crm/dialer/phone";
 import {
@@ -23,7 +30,7 @@ import {
 const configuredUrl =
   process.env.CRM_DIALER_TEST_DATABASE_URL?.trim() ?? "";
 const isolatedSchema = /^crm_dialer_test_[a-z0-9_]+$/;
-const NOW = new Date("2026-12-07T15:00:00+08:00");
+const NOW = new Date("2099-12-07T15:00:00+08:00");
 let prisma: PrismaClient;
 
 function validateDatabaseUrl(value: string) {
@@ -151,6 +158,18 @@ async function isolatePoolLead(
   });
 }
 
+async function resetSweepState() {
+  await prisma.crmDialSettings.update({
+    where: { id: "default" },
+    data: {
+      sweepRoundNumber: 1,
+      sweepRoundStartedAt: NOW,
+      sweepCursorSortKey: null,
+      sweepCursorClientId: null,
+    },
+  });
+}
+
 async function beginSession(
   actorId: string,
   device: { id: string; token: string },
@@ -190,6 +209,10 @@ describe.skipIf(!configuredUrl)(
 
     afterAll(async () => {
       await prisma?.$disconnect();
+    });
+
+    beforeEach(async () => {
+      await resetSweepState();
     });
 
     it("完成 60 秒通话内标记、领取、跟进和恢复闭环", async () => {

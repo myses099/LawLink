@@ -35,7 +35,7 @@ function databaseUrlFailure(value: string) {
 const configFailure = databaseUrlFailure(configuredUrl);
 if (configuredUrl && configFailure) throw new Error(configFailure);
 
-const NOW = new Date(Date.now() + 5 * 60_000);
+const NOW = new Date("2099-12-07T11:00:00+08:00");
 
 async function createActor() {
   const marker = randomUUID();

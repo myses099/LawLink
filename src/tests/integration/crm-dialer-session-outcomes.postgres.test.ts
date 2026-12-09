@@ -296,8 +296,9 @@ describe.skipIf(!configuredUrl)(
       await expect(
         getDeviceDialSessionStatus(prisma, {
           token: otherDevice.token,
+          now: NOW,
         }),
-      ).resolves.toEqual({ session: null });
+      ).resolves.toEqual({ session: null, deviceOnline: true });
       await expect(
         controlDeviceDialSession(prisma, {
           token: otherDevice.token,
@@ -318,8 +319,10 @@ describe.skipIf(!configuredUrl)(
       await expect(
         getDeviceDialSessionStatus(prisma, {
           token: device.token,
+          now: NOW,
         }),
       ).resolves.toEqual({
+        deviceOnline: true,
         session: {
           status: "ACTIVE",
           pauseReason: null,
@@ -355,8 +358,9 @@ describe.skipIf(!configuredUrl)(
       await expect(
         getDeviceDialSessionStatus(prisma, {
           token: otherDevice.token,
+          now: NOW,
         }),
-      ).resolves.toEqual({ session: null });
+      ).resolves.toEqual({ session: null, deviceOnline: true });
     });
 
     it("同一销售的新设备不能读取或控制旧设备撤销后的暂停会话", async () => {
@@ -385,8 +389,9 @@ describe.skipIf(!configuredUrl)(
       await expect(
         getDeviceDialSessionStatus(prisma, {
           token: newDevice.token,
+          now: NOW,
         }),
-      ).resolves.toEqual({ session: null });
+      ).resolves.toEqual({ session: null, deviceOnline: true });
       await expect(
         controlDeviceDialSession(prisma, {
           token: newDevice.token,
@@ -397,6 +402,7 @@ describe.skipIf(!configuredUrl)(
       await expect(
         getDeviceDialSessionStatus(prisma, {
           token: oldDevice.token,
+          now: NOW,
         }),
       ).rejects.toMatchObject({
         code: "INVALID_DEVICE",
@@ -414,8 +420,10 @@ describe.skipIf(!configuredUrl)(
       await expect(
         getDeviceDialSessionStatus(prisma, {
           token: newDevice.token,
+          now: NOW,
         }),
       ).resolves.toEqual({
+        deviceOnline: true,
         session: {
           status: "ACTIVE",
           pauseReason: null,
