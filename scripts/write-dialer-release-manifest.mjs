@@ -9,11 +9,12 @@ import {
   copyFile,
   mkdir,
   mkdtemp,
+  open,
+  readFile,
   readdir,
   rename,
   rm,
   stat,
-  writeFile,
 } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,16 +36,31 @@ export const DIALER_RELEASE_MIN_SUPPORTED_VERSION_CODE = 4;
 export const DIALER_RELEASE_APK_URL =
   "https://lawlink.hlhlawyer.cn/downloads/lawlink-dialer-latest.apk";
 export const APK_INPUT_FILENAME = "app-release.apk";
-export const APK_STAGED_FILENAME =
+export const APK_IMMUTABLE_FILENAME = "lawlink-dialer-v4.apk";
+export const MANIFEST_IMMUTABLE_FILENAME =
+  "lawlink-dialer-v4.json";
+export const APK_LATEST_FILENAME =
   "lawlink-dialer-latest.apk";
-export const MANIFEST_STAGED_FILENAME =
+export const MANIFEST_LATEST_FILENAME =
   "lawlink-dialer-latest.json";
+export const RELEASE_CERT_SHA256_PATH = path.join(
+  repoRoot,
+  "android",
+  "release-cert-sha256.txt",
+);
+export const DEFAULT_RELEASE_NOTES =
+  "重要：旧 1.2 调试签名版不能覆盖安装。请先卸载旧版，再安装 1.3 正式签名版并重新扫码绑定。本版包含在线更新与拨号稳定性修复。";
 
-const DEFAULT_RELEASE_NOTES =
-  "LawLink 外呼 1.3：正式签名、在线更新与拨号稳定性修复。";
+const RELEASE_NOTES_REQUIRED_TERMS = [
+  "1.2",
+  "调试签名",
+  "卸载",
+  "1.3",
+  "重新扫码",
+];
 const MAX_RELEASE_NOTES_LENGTH = 4_000;
 const MAX_VERSION_NAME_LENGTH = 64;
-const MAX_AAPT_OUTPUT_BYTES = 1024 * 1024;
+const MAX_TOOL_OUTPUT_BYTES = 1024 * 1024;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const ISO_TIMESTAMP_PATTERN =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -81,7 +97,7 @@ export function parseAaptBadging(output) {
   if (typeof output !== "string" || !output.trim()) {
     invalid("INVALID_AAPT_OUTPUT", "aapt 输出为空");
   }
-  if (Buffer.byteLength(output, "utf8") > MAX_AAPT_OUTPUT_BYTES) {
+  if (Buffer.byteLength(output, "utf8") > MAX_TOOL_OUTPUT_BYTES) {
     invalid("INVALID_AAPT_OUTPUT", "aapt 输出超过安全大小限制");
   }
   const packageLine = output
@@ -157,6 +173,65 @@ export function validateReleaseApkMetadata({
   });
 }
 
+export function parseApkSignerOutput(
+  output,
+  expectedCertificateSha256,
+) {
+  if (typeof output !== "string" || !output.trim()) {
+    invalid("INVALID_APK_SIGNATURE", "apksigner 输出为空");
+  }
+  if (Buffer.byteLength(output, "utf8") > MAX_TOOL_OUTPUT_BYTES) {
+    invalid(
+      "INVALID_APK_SIGNATURE",
+      "apksigner 输出超过安全大小限制",
+    );
+  }
+  const expected =
+    typeof expectedCertificateSha256 === "string"
+      ? expectedCertificateSha256.trim().toLowerCase()
+      : "";
+  if (!SHA256_PATTERN.test(expected)) {
+    invalid(
+      "INVALID_EXPECTED_CERTIFICATE",
+      "预期 release 证书 SHA256 不合法",
+    );
+  }
+  const v1Verified =
+    /Verified using v1 scheme[^:]*:\s*true/i.test(output);
+  const v2Verified =
+    /Verified using v2 scheme[^:]*:\s*true/i.test(output);
+  const signerCountMatch = output.match(
+    /Number of signers:\s*(\d+)/i,
+  );
+  const signerCount = signerCountMatch
+    ? Number(signerCountMatch[1])
+    : 0;
+  const certificateMatch = output.match(
+    /Signer #1 certificate SHA-256 digest:\s*([0-9a-f:]+)/i,
+  );
+  const certificateSha256 = certificateMatch
+    ? certificateMatch[1].replaceAll(":", "").toLowerCase()
+    : "";
+
+  if (
+    !v1Verified ||
+    !v2Verified ||
+    signerCount !== 1 ||
+    certificateSha256 !== expected
+  ) {
+    invalid(
+      "INVALID_APK_SIGNATURE",
+      "APK 签名方案、签名者数量或证书不匹配",
+    );
+  }
+  return Object.freeze({
+    certificateSha256,
+    v1Verified,
+    v2Verified,
+    signerCount,
+  });
+}
+
 function normalizePublishedAt(value) {
   if (
     typeof value !== "string" ||
@@ -171,7 +246,7 @@ function normalizePublishedAt(value) {
   return new Date(value).toISOString();
 }
 
-function validateReleaseNotes(value) {
+export function validateReleaseNotes(value) {
   if (typeof value !== "string") {
     invalid("INVALID_RELEASE_NOTES", "releaseNotes 必须是字符串");
   }
@@ -181,6 +256,16 @@ function validateReleaseNotes(value) {
     normalized.length > MAX_RELEASE_NOTES_LENGTH
   ) {
     invalid("INVALID_RELEASE_NOTES", "releaseNotes 长度不合法");
+  }
+  if (
+    RELEASE_NOTES_REQUIRED_TERMS.some(
+      (term) => !normalized.includes(term),
+    )
+  ) {
+    invalid(
+      "INVALID_RELEASE_NOTES",
+      "releaseNotes 必须说明旧 1.2 调试签名需要卸载、安装 1.3 并重新扫码",
+    );
   }
   return normalized;
 }
@@ -271,12 +356,84 @@ export async function sha256File(filePath) {
   return hash.digest("hex");
 }
 
-async function resolveAaptPath(explicitAaptPath) {
+async function syncFile(filePath) {
+  const handle = await open(filePath, "r+");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function syncDirectory(directoryPath) {
+  let handle;
+  try {
+    handle = await open(directoryPath, "r");
+    await handle.sync();
+  } catch {
+    // Directory fsync is not available on every supported platform.
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
+async function copyFileWithSync(
+  sourcePath,
+  destinationPath,
+  copyImpl,
+) {
+  await copyImpl(sourcePath, destinationPath);
+  await syncFile(destinationPath);
+}
+
+async function atomicCopy(
+  sourcePath,
+  destinationPath,
+  copyImpl = copyFile,
+) {
+  const temporaryPath = `${destinationPath}.${randomUUID()}.tmp`;
+  try {
+    await copyFileWithSync(
+      sourcePath,
+      temporaryPath,
+      copyImpl,
+    );
+    await rename(temporaryPath, destinationPath);
+    await syncDirectory(path.dirname(destinationPath));
+  } catch (error) {
+    await rm(temporaryPath, { force: true });
+    throw error;
+  }
+}
+
+async function atomicWrite(filePath, contents) {
+  const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+  let handle;
+  try {
+    handle = await open(temporaryPath, "wx", 0o600);
+    await handle.writeFile(contents);
+    await handle.sync();
+    await handle.close();
+    handle = null;
+    await rename(temporaryPath, filePath);
+    await syncDirectory(path.dirname(filePath));
+  } catch (error) {
+    await handle?.close().catch(() => undefined);
+    await rm(temporaryPath, { force: true });
+    throw error;
+  }
+}
+
+async function resolveSdkTool({
+  explicitPath,
+  environmentName,
+  toolName,
+}) {
   const candidates = [];
-  if (explicitAaptPath) {
-    candidates.push(explicitAaptPath);
-  } else if (process.env.AAPT?.trim()) {
-    candidates.push(process.env.AAPT.trim());
+  if (explicitPath) {
+    candidates.push(explicitPath);
+  } else if (process.env[environmentName]?.trim()) {
+    candidates.push(process.env[environmentName].trim());
   } else {
     const sdkRoots = [
       process.env.ANDROID_HOME,
@@ -295,11 +452,17 @@ async function resolveAaptPath(explicitAaptPath) {
             right.localeCompare(left, undefined, { numeric: true }),
           )
           .forEach((version) => {
+            const extension =
+              process.platform === "win32" && toolName === "apksigner"
+                ? ".bat"
+                : process.platform === "win32"
+                  ? ".exe"
+                  : "";
             candidates.push(
               path.join(
                 buildToolsRoot,
                 version,
-                process.platform === "win32" ? "aapt.exe" : "aapt",
+                `${toolName}${extension}`,
               ),
             );
           });
@@ -318,172 +481,388 @@ async function resolveAaptPath(explicitAaptPath) {
     }
   }
   invalid(
-    "AAPT_NOT_FOUND",
-    "找不到 aapt，请通过 --aapt、AAPT 或 Android SDK 环境变量提供",
+    "TOOL_NOT_FOUND",
+    `找不到 ${toolName}，请通过参数、环境变量或 Android SDK 提供`,
   );
+}
+
+async function runTool(executable, args) {
+  const options = {
+    encoding: "utf8",
+    maxBuffer: MAX_TOOL_OUTPUT_BYTES,
+    windowsHide: true,
+  };
+  if (
+    process.platform === "win32" &&
+    /\.(?:bat|cmd)$/i.test(executable)
+  ) {
+    const command = [
+      `"${executable}"`,
+      ...args.map((argument) => `"${argument}"`),
+    ].join(" ");
+    return execFileAsync(
+      process.env.ComSpec || "cmd.exe",
+      ["/d", "/s", "/c", `"${command}"`],
+      options,
+    );
+  }
+  return execFileAsync(executable, args, options);
+}
+
+async function readExpectedCertificateSha256() {
+  let contents;
+  try {
+    contents = await readFile(RELEASE_CERT_SHA256_PATH, "utf8");
+  } catch {
+    invalid(
+      "INVALID_EXPECTED_CERTIFICATE",
+      "android/release-cert-sha256.txt 缺失",
+    );
+  }
+  const expected = contents.trim().toLowerCase();
+  if (!SHA256_PATTERN.test(expected)) {
+    invalid(
+      "INVALID_EXPECTED_CERTIFICATE",
+      "android/release-cert-sha256.txt 必须是 64 位小写十六进制",
+    );
+  }
+  return expected;
 }
 
 async function readApkMetadataWithAapt({
   apkPath,
   aaptPath,
 }) {
-  const resolvedAapt = await resolveAaptPath(aaptPath);
-  const temporaryDirectory = await mkdtemp(
-    path.join(tmpdir(), "lawlink-dialer-aapt-"),
+  const resolvedAapt = await resolveSdkTool({
+    explicitPath: aaptPath,
+    environmentName: "AAPT",
+    toolName: "aapt",
+  });
+  let stdout;
+  try {
+    const result = await runTool(resolvedAapt, [
+      "dump",
+      "badging",
+      apkPath,
+    ]);
+    stdout = result.stdout;
+  } catch {
+    invalid("AAPT_FAILED", "aapt 无法读取 APK 元数据");
+  }
+  return parseAaptBadging(stdout);
+}
+
+async function verifyApkSignatureWithApksigner({
+  apkPath,
+  apksignerPath,
+  expectedCertificateSha256,
+}) {
+  const resolvedApksigner = await resolveSdkTool({
+    explicitPath: apksignerPath,
+    environmentName: "APKSIGNER",
+    toolName: "apksigner",
+  });
+  let executable = resolvedApksigner;
+  let prefixArguments = [];
+  if (
+    process.platform === "win32" &&
+    /\.bat$/i.test(resolvedApksigner)
+  ) {
+    const buildToolsDirectory = path.dirname(resolvedApksigner);
+    const apksignerJarCandidates = [
+      path.join(buildToolsDirectory, "apksigner.jar"),
+      path.join(
+        buildToolsDirectory,
+        "lib",
+        "apksigner.jar",
+      ),
+    ];
+    let apksignerJar = "";
+    for (const candidate of apksignerJarCandidates) {
+      try {
+        if ((await stat(candidate)).isFile()) {
+          apksignerJar = candidate;
+          break;
+        }
+      } catch {
+        // Try the next standard Android build-tools layout.
+      }
+    }
+    if (!apksignerJar) {
+      invalid("TOOL_NOT_FOUND", "apksigner.jar 缺失");
+    }
+    const javaHome = process.env.JAVA_HOME?.trim();
+    executable = javaHome
+      ? path.join(javaHome, "bin", "java.exe")
+      : "java.exe";
+    prefixArguments = [
+      "-Xmx1024M",
+      "-Xss1m",
+      "-jar",
+      apksignerJar,
+    ];
+  }
+  let output;
+  try {
+    const result = await runTool(executable, [
+      ...prefixArguments,
+      "verify",
+      "--verbose",
+      "--print-certs",
+      apkPath,
+    ]);
+    output = `${result.stdout}\n${result.stderr}`;
+  } catch {
+    invalid("INVALID_APK_SIGNATURE", "apksigner 验证失败");
+  }
+  return parseApkSignerOutput(
+    output,
+    expectedCertificateSha256,
   );
-  const temporaryApk = path.join(
-    temporaryDirectory,
+}
+
+async function verifyImmutableApk({
+  immutableApkPath,
+  snapshotSha256,
+}) {
+  let immutableStat;
+  try {
+    immutableStat = await stat(immutableApkPath);
+  } catch {
+    return false;
+  }
+  if (!immutableStat.isFile()) {
+    invalid("IMMUTABLE_RELEASE_CONFLICT", "不可变 APK 路径不是文件");
+  }
+  const immutableSha256 = await sha256File(immutableApkPath);
+  if (immutableSha256 !== snapshotSha256) {
+    invalid(
+      "IMMUTABLE_RELEASE_CONFLICT",
+      "不可变 APK SHA256 与 snapshot 不一致",
+    );
+  }
+  return true;
+}
+
+async function writeImmutableManifest({
+  manifestPath,
+  manifestBytes,
+  expectedManifest,
+}) {
+  try {
+    const existing = await readFile(manifestPath, "utf8");
+    const parsed = JSON.parse(existing);
+    const validated = validateDialerReleaseManifest(parsed);
+    if (validated.sha256 !== expectedManifest.sha256) {
+      invalid(
+        "IMMUTABLE_RELEASE_CONFLICT",
+        "不可变 release 清单 SHA256 不一致",
+      );
+    }
+    return validated;
+  } catch (error) {
+    if (
+      !error ||
+      typeof error !== "object" ||
+      error.code !== "ENOENT"
+    ) {
+      if (error instanceof DialerReleaseManifestError) throw error;
+      invalid(
+        "IMMUTABLE_RELEASE_CONFLICT",
+        "不可变 release 清单无效",
+      );
+    }
+  }
+  await atomicWrite(manifestPath, manifestBytes);
+  return expectedManifest;
+}
+
+export async function writeDialerReleaseManifest({
+  apkPath,
+  stagingRoot,
+  releaseNotes = DEFAULT_RELEASE_NOTES,
+  publishedAt = new Date().toISOString(),
+  aaptPath,
+  apksignerPath,
+  expectedCertificateSha256,
+  readApkMetadata = readApkMetadataWithAapt,
+  verifyApkSignature = verifyApkSignatureWithApksigner,
+  copySourceApk = copyFile,
+  copySnapshotApk = copyFile,
+  hashApk = sha256File,
+}) {
+  if (!apkPath || !stagingRoot) {
+    invalid(
+      "INVALID_ARGUMENTS",
+      "必须同时提供 apkPath 与 stagingRoot",
+    );
+  }
+  for (const [name, value] of Object.entries({
+    readApkMetadata,
+    verifyApkSignature,
+    copySourceApk,
+    copySnapshotApk,
+    hashApk,
+  })) {
+    if (typeof value !== "function") {
+      invalid("INVALID_ARGUMENTS", `${name} 必须是函数`);
+    }
+  }
+
+  const resolvedApkPath = path.resolve(String(apkPath));
+  const resolvedStagingRoot = path.resolve(String(stagingRoot));
+  const callerSize = await assertCallerApk(resolvedApkPath);
+  const certificateSha256 =
+    expectedCertificateSha256 ??
+    (await readExpectedCertificateSha256());
+  if (!SHA256_PATTERN.test(String(certificateSha256).toLowerCase())) {
+    invalid(
+      "INVALID_EXPECTED_CERTIFICATE",
+      "预期 release 证书 SHA256 不合法",
+    );
+  }
+  const expectedCert = String(certificateSha256).toLowerCase();
+  const snapshotDirectory = await mkdtemp(
+    path.join(tmpdir(), "lawlink-dialer-snapshot-"),
+  );
+  const snapshotPath = path.join(
+    snapshotDirectory,
     APK_INPUT_FILENAME,
   );
   try {
-    await copyFile(apkPath, temporaryApk);
-    const { stdout, stderr } = await execFileAsync(
-      resolvedAapt,
-      ["dump", "badging", temporaryApk],
-      {
-        encoding: "utf8",
-        maxBuffer: MAX_AAPT_OUTPUT_BYTES,
-        windowsHide: true,
-      },
+    await copyFileWithSync(
+      resolvedApkPath,
+      snapshotPath,
+      copySourceApk,
     );
-    if (stderr?.trim()) {
-      invalid("AAPT_FAILED", "aapt 返回了错误输出");
+    const snapshotStat = await stat(snapshotPath);
+    if (!snapshotStat.isFile() || snapshotStat.size !== callerSize) {
+      invalid(
+        "INVALID_APK",
+        "snapshot APK 与 caller APK 大小不一致",
+      );
     }
-    return parseAaptBadging(stdout);
-  } catch (error) {
-    if (error instanceof DialerReleaseManifestError) throw error;
-    invalid("AAPT_FAILED", "aapt 无法读取 APK 元数据");
+    const snapshotSha256 = await hashApk(snapshotPath);
+    if (!SHA256_PATTERN.test(snapshotSha256)) {
+      invalid("INVALID_SHA256", "无法计算有效的 snapshot SHA256");
+    }
+    const metadata = validateReleaseApkMetadata({
+      filename: path.basename(snapshotPath),
+      metadata: await readApkMetadata({
+        apkPath: snapshotPath,
+        aaptPath,
+      }),
+    });
+    await verifyApkSignature({
+      apkPath: snapshotPath,
+      apksignerPath,
+      expectedCertificateSha256: expectedCert,
+    });
+    const manifest = validateDialerReleaseManifest({
+      versionCode: metadata.versionCode,
+      versionName: metadata.versionName,
+      apkUrl: DIALER_RELEASE_APK_URL,
+      sha256: snapshotSha256,
+      minSupportedVersionCode:
+        DIALER_RELEASE_MIN_SUPPORTED_VERSION_CODE,
+      publishedAt,
+      releaseNotes,
+    });
+    const manifestBytes = `${JSON.stringify(manifest, null, 2)}\n`;
+    const immutableDirectory = path.join(
+      resolvedStagingRoot,
+      `v${DIALER_RELEASE_VERSION_CODE}`,
+      snapshotSha256,
+    );
+    const immutableApkPath = path.join(
+      immutableDirectory,
+      APK_IMMUTABLE_FILENAME,
+    );
+    const immutableManifestPath = path.join(
+      immutableDirectory,
+      MANIFEST_IMMUTABLE_FILENAME,
+    );
+    const latestDirectory = path.join(
+      resolvedStagingRoot,
+      "latest",
+    );
+    const latestApkPath = path.join(
+      latestDirectory,
+      APK_LATEST_FILENAME,
+    );
+    const latestManifestPath = path.join(
+      latestDirectory,
+      MANIFEST_LATEST_FILENAME,
+    );
+
+    await mkdir(immutableDirectory, { recursive: true });
+    if (
+      !(await verifyImmutableApk({
+        immutableApkPath,
+        snapshotSha256,
+      }))
+    ) {
+      await atomicCopy(
+        snapshotPath,
+        immutableApkPath,
+        copySnapshotApk,
+      );
+    }
+    const canonicalManifest = await writeImmutableManifest({
+      manifestPath: immutableManifestPath,
+      manifestBytes,
+      expectedManifest: manifest,
+    });
+    const canonicalManifestBytes =
+      `${JSON.stringify(canonicalManifest, null, 2)}\n`;
+
+    await mkdir(latestDirectory, { recursive: true });
+    await atomicCopy(
+      snapshotPath,
+      latestApkPath,
+      copySnapshotApk,
+    );
+    await atomicWrite(latestManifestPath, canonicalManifestBytes);
+
+    return {
+      snapshotPath,
+      immutableApkPath,
+      immutableManifestPath,
+      latestApkPath,
+      latestManifestPath,
+      apkPath: latestApkPath,
+      manifestPath: latestManifestPath,
+      manifest: canonicalManifest,
+      size: snapshotStat.size,
+      sha256: snapshotSha256,
+      certificateSha256: expectedCert,
+    };
   } finally {
-    await rm(temporaryDirectory, {
+    await rm(snapshotDirectory, {
       recursive: true,
       force: true,
     });
   }
 }
 
-async function writeFileAtomically(filePath, contents) {
-  const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporaryPath, contents);
-    await rm(filePath, { force: true });
-    await rename(temporaryPath, filePath);
-  } catch (error) {
-    await rm(temporaryPath, { force: true });
-    throw error;
-  }
-}
-
-export async function writeDialerReleaseManifest({
-  apkPath,
-  outputDir,
-  releaseNotes = DEFAULT_RELEASE_NOTES,
-  publishedAt = new Date().toISOString(),
-  aaptPath,
-  readApkMetadata = readApkMetadataWithAapt,
-  copyApk = copyFile,
-}) {
-  const resolvedApkPath = path.resolve(String(apkPath ?? ""));
-  const resolvedOutputDir = path.resolve(String(outputDir ?? ""));
-  if (!apkPath || !outputDir) {
-    invalid(
-      "INVALID_ARGUMENTS",
-      "必须同时提供 apkPath 与 outputDir",
-    );
-  }
-  if (typeof readApkMetadata !== "function") {
-    invalid("INVALID_ARGUMENTS", "readApkMetadata 必须是函数");
-  }
-  if (typeof copyApk !== "function") {
-    invalid("INVALID_ARGUMENTS", "copyApk 必须是函数");
-  }
-
-  const size = await assertCallerApk(resolvedApkPath);
-  const metadata = validateReleaseApkMetadata({
-    filename: path.basename(resolvedApkPath),
-    metadata: await readApkMetadata({
-      apkPath: resolvedApkPath,
-      aaptPath,
-    }),
-  });
-  const inputSha256 = await sha256File(resolvedApkPath);
-  if (!SHA256_PATTERN.test(inputSha256)) {
-    invalid("INVALID_SHA256", "无法计算有效的 APK SHA256");
-  }
-  const manifest = validateDialerReleaseManifest({
-    versionCode: metadata.versionCode,
-    versionName: metadata.versionName,
-    apkUrl: DIALER_RELEASE_APK_URL,
-    sha256: inputSha256,
-    minSupportedVersionCode:
-      DIALER_RELEASE_MIN_SUPPORTED_VERSION_CODE,
-    publishedAt,
-    releaseNotes,
-  });
-
-  await mkdir(resolvedOutputDir, { recursive: true });
-  const stagedApkPath = path.join(
-    resolvedOutputDir,
-    APK_STAGED_FILENAME,
-  );
-  const manifestPath = path.join(
-    resolvedOutputDir,
-    MANIFEST_STAGED_FILENAME,
-  );
-  if (path.resolve(stagedApkPath) === resolvedApkPath) {
-    invalid("INVALID_ARGUMENTS", "caller APK 不能与 staging 目标相同");
-  }
-
-  const temporaryApkPath = `${stagedApkPath}.${randomUUID()}.tmp`;
-  try {
-    await copyApk(resolvedApkPath, temporaryApkPath);
-    const copiedSha256 = await sha256File(temporaryApkPath);
-    if (copiedSha256 !== inputSha256) {
-      invalid(
-        "SHA256_MISMATCH",
-        "复制后的 APK SHA256 与 caller APK 不一致",
-      );
-    }
-    await rm(stagedApkPath, { force: true });
-    await rename(temporaryApkPath, stagedApkPath);
-  } catch (error) {
-    await rm(temporaryApkPath, { force: true });
-    throw error;
-  }
-
-  await writeFileAtomically(
-    manifestPath,
-    `${JSON.stringify(manifest, null, 2)}\n`,
-  );
-
-  return {
-    apkPath: stagedApkPath,
-    manifestPath,
-    manifest,
-    size,
-    sha256: inputSha256,
-  };
-}
-
 function parseArguments(argv) {
   const options = {
     apkPath: "",
-    outputDir: path.join(
-      repoRoot,
-      ".release",
-      "dialer",
-      "latest",
-    ),
+    stagingRoot: path.join(repoRoot, ".release", "dialer"),
     releaseNotes: DEFAULT_RELEASE_NOTES,
     publishedAt: new Date().toISOString(),
     aaptPath: "",
+    apksignerPath: "",
     help: false,
   };
   const valueFlags = new Map([
     ["--apk", "apkPath"],
-    ["--output-dir", "outputDir"],
+    ["--staging-root", "stagingRoot"],
+    ["--output-dir", "stagingRoot"],
     ["--release-notes", "releaseNotes"],
     ["--published-at", "publishedAt"],
     ["--aapt", "aaptPath"],
+    ["--apksigner", "apksignerPath"],
   ]);
   const positional = [];
 
@@ -527,10 +906,11 @@ function printHelp() {
   node scripts/write-dialer-release-manifest.mjs --apk <app-release.apk> [选项]
 
 选项:
-  --output-dir <目录>       默认 .release/dialer/latest
-  --release-notes <文本>    更新说明
+  --staging-root <目录>     默认 .release/dialer
+  --release-notes <文本>    必须包含 1.2 调试签名迁移说明
   --published-at <ISO>      带时区的发布时间，默认当前时间
   --aapt <路径>             aapt 可执行文件
+  --apksigner <路径>        apksigner 可执行文件
   --help                    显示帮助
 
 脚本只生成本地 staging 文件，不上传公网。`);
@@ -543,10 +923,13 @@ async function main() {
     return;
   }
   const result = await writeDialerReleaseManifest(options);
-  console.log(`APK: ${result.apkPath}`);
-  console.log(`Manifest: ${result.manifestPath}`);
+  console.log(`Immutable APK: ${result.immutableApkPath}`);
+  console.log(`Immutable manifest: ${result.immutableManifestPath}`);
+  console.log(`Latest APK: ${result.latestApkPath}`);
+  console.log(`Latest manifest: ${result.latestManifestPath}`);
   console.log(`Size: ${result.size}`);
   console.log(`SHA256: ${result.sha256}`);
+  console.log(`Certificate SHA256: ${result.certificateSha256}`);
 }
 
 const isMain =

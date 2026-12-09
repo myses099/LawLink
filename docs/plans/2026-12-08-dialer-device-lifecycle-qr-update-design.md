@@ -182,12 +182,35 @@
 - 清单缺失、格式错误、下载失败或哈希不一致时保持当前版本，并记录可诊断错误。
 - 新手机始终从 latest APK 安装最新版，再扫码绑定。
 
+### 发布快照与原子指针
+
+- 发布脚本只把 caller APK 复制一次到临时 snapshot；aapt、apksigner、
+  SHA256 和所有输出复制都使用该 snapshot。
+- 本地产物固定保存为
+  `.release/dialer/v<versionCode>/<sha256>/lawlink-dialer-v<versionCode>.apk`
+  与同名 JSON；同一路径已存在时只允许内容一致，不允许覆盖。
+- 对 App 暴露的 `apkUrl` 继续使用固定的
+  `lawlink-dialer-latest.apk`。`.release/dialer/latest/` 是按文件原子替换的
+  发布指针；先替换 APK，再替换 JSON，不使用先删除再重命名的窗口。
+- 所有临时文件与目标位于同一目录，写入后 fsync，再原子 rename。
+- 清单生成前必须用 apksigner 验证 v1/v2、唯一签名者及证书 SHA256，
+  并与 `android/release-cert-sha256.txt` 精确一致。
+
 ### 正式签名
 
 - 生成固定的正式 release keystore，密钥不进入 Git。
-- 正式密钥与口令保存在 NAS 安全目录，并做离线加密备份。
+- `build.gradle` 只从
+  `KEYSTORE_PATH`、`STORE_PASSWORD`、`KEY_PASSWORD`、`KEY_ALIAS`
+  子进程环境读取，任一缺失即 fail closed。
+- `scripts/build-dialer-release.ps1` 解密仓库外 DPAPI CurrentUser 凭据，
+  只向 Gradle 子进程注入上述变量；仓库内不保存
+  `keystore.properties` 或明文口令。
+- 使用随机恢复口令创建 AES-256 + HMAC 的可携 keystore bundle。恢复口令
+  同时存入 DPAPI CurrentUser 文件和 Windows Credential Manager；备份必须
+  解密到临时目录并通过 keystore hash 与证书比对。
 - 首个正式签名版本为 App `1.3`，`versionCode=4`。
-- 现有调试签名 `1.2` 手机首次切换时需要卸载重装并重新扫码。
+- 现有调试签名 `1.2` 手机不能覆盖安装 1.3；更新说明必须明确要求先卸载
+  1.2，再安装正式签名 1.3，并重新扫码绑定。
 
 ## 存量数据迁移
 

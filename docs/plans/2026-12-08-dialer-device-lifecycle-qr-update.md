@@ -901,45 +901,80 @@ registration, and safe error-code propagation.
 
 **Files:**
 - Modify: `android/app/build.gradle`
-- Create locally, never commit: `android/keystore.properties`
-- Create outside Git: encrypted LawLink release keystore backup
+- Create: `scripts/build-dialer-release.ps1`
+- Create: `scripts/test-dialer-release-signing.ps1`
+- Create: `android/release-cert-sha256.txt`
+- Create outside Git: DPAPI signing credentials and AES-256 keystore backup
 
 **Step 1: Generate release keystore**
 
-Run `keytool` with credentials supplied interactively; never echo passwords.
+Run `keytool` without writing plaintext credentials into the repository.
+Store the keystore outside Git and keep its passwords only in a DPAPI
+CurrentUser credential record.
 
 **Step 2: Configure release signing**
 
-Add a build-time `LAWLINK_BASE_URL` and increment:
+`build.gradle` must read only these child-process environment variables:
+
+- `KEYSTORE_PATH`
+- `STORE_PASSWORD`
+- `KEY_PASSWORD`
+- `KEY_ALIAS`
+
+Any task that configures release signing must fail closed if one variable is
+missing. `signingReport`, `assemble`, `build`, and
+`-PrequireReleaseSigning=true` are mandatory negative-test entry points.
+
+Add the fixed build-time `LAWLINK_BASE_URL` and increment:
 
 ```gradle
 versionCode 4
 versionName "1.3"
 ```
 
-**Step 3: Build release APK**
+**Step 3: Create encrypted recovery material**
+
+The wrapper decrypts the repository-external DPAPI signing record and exposes
+signing values only to the Gradle child process. It also creates a portable
+AES-256 encrypted keystore bundle using a random recovery passphrase. Store
+that passphrase in both a DPAPI CurrentUser file and Windows Credential
+Manager, then decrypt to a temporary directory and verify the keystore hash
+and signing certificate.
+
+Do not keep `android/keystore.properties` or any plaintext password backup.
+
+**Step 4: Build release APK**
 
 ```powershell
-$env:JAVA_HOME='C:\Program Files\Microsoft\jdk-21.0.13.103-hotspot'
-$env:ANDROID_HOME='D:\AndroidSdkLawLink'
-subst Z: 'D:\CODEX数据库\AI法律\.tmp\lawlink-upstream'
-& 'Z:\android\gradlew.bat' -p Z:\android clean testDebugUnitTest assembleRelease
+npm run release:dialer:build
 ```
 
-**Step 4: Verify signature and version**
+The wrapper handles JDK 21, Android SDK, and the ASCII `subst` path required
+by the current Windows checkout.
+
+**Step 5: Verify signature and version**
 
 ```powershell
 apksigner verify --verbose android/app/build/outputs/apk/release/app-release.apk
 aapt dump badging android/app/build/outputs/apk/release/app-release.apk
 ```
 
-Expected: release signature verifies; `versionCode=4`, `versionName=1.3`.
+Expected: v1/v2 signatures verify; `versionCode=4`, `versionName=1.3`;
+the certificate SHA256 exactly matches `android/release-cert-sha256.txt`.
 
-**Step 5: Commit source changes only**
+**Step 6: Run fail-closed tests**
 
 ```powershell
-git add android/app/build.gradle
-git commit -m "release(dialer): prepare signed Android 1.3"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-dialer-release-signing.ps1
+```
+
+**Step 7: Commit source changes only**
+
+Commit the Gradle configuration, wrapper, negative test, and certificate
+fingerprint. Never commit credentials, keystores, APKs, or decrypted backups.
+
+```powershell
+git commit -m "fix(dialer): harden signed release credentials"
 ```
 
 ---
@@ -949,6 +984,7 @@ git commit -m "release(dialer): prepare signed Android 1.3"
 **Files:**
 - Create: `scripts/write-dialer-release-manifest.mjs`
 - Test: `src/tests/lib/dialer-release-manifest.test.ts`
+- Modify: `package.json`
 
 **Step 1: Write failing manifest test**
 
@@ -966,6 +1002,17 @@ Assert the script emits:
 }
 ```
 
+The public `apkUrl` remains the fixed latest URL required by the app. Local
+staging also keeps an immutable copy:
+
+```text
+.release/dialer/v<versionCode>/<sha256>/lawlink-dialer-v<versionCode>.apk
+.release/dialer/v<versionCode>/<sha256>/lawlink-dialer-v<versionCode>.json
+```
+
+The latest APK and pointer manifest are atomically replaced without a
+delete-then-rename sequence.
+
 **Step 2: Confirm RED**
 
 ```powershell
@@ -974,8 +1021,25 @@ npx vitest run src/tests/lib/dialer-release-manifest.test.ts
 
 **Step 3: Implement script**
 
-Read APK metadata and SHA256, write `lawlink-dialer-latest.json`, and fail on
-invalid version or hash.
+Copy the caller APK exactly once into a temporary snapshot. All aapt,
+apksigner, SHA256, immutable staging, and latest-pointer operations use that
+snapshot. Verify:
+
+- package `cn.hlhlawyer.lawlink.dialer`
+- `versionCode=4`
+- `versionName=1.3`
+- not debuggable
+- APK Signature Scheme v1 and v2
+- exactly one signer
+- certificate SHA256 matching `android/release-cert-sha256.txt`
+
+Write files through same-directory temporary files, fsync them, and atomically
+rename them. Fail on invalid metadata, signature, version, hash, URL,
+timestamp, or release notes.
+
+`DEFAULT_RELEASE_NOTES` must explicitly state that App 1.2 uses a debug
+signature and existing devices must uninstall it, install signed App 1.3, and
+rebind by QR code.
 
 **Step 4: Confirm GREEN**
 
@@ -984,8 +1048,8 @@ Run the same test command.
 **Step 5: Commit**
 
 ```powershell
-git add scripts/write-dialer-release-manifest.mjs src/tests/lib/dialer-release-manifest.test.ts
-git commit -m "build(dialer): generate signed APK release manifest"
+npm run release:dialer:manifest -- --help
+git commit -m "fix(dialer): publish immutable signed APK snapshots"
 ```
 
 ---

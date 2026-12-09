@@ -21,6 +21,9 @@
     "test:crm-customer-entry-postgres": "node scripts/test-crm-counter-postgres.mjs",
     "test:crm-dialer-postgres": "node scripts/test-crm-dialer-postgres.mjs",
     "test:crm-dialer-e2e": "tsx scripts/verify-crm-dialer-flow.ts",
+    "test:dialer-release-signing": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-dialer-release-signing.ps1",
+    "release:dialer:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dialer-release.ps1",
+    "release:dialer:manifest": "node scripts/write-dialer-release-manifest.mjs",
     "test": "vitest",
     "test:run": "vitest run"
   },

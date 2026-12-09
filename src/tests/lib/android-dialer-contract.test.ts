@@ -1116,7 +1116,7 @@ describe("Android 外呼终端工程契约", () => {
     expect(mobileApp).not.toContain("GmsBarcodeScanning");
   });
 
-  it("签名材料不入库，release 配置从本地属性读取签名", () => {
+  it("签名材料不入库，release 配置只从子进程环境读取", () => {
     const ignore = read("android/.gitignore");
     for (const pattern of [
       "*.jks",
@@ -1126,11 +1126,33 @@ describe("Android 外呼终端工程契约", () => {
       expect(ignore).toContain(pattern);
     }
     const gradle = read("android/app/build.gradle");
-    expect(gradle).toContain("keystore.properties");
+    expect(gradle).not.toContain("keystore.properties");
     expect(gradle).toContain("signingConfigs");
     expect(gradle).toContain(
       "signingConfig signingConfigs.release",
     );
+    for (const name of [
+      "KEYSTORE_PATH",
+      "STORE_PASSWORD",
+      "KEY_PASSWORD",
+      "KEY_ALIAS",
+    ]) {
+      expect(gradle).toContain(name);
+    }
+    expect(gradle).toContain(
+      "Release signing environment is incomplete",
+    );
+    expect(
+      existsSync(path.join(root, "scripts/build-dialer-release.ps1")),
+    ).toBe(true);
+    expect(
+      existsSync(
+        path.join(root, "scripts/test-dialer-release-signing.ps1"),
+      ),
+    ).toBe(true);
+    expect(
+      read("android/release-cert-sha256.txt").trim(),
+    ).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("法定代表人快照贯通后端 DTO、Android 运行时和当前呼叫卡片", () => {

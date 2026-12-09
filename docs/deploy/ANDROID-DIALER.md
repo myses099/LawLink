@@ -140,20 +140,38 @@ D:\LawLinkAndroidBuild\app\outputs\apk\debug\app-debug.apk
 
 ## 6. 签名与内部分发
 
-1. 在受控管理员电脑生成公司外呼应用专用 keystore。
-2. keystore、口令和 `keystore.properties` 只保存在公司密码库，不提交 Git。
-3. `android/app/build.gradle` 会从 `android/keystore.properties` 读取
-   `storeFile`、`storePassword`、`keyAlias`、`keyPassword`；文件不存在时
-   release 构建不会伪装成已签名包。
-4. 每次升级保持同一 `applicationId` 和同一签名证书，避免覆盖安装失败。
-5. 通过公司文件服务器或 MDM 内部分发签名 APK，并记录版本号和 SHA-256。
-6. 设备遗失或销售离岗时，在电脑端撤销设备并远程停用外呼服务。
+1. 在受控管理员电脑生成公司外呼应用专用 keystore，并保存在仓库外。
+2. 签名口令只保存在当前 Windows 用户的 DPAPI 凭据记录；不得创建或保存
+   `android/keystore.properties`、明文口令文件或明文凭据备份。
+3. `android/app/build.gradle` 只从子进程环境读取
+   `KEYSTORE_PATH`、`STORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`。
+   任一缺失时，任何实际配置 release 的任务必须失败。
+4. `scripts/build-dialer-release.ps1` 负责解密 DPAPI 凭据，仅把四个签名变量
+   注入 Gradle 子进程，并处理 JDK 21、Android SDK 与非 ASCII 路径映射。
+5. keystore 另做 AES-256/HMAC 可携加密备份；随机恢复口令同时保存在 DPAPI
+   CurrentUser 文件和 Windows Credential Manager。备份必须能解密并通过
+   keystore hash 与证书指纹校验。
+6. 每次升级保持同一 `applicationId` 和同一签名证书；证书 SHA256 必须与
+   `android/release-cert-sha256.txt` 一致。
+7. App 1.2 是调试签名，不能覆盖安装 1.3。现有设备必须先卸载 1.2，再安装
+   正式签名 1.3，并重新扫码绑定。
+8. 通过公司文件服务器或 MDM 内部分发签名 APK，并记录版本号和 SHA-256。
+9. 设备遗失或销售离岗时，在电脑端撤销设备并远程停用外呼服务。
 
 推荐发布命令：
 
 ```powershell
-cd android
-.\gradlew.bat assembleRelease
+npm run release:dialer:build
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-dialer-release-signing.ps1
+```
+
+生成不可变 APK/清单与 latest 指针：
+
+```powershell
+node scripts/write-dialer-release-manifest.mjs `
+  --apk android/app/build/outputs/apk/release/app-release.apk `
+  --aapt D:\AndroidSdkLawLink\build-tools\35.0.0\aapt.exe `
+  --apksigner D:\AndroidSdkLawLink\build-tools\35.0.0\apksigner.bat
 ```
 
 ## 7. 默认 SIM 与拨号边界
