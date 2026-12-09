@@ -51,6 +51,10 @@ param(
 
     [string]$RecoveryKitPath = "",
 
+    [string]$RecoveryInstructionsPath = "",
+
+    [switch]$RebuildLocalCredentials,
+
     [switch]$Force,
 
     [string]$JavaHome = $env:JAVA_HOME,
@@ -61,6 +65,7 @@ param(
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Security
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "dialer-release-drive.ps1")
 $releaseCertPath = Join-Path $repoRoot (
     "android\release-cert-sha256.txt"
 )
@@ -803,25 +808,14 @@ function Get-ReleaseBuildPath {
             Drive = $null
         }
     }
-    foreach ($letter in @("Z", "Y", "X", "W", "V", "U", "T")) {
-        if (Test-Path "${letter}:\") {
-            continue
-        }
-        & subst.exe "${letter}:" $repoRoot
-        if ($LASTEXITCODE -eq 0) {
-            return [pscustomobject]@{
-                Root = "${letter}:\"
-                Drive = $letter
-            }
-        }
-    }
-    throw "No free drive letter is available for the release build."
+    return Get-VerifiedReleaseBuildPath -RepoRoot $repoRoot
 }
 
 function Invoke-GradleBuild {
     param(
         [Parameter(Mandatory = $true)][string[]]$Tasks,
-        [AllowNull()]$Credentials
+        [AllowNull()]$Credentials,
+        [string]$AndroidBuildRoot = ""
     )
 
     if ($Tasks.Count -eq 0) {
@@ -848,7 +842,7 @@ function Invoke-GradleBuild {
         $launcherPath = Join-Path $launcherDirectory "run.cmd"
         $launcherText = (
             '@echo off' + "`r`n" +
-            'call "{0}" -p "{1}" --no-daemon {2}' -f
+            'call "{0}" -p "{1}" --no-daemon --console=plain {2}' -f
                 $gradlew,
                 $androidProject,
                 ($Tasks -join " ")
@@ -871,6 +865,17 @@ function Invoke-GradleBuild {
             $AndroidSdkRoot
         foreach ($name in $signingEnvironmentNames) {
             [void]$startInfo.EnvironmentVariables.Remove($name)
+        }
+        [void]$startInfo.EnvironmentVariables.Remove(
+            "LAWLINK_ANDROID_BUILD_ROOT"
+        )
+        if ($AndroidBuildRoot) {
+            if ($AndroidBuildRoot -notmatch "^[\x00-\x7F]+$") {
+                throw "LAWLINK_ANDROID_BUILD_ROOT must be ASCII."
+            }
+            $startInfo.EnvironmentVariables[
+                "LAWLINK_ANDROID_BUILD_ROOT"
+            ] = $AndroidBuildRoot
         }
         if ($Credentials) {
             $startInfo.EnvironmentVariables["KEYSTORE_PATH"] =
@@ -910,7 +915,8 @@ function Invoke-GradleBuild {
             }
         }
         if ($mapping.Drive) {
-            & subst.exe "$($mapping.Drive):" /D | Out-Null
+            [void](Remove-VerifiedReleaseDrive `
+                -DriveLetter $mapping.Drive)
         }
     }
 }
@@ -1129,12 +1135,51 @@ function Get-LatestBuildToolsDirectory {
     return $directory.FullName
 }
 
-function Test-SignedReleaseApk {
-    $mapping = Get-ReleaseBuildPath
-    try {
-        $apkPath = Join-Path $mapping.Root (
-            "android\app\build\outputs\apk\release\app-release.apk"
+function New-EmptyAsciiDirectory {
+    param([Parameter(Mandatory = $true)][string]$Prefix)
+
+    $bases = @(
+        [IO.Path]::GetTempPath(),
+        (Join-Path $env:USERPROFILE ".lawlink\builds")
+    )
+    foreach ($base in $bases) {
+        if ($base -notmatch "^[\x00-\x7F]+$") {
+            continue
+        }
+        if (-not (Test-Path -LiteralPath $base)) {
+            New-Item -ItemType Directory -Path $base -Force |
+                Out-Null
+        }
+        $path = Join-Path $base (
+            "$Prefix-" + [Guid]::NewGuid().ToString("N")
         )
+        [void][IO.Directory]::CreateDirectory($path)
+        if (
+            [IO.Directory]::EnumerateFileSystemEntries($path).GetEnumerator().
+                MoveNext()
+        ) {
+            throw "Fresh ASCII build directory is not empty."
+        }
+        return $path
+    }
+    throw "No empty ASCII build directory root is available."
+}
+
+function Test-SignedReleaseApk {
+    param([string]$ApkPath = "")
+    $mapping = $null
+    try {
+        if ($ApkPath) {
+            $apkPath = [IO.Path]::GetFullPath($ApkPath)
+            if ($apkPath -notmatch "^[\x00-\x7F]+$") {
+                throw "Fresh recovery APK path must be ASCII."
+            }
+        } else {
+            $mapping = Get-ReleaseBuildPath
+            $apkPath = Join-Path $mapping.Root (
+                "android\app\build\outputs\apk\release\app-release.apk"
+            )
+        }
         if (-not (Test-Path -LiteralPath $apkPath -PathType Leaf)) {
             throw "Recovered release APK is missing."
         }
@@ -1203,10 +1248,15 @@ function Test-SignedReleaseApk {
         return [pscustomobject]@{
             apkPath = $apkPath
             certificateSha256 = $certificateSha256
+            size = (Get-Item -LiteralPath $apkPath).Length
+            sha256 = (Get-FileHash `
+                -LiteralPath $apkPath `
+                -Algorithm SHA256).Hash.ToLowerInvariant()
         }
     } finally {
-        if ($mapping.Drive) {
-            & subst.exe "$($mapping.Drive):" /D | Out-Null
+        if ($mapping -and $mapping.Drive) {
+            [void](Remove-VerifiedReleaseDrive `
+                -DriveLetter $mapping.Drive)
         }
     }
 }
@@ -1273,6 +1323,13 @@ function Export-RecoveryKit {
     if (-not $RecoveryKitPath) {
         throw "-RecoveryKitPath is required for ExportRecoveryKit."
     }
+    if (-not $RecoveryInstructionsPath) {
+        $kitParent = Split-Path -Parent $RecoveryKitPath
+        $kitLeaf = Split-Path -Leaf $RecoveryKitPath
+        $RecoveryInstructionsPath = Join-Path $kitParent (
+            "$kitLeaf-passphrase"
+        )
+    }
     $EncryptedBackupPath = Get-SafeSecretPath `
         -Path $EncryptedBackupPath
     if (
@@ -1283,7 +1340,33 @@ function Export-RecoveryKit {
     $RecoveryKitPath = Get-SafeSecretPath `
         -Path $RecoveryKitPath `
         -AllowMissingLeaf
-    if (Test-Path -LiteralPath $RecoveryKitPath) {
+    $RecoveryInstructionsPath = Get-SafeSecretPath `
+        -Path $RecoveryInstructionsPath `
+        -AllowMissingLeaf
+    $kitPrefix = $RecoveryKitPath.TrimEnd(
+        [IO.Path]::DirectorySeparatorChar,
+        [IO.Path]::AltDirectorySeparatorChar
+    ) + [IO.Path]::DirectorySeparatorChar
+    $instructionsPrefix = $RecoveryInstructionsPath.TrimEnd(
+        [IO.Path]::DirectorySeparatorChar,
+        [IO.Path]::AltDirectorySeparatorChar
+    ) + [IO.Path]::DirectorySeparatorChar
+    if (
+        $kitPrefix.StartsWith(
+            $instructionsPrefix,
+            [StringComparison]::OrdinalIgnoreCase
+        ) -or
+        $instructionsPrefix.StartsWith(
+            $kitPrefix,
+            [StringComparison]::OrdinalIgnoreCase
+        )
+    ) {
+        throw "AES bundle and passphrase instructions must use separate directories."
+    }
+    if (
+        (Test-Path -LiteralPath $RecoveryKitPath) -or
+        (Test-Path -LiteralPath $RecoveryInstructionsPath)
+    ) {
         throw "Recovery kit destination already exists."
     }
     $passphrase = Read-RecoveryPassphrase
@@ -1309,34 +1392,8 @@ function Export-RecoveryKit {
         Write-AtomicBytes -Path $kitBackupPath -Bytes $backupBytes
         Set-UserOnlyAcl -Path $kitBackupPath
 
-        $instructionsPath = Join-Path $RecoveryKitPath (
-            "RECOVERY-INSTRUCTIONS.txt"
-        )
-        $instructions = @"
-LawLink Dialer Release Recovery Kit
-CreatedAtUtc: $([DateTimeOffset]::UtcNow.ToString("o"))
-EncryptedBackup: lawlink-dialer-release-keystore.aes256
-RECOVERY_PASSPHRASE=$passphrase
-
-One-time handling:
-1. Move this directory into the enterprise password vault.
-2. Restrict access to authorized release custodians.
-3. Delete the local copy after the vault import is verified.
-
-Restore verification command:
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dialer-release.ps1 -Action RestoreBackup -EncryptedBackupPath <this-kit>\lawlink-dialer-release-keystore.aes256 -RecoveryPassphraseFile <this-kit>\RECOVERY-INSTRUCTIONS.txt -RestoreKeystorePath <outside-repo>\lawlink-dialer-restored.jks
-"@
-        $instructionsBytes = [Text.Encoding]::UTF8.GetBytes(
-            $instructions
-        )
-        Write-AtomicBytes `
-            -Path $instructionsPath `
-            -Bytes $instructionsBytes
-        Set-UserOnlyAcl -Path $instructionsPath
-
         $hashLines = @(
-            "$((Get-FileHash -LiteralPath $kitBackupPath -Algorithm SHA256).Hash.ToLowerInvariant())  lawlink-dialer-release-keystore.aes256",
-            "$((Get-FileHash -LiteralPath $instructionsPath -Algorithm SHA256).Hash.ToLowerInvariant())  RECOVERY-INSTRUCTIONS.txt"
+            "$((Get-FileHash -LiteralPath $kitBackupPath -Algorithm SHA256).Hash.ToLowerInvariant())  lawlink-dialer-release-keystore.aes256"
         ) -join "`r`n"
         $hashPath = Join-Path $RecoveryKitPath "SHA256SUMS.txt"
         Write-AtomicBytes `
@@ -1345,11 +1402,46 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dialer-release
                 $hashLines + "`r`n"
             ))
         Set-UserOnlyAcl -Path $hashPath
-        Write-Output "Recovery kit created outside Git:"
+
+        New-Item `
+            -ItemType Directory `
+            -Path $RecoveryInstructionsPath |
+            Out-Null
+        Set-UserOnlyAcl -Path $RecoveryInstructionsPath -Directory
+        $instructionsPath = Join-Path $RecoveryInstructionsPath (
+            "RECOVERY-INSTRUCTIONS.txt"
+        )
+        $instructions = @"
+LawLink Dialer Release Recovery Kit
+CreatedAtUtc: $([DateTimeOffset]::UtcNow.ToString("o"))
+EncryptedBackup: $kitBackupPath
+RECOVERY_PASSPHRASE=$passphrase
+
+One-time handling:
+1. Move the AES bundle directory and this passphrase directory into the enterprise password vault as separate channels.
+2. Restrict access to authorized release custodians.
+3. Delete the local copy after the vault import is verified.
+
+Restore verification command:
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dialer-release.ps1 -Action RestoreBackup -EncryptedBackupPath "$kitBackupPath" -RecoveryPassphraseFile "$instructionsPath" -RestoreKeystorePath <outside-repo>\lawlink-dialer-restored.jks
+"@
+        $instructionsBytes = [Text.Encoding]::UTF8.GetBytes(
+            $instructions
+        )
+        Write-AtomicBytes `
+            -Path $instructionsPath `
+            -Bytes $instructionsBytes
+        Set-UserOnlyAcl -Path $instructionsPath
+        Write-Output "AES recovery bundle path:"
         Write-Output $RecoveryKitPath
+        Write-Output "Recovery passphrase instructions path:"
+        Write-Output $RecoveryInstructionsPath
     } catch {
         if (Test-Path -LiteralPath $RecoveryKitPath) {
             [IO.Directory]::Delete($RecoveryKitPath, $true)
+        }
+        if (Test-Path -LiteralPath $RecoveryInstructionsPath) {
+            [IO.Directory]::Delete($RecoveryInstructionsPath, $true)
         }
         throw
     } finally {
@@ -1374,12 +1466,63 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dialer-release
     }
 }
 
+function Write-RestoredDpapiCredential {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$KeystorePath,
+        [Parameter(Mandatory = $true)][string]$KeyAlias,
+        [Parameter(Mandatory = $true)][string]$StorePassword,
+        [Parameter(Mandatory = $true)][string]$KeyPassword
+    )
+
+    $Path = Get-SafeSecretPath -Path $Path -AllowMissingLeaf
+    if ((Test-Path -LiteralPath $Path) -and -not $Force) {
+        throw "DPAPI credential target exists; use -Force explicitly."
+    }
+    $record = [ordered]@{
+        schemaVersion = 1
+        createdAt = [DateTimeOffset]::UtcNow.ToString("o")
+        keystorePath = $KeystorePath
+        keystoreType = "PKCS12"
+        keyAlias = $KeyAlias
+        storePassword = $StorePassword
+        keyPassword = $KeyPassword
+    } | ConvertTo-Json -Compress
+    $plain = [Text.Encoding]::UTF8.GetBytes($record)
+    $cipher = $null
+    try {
+        $cipher = [Security.Cryptography.ProtectedData]::Protect(
+            $plain,
+            $null,
+            [Security.Cryptography.DataProtectionScope]::CurrentUser
+        )
+        $directory = Split-Path -Parent $Path
+        if (-not (Test-Path -LiteralPath $directory)) {
+            New-Item -ItemType Directory -Path $directory |
+                Out-Null
+            Set-UserOnlyAcl -Path $directory -Directory
+        }
+        Write-AtomicBytes -Path $Path -Bytes $cipher
+        Set-UserOnlyAcl -Path $Path
+        $readBack = Read-DpapiJson -Path $Path
+        if (
+            [string]$readBack.keystorePath -ne $KeystorePath -or
+            [string]$readBack.keyAlias -ne $KeyAlias
+        ) {
+            throw "Rebuilt DPAPI credential did not verify."
+        }
+        return $Path
+    } finally {
+        [Array]::Clear($plain, 0, $plain.Length)
+        if ($cipher) {
+            [Array]::Clear($cipher, 0, $cipher.Length)
+        }
+    }
+}
+
 function Restore-KeystoreBackup {
     if (-not $RestoreKeystorePath) {
         throw "-RestoreKeystorePath is required for RestoreBackup."
-    }
-    if ($ReleaseGradleTasks -notcontains "assembleRelease") {
-        throw "RestoreBackup must include assembleRelease."
     }
     $restorePassphrase = Read-RestorePassphrase
     $EncryptedBackupPath = Get-SafeSecretPath `
@@ -1443,9 +1586,11 @@ function Restore-KeystoreBackup {
             -KeystorePath $RestoreKeystorePath `
             -Alias ([string]$bundle.keyAlias) `
             -StorePassword ([string]$bundle.storePassword)
+        $pinnedCertificateSha256 =
+            Get-ExpectedReleaseCertificateSha256
         if (
             $restoredCertificateSha256 -ne
-            (Get-ExpectedReleaseCertificateSha256)
+            $pinnedCertificateSha256
         ) {
             throw "Recovered keystore certificate does not match."
         }
@@ -1456,17 +1601,72 @@ function Restore-KeystoreBackup {
             keyPassword = [string]$bundle.keyPassword
             keyAlias = [string]$bundle.keyAlias
         }
+        $restoreBuildRoot = New-EmptyAsciiDirectory `
+            -Prefix "lawlink-dialer-restore-build"
+        $restoreOutputRoot = New-EmptyAsciiDirectory `
+            -Prefix "lawlink-dialer-restore-output"
         Invoke-GradleBuild `
-            -Tasks $ReleaseGradleTasks `
-            -Credentials $recoveredCredentials
-        $verification = Test-SignedReleaseApk
+            -Tasks @("clean", "assembleRelease") `
+            -Credentials $recoveredCredentials `
+            -AndroidBuildRoot $restoreBuildRoot
+        $freshApkPath = Join-Path $restoreBuildRoot (
+            "app\outputs\apk\release\app-release.apk"
+        )
+        if (-not (Test-Path -LiteralPath $freshApkPath -PathType Leaf)) {
+            throw "Fresh recovered build did not produce app-release.apk."
+        }
+        $verification = Test-SignedReleaseApk -ApkPath $freshApkPath
+        if (
+            $verification.certificateSha256 -ne
+            $restoredCertificateSha256 -or
+            $verification.certificateSha256 -ne
+            $pinnedCertificateSha256
+        ) {
+            throw "Fresh APK certificate does not match recovered and pinned certificates."
+        }
+        $freshApkBytes = [IO.File]::ReadAllBytes($freshApkPath)
+        $restoredApkCopyPath = Join-Path $restoreOutputRoot (
+            "lawlink-dialer-restored-v4.apk"
+        )
+        try {
+            Write-AtomicBytes `
+                -Path $restoredApkCopyPath `
+                -Bytes $freshApkBytes
+            Set-UserOnlyAcl -Path $restoredApkCopyPath
+        } finally {
+            [Array]::Clear(
+                $freshApkBytes,
+                0,
+                $freshApkBytes.Length
+            )
+        }
+        $rebuiltCredentialPath = $null
+        if ($RebuildLocalCredentials) {
+            $rebuiltCredentialPath = Write-RestoredDpapiCredential `
+                -Path $CredentialPath `
+                -KeystorePath $RestoreKeystorePath `
+                -KeyAlias ([string]$bundle.keyAlias) `
+                -StorePassword ([string]$bundle.storePassword) `
+                -KeyPassword ([string]$bundle.keyPassword)
+        }
         Write-Output "Restored keystore verified:"
         Write-Output $RestoreKeystorePath
-        Write-Output "Recovered assembleRelease APK verified."
+        Write-Output "Fresh ASCII build root:"
+        Write-Output $restoreBuildRoot
+        Write-Output "Fresh APK:"
+        Write-Output $verification.apkPath
+        Write-Output "Retained APK copy:"
+        Write-Output $restoredApkCopyPath
+        Write-Output ("APK SHA256: " + $verification.sha256)
+        Write-Output "Recovered fresh assembleRelease APK verified."
         Write-Output (
             "Certificate SHA256: " +
             $verification.certificateSha256
         )
+        if ($rebuiltCredentialPath) {
+            Write-Output "Rebuilt DPAPI credential:"
+            Write-Output $rebuiltCredentialPath
+        }
     } finally {
         if ($keystoreBytes) {
             [Array]::Clear($keystoreBytes, 0, $keystoreBytes.Length)

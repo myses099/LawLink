@@ -1157,8 +1157,38 @@ describe("Android 外呼终端工程契约", () => {
       "RestoreBackup",
       "ExportRecoveryKit",
       "RecoveryPassphraseFile",
+      "RecoveryInstructionsPath",
+      "RebuildLocalCredentials",
+      "LAWLINK_ANDROID_BUILD_ROOT",
+      "--console=plain",
     ]) {
       expect(wrapper).toContain(required);
+    }
+    expect(wrapper).toContain(
+      'Tasks @("clean", "assembleRelease")',
+    );
+    expect(
+      existsSync(
+        path.join(root, "scripts/dialer-release-drive.ps1"),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(
+        path.join(root, "scripts/test-dialer-release-drive.ps1"),
+      ),
+    ).toBe(true);
+    const signingTestScript = read(
+      "scripts/test-dialer-release-signing.ps1",
+    );
+    for (const required of [
+      "aR task abbreviation",
+      "packageRelease",
+      "bundle",
+      "signingReport",
+      "--console=plain",
+      "FAIL-CLOSED SUMMARY",
+    ]) {
+      expect(signingTestScript).toContain(required);
     }
     expect(
       existsSync(path.join(root, "scripts/build-dialer-release.ps1")),

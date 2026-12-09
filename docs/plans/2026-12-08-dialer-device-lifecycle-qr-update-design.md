@@ -212,12 +212,22 @@
   同时存入 DPAPI CurrentUser 文件和 Windows Credential Manager；备份必须
   解密到临时目录并通过 keystore hash 与证书比对。
 - `-ExportRecoveryKit` 在仓库外生成 AES bundle 与仅当前用户可读的一次性
-  恢复说明，便于转入企业密码库，不向 stdout 输出恢复口令。
+  恢复说明，两者分别位于 sibling 目录，任何目录都不同时包含 AES 与
+  恢复口令；便于分通道转入企业密码库，不向 stdout 输出恢复口令。
 - `-RestoreBackup` 使用显式 `-RecoveryPassphraseFile` 或 SecureString，
-  不读取 DPAPI/Credential Manager；解密到显式 target 后通过独立签名环境
-  执行 `assembleRelease` 并验证 APK v1/v2 与证书。
+  不读取 DPAPI/Credential Manager；解密到显式 target 后创建唯一空 ASCII
+  build/output root，通过恢复 JKS 独立环境执行 `clean assembleRelease`，
+  按 `LAWLINK_ANDROID_BUILD_ROOT` 定位实际 APK，并同时比对恢复 JKS、固定
+  证书和 APK 签名证书。可选 `-RebuildLocalCredentials` 写入指向恢复 JKS 的
+  DPAPI CurrentUser 记录。
 - 所有秘密路径先规范化，必须位于仓库外，且路径组件不得包含 symlink 或
   junction。仓库忽略 `*.p12`、`*.pfx`。
+- Windows ASCII 盘符映射逐盘尝试 `subst`，映射成功后校验收到的
+  `gradlew.bat` 与 `variables.gradle` 内容；不可读或内容不符立即 `/D`
+  卸载并继续，不以盘符可访问性作为映射成功依据。
+- 所有 Gradle 调用使用 `--console=plain`。Fail-closed 任务摘要连续执行
+  3 轮，并覆盖 `aR`、`packageRelease`、`bundle`、`assemble`、`build`、
+  `signingReport`。
 - 首个正式签名版本为 App `1.3`，`versionCode=4`。
 - 现有调试签名 `1.2` 手机不能覆盖安装 1.3；更新说明必须明确要求先卸载
   1.2，再安装正式签名 1.3，并重新扫码绑定。

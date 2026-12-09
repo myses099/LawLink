@@ -903,6 +903,8 @@ registration, and safe error-code propagation.
 - Modify: `android/app/build.gradle`
 - Create: `scripts/build-dialer-release.ps1`
 - Create: `scripts/test-dialer-release-signing.ps1`
+- Create: `scripts/dialer-release-drive.ps1`
+- Create: `scripts/test-dialer-release-drive.ps1`
 - Create: `android/release-cert-sha256.txt`
 - Create outside Git: DPAPI signing credentials and AES-256 keystore backup
 
@@ -924,8 +926,9 @@ CurrentUser credential record.
 Any task that configures release signing must fail closed if one variable is
 missing. The guard runs in `gradle.taskGraph.whenReady` against resolved tasks,
 not raw `startParameter.taskNames`. `aR` abbreviation, `signingReport`,
-`assemble`, `build`, and `-PrequireReleaseSigning=true` are mandatory
-negative-test entry points.
+`assemble`, `build`, `bundle`, `packageRelease`, and
+`-PrequireReleaseSigning=true` are mandatory negative-test entry points. The
+official fail-closed summary runs three consecutive rounds.
 
 Add the fixed build-time `LAWLINK_BASE_URL` and increment:
 
@@ -944,11 +947,17 @@ variables; the wrapper process removes those variables before decryption.
 It also creates a portable AES-256 encrypted keystore bundle using a random
 recovery passphrase. Store that passphrase in both a DPAPI CurrentUser file
 and Windows Credential Manager. `-ExportRecoveryKit` produces the AES bundle
-plus ACL-protected one-time recovery instructions outside Git. `-RestoreBackup`
+and checksums in one ACL-protected directory, with the one-time recovery
+instructions containing the passphrase in a separate sibling directory.
+No directory contains both the AES bundle and passphrase instructions.
+`-RestoreBackup`
 accepts an explicit recovery passphrase file or SecureString, does not read
 DPAPI/Credential Manager, decrypts to an explicit target, verifies the
-keystore hash and certificate, then runs a separate signed `assembleRelease`
-build and verifies the resulting APK.
+keystore hash and certificate, then creates unique empty ASCII build/output
+roots and runs `clean assembleRelease` with the recovered JKS. The actual APK
+path honors `LAWLINK_ANDROID_BUILD_ROOT`; the APK certificate is compared
+with both the recovered JKS and pinned certificate. `-RebuildLocalCredentials`
+can write a new DPAPI CurrentUser record pointing at the restored JKS.
 
 Do not keep `android/keystore.properties` or any plaintext password backup.
 Secret path inputs are canonicalized, must remain outside Git, and must not
@@ -961,8 +970,12 @@ npm run release:dialer:build
 ```
 
 The wrapper handles JDK 21, Android SDK, and the ASCII `subst` path required
-by the current Windows checkout. Drive letters are tried sequentially until
-`subst` succeeds rather than assuming the first free-looking letter works.
+by the current Windows checkout. Drive letters are tried sequentially by
+attempting `subst` and verifying readable mapped `gradlew.bat` and
+`variables.gradle` bytes against the repository. Failed mappings are
+immediately removed before trying the next letter. Tests cover occupied,
+disconnected, and wrong/unreadable mapped-drive scenarios. All Gradle calls
+use `--console=plain`.
 
 **Step 5: Verify signature and version**
 

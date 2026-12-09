@@ -151,7 +151,9 @@ D:\LawLinkAndroidBuild\app\outputs\apk\debug\app-debug.apk
 4. `scripts/build-dialer-release.ps1` 负责解密 DPAPI 凭据，仅把四个签名变量
    注入单独的 `assembleRelease` Gradle 子进程。`clean/testDebugUnitTest`
    先在无签名变量的独立子进程执行，并处理 JDK 21、Android SDK 与非 ASCII
-   路径映射。
+   路径映射。盘符映射必须校验收到仓库对应的 `gradlew.bat` 与
+   `variables.gradle`；失败立即 `subst /D` 后继续。所有 Gradle 使用
+   `--console=plain`。
 5. keystore 另做 AES-256/HMAC 可携加密备份；随机恢复口令同时保存在 DPAPI
    CurrentUser 文件和 Windows Credential Manager。备份必须能解密并通过
    keystore hash 与证书指纹校验。
@@ -176,21 +178,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-dialer-release-
 powershell -NoProfile -ExecutionPolicy Bypass `
   -File scripts/build-dialer-release.ps1 `
   -Action ExportRecoveryKit `
-  -RecoveryKitPath <outside-repo>\lawlink-dialer-recovery-kit
+  -RecoveryKitPath <outside-repo>\lawlink-dialer-bundle `
+  -RecoveryInstructionsPath <outside-repo>\lawlink-dialer-passphrase
 ```
 
+AES、校验文件与含恢复口令的说明必须走两个 sibling 目录，不能同目录保存。
 离线恢复不依赖 DPAPI/Credential Manager；必须显式指定 target：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass `
   -File scripts/build-dialer-release.ps1 `
   -Action RestoreBackup `
-  -EncryptedBackupPath <kit>\lawlink-dialer-release-keystore.aes256 `
-  -RecoveryPassphraseFile <kit>\RECOVERY-INSTRUCTIONS.txt `
-  -RestoreKeystorePath <outside-repo>\lawlink-dialer-restored.jks
+  -EncryptedBackupPath <bundle>\lawlink-dialer-release-keystore.aes256 `
+  -RecoveryPassphraseFile <passphrase>\RECOVERY-INSTRUCTIONS.txt `
+  -RestoreKeystorePath <outside-repo>\lawlink-dialer-restored.jks `
+  -RebuildLocalCredentials -CredentialPath <outside-repo>\restored.credentials.dpapi
 ```
 
-秘密路径必须是仓库外 canonical path，路径组件不得包含 symlink/junction。
+恢复动作会创建唯一空 ASCII build/output root，并用恢复 JKS 执行
+`clean assembleRelease`，不复用旧 APK。秘密路径必须是仓库外 canonical
+path，路径组件不得包含 symlink/junction。
 
 生成不可变 APK/清单与 latest 指针：
 

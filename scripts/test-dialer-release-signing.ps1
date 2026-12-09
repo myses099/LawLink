@@ -1,8 +1,12 @@
 [CmdletBinding()]
-param()
+param(
+    [ValidateRange(1, 10)]
+    [int]$Repeats = 3
+)
 
 $ErrorActionPreference = "Stop"
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "dialer-release-drive.ps1")
 $signingEnvironmentNames = @(
     "KEYSTORE_PATH",
     "STORE_PASSWORD",
@@ -18,28 +22,16 @@ foreach ($name in $signingEnvironmentNames) {
     [Environment]::SetEnvironmentVariable($name, $null, "Process")
 }
 
-$mappedDrive = $null
+$mapping = $null
 try {
-    foreach ($letter in @("Z", "Y", "X", "W", "V", "U", "T")) {
-        if (Test-Path "${letter}:\") {
-            continue
-        }
-        & subst.exe "${letter}:" $repoRoot
-        if ($LASTEXITCODE -eq 0) {
-            $mappedDrive = $letter
-            break
-        }
-    }
-    if (-not $mappedDrive) {
-        throw "No free drive letter is available for the ASCII build path."
-    }
+    $mapping = Get-VerifiedReleaseBuildPath -RepoRoot $repoRoot
 
     $env:JAVA_HOME =
         "C:\Program Files\Microsoft\jdk-21.0.13.103-hotspot"
     $env:ANDROID_HOME = "D:\AndroidSdkLawLink"
     $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
-    $gradlew = "${mappedDrive}:\android\gradlew.bat"
-    $androidProject = "${mappedDrive}:\android"
+    $gradlew = Join-Path $mapping.Root "android\gradlew.bat"
+    $androidProject = Join-Path $mapping.Root "android"
     $cases = @(
         @{
             Name = "forced Gradle property"
@@ -71,37 +63,47 @@ try {
         }
     )
 
-    foreach ($case in $cases) {
-        $command = (
-            'call "{0}" -p "{1}" --no-daemon {2}' -f
-                $gradlew,
-                $androidProject,
-                ($case.Arguments -join " ")
-        )
-        $previousErrorActionPreference = $ErrorActionPreference
-        $ErrorActionPreference = "Continue"
-        $output = & $env:ComSpec /d /s /c $command 2>&1 |
-            Out-String
-        $exitCode = $LASTEXITCODE
-        $ErrorActionPreference = $previousErrorActionPreference
-        if ($exitCode -eq 0) {
-            throw (
-                "Release signing fail-closed test unexpectedly passed: " +
-                $case.Name
+    $passed = 0
+    for ($round = 1; $round -le $Repeats; $round++) {
+        Write-Output "ROUND: $round/$Repeats"
+        foreach ($case in $cases) {
+            $command = (
+                'call "{0}" -p "{1}" --no-daemon --console=plain {2}' -f
+                    $gradlew,
+                    $androidProject,
+                    ($case.Arguments -join " ")
             )
+            $previousErrorActionPreference = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $output = & $env:ComSpec /d /s /c $command 2>&1 |
+                Out-String
+            $exitCode = $LASTEXITCODE
+            $ErrorActionPreference = $previousErrorActionPreference
+            if ($exitCode -eq 0) {
+                throw (
+                    "Release signing fail-closed test unexpectedly passed: " +
+                    $case.Name
+                )
+            }
+            if (
+                -not $output.Contains(
+                    "Release signing environment is incomplete"
+                )
+            ) {
+                throw (
+                    "Release signing fail-closed test failed for an unexpected " +
+                    "reason: " + $case.Name
+                )
+            }
+            $passed += 1
         }
-        if (
-            -not $output.Contains(
-                "Release signing environment is incomplete"
-            )
-        ) {
-            throw (
-                "Release signing fail-closed test failed for an unexpected " +
-                "reason: " + $case.Name
-            )
-        }
-        Write-Output "PASS: $($case.Name) rejected missing signing env."
     }
+    Write-Output (
+        "FAIL-CLOSED SUMMARY: {0}/{1} passed across {2} rounds." -f
+            $passed,
+            ($cases.Count * $Repeats),
+            $Repeats
+    )
 
     $junctionRoot = Join-Path $env:USERPROFILE (
         ".lawlink-release-junction-" + [Guid]::NewGuid().ToString("N")
@@ -150,8 +152,8 @@ try {
         }
     }
 } finally {
-    if ($mappedDrive -and (Test-Path "${mappedDrive}:\")) {
-        & subst.exe "${mappedDrive}:" /D | Out-Null
+    if ($mapping -and $mapping.Drive) {
+        [void](Remove-VerifiedReleaseDrive -DriveLetter $mapping.Drive)
     }
     foreach ($name in $signingEnvironmentNames) {
         [Environment]::SetEnvironmentVariable(
