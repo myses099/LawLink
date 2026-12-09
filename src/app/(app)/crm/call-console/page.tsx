@@ -61,45 +61,57 @@ export default async function CrmCallConsolePage() {
   const canWrite = Boolean(crmScopeFor(login.user, "crm.write"));
   const now = new Date();
   const recentDecisionWindow = new Date(now.getTime() - 10 * 60_000);
-  const [deviceRows, dialSession, dialSettings] = await Promise.all([
-    prisma.crmDialDevice.findMany({
-      where: {
-        userId: login.user.id,
-        revokedAt: null,
-      },
-      orderBy: [{ lastHeartbeatAt: "desc" }, { createdAt: "desc" }],
-      take: 10,
-      select: {
-        id: true,
-        name: true,
-        platform: true,
-        appVersion: true,
-        lastHeartbeatAt: true,
-      },
-    }),
-    prisma.crmDialSession.findFirst({
-      where: {
-        startedById: login.user.id,
-        status: { in: ["ACTIVE", "PAUSED", "PAUSED_WECHAT"] },
-        endedAt: null,
-      },
-      orderBy: [{ startedAt: "desc" }, { id: "asc" }],
-      select: {
-        id: true,
-        deviceId: true,
-        status: true,
-        pauseReason: true,
-        pausedAt: true,
-        processedCount: true,
-        connectedCount: true,
-        wechatCount: true,
-      },
-    }),
-    prisma.crmDialSettings.findUnique({
-      where: { id: "default" },
-      select: { wechatPauseSeconds: true },
-    }),
-  ]);
+  const [deviceRows, activeDeviceCount, dialSession, dialSettings] =
+    await Promise.all([
+      prisma.crmDialDevice.findMany({
+        where: {
+          userId: login.user.id,
+          revokedAt: null,
+        },
+        orderBy: [
+          { lastHeartbeatAt: "desc" },
+          { updatedAt: "desc" },
+          { id: "asc" },
+        ],
+        take: 1,
+        select: {
+          id: true,
+          name: true,
+          platform: true,
+          appVersion: true,
+          lastHeartbeatAt: true,
+        },
+      }),
+      prisma.crmDialDevice.count({
+        where: {
+          userId: login.user.id,
+          revokedAt: null,
+        },
+      }),
+      prisma.crmDialSession.findFirst({
+        where: {
+          startedById: login.user.id,
+          status: { in: ["ACTIVE", "PAUSED", "PAUSED_WECHAT"] },
+          endedAt: null,
+        },
+        orderBy: [{ startedAt: "desc" }, { id: "asc" }],
+        select: {
+          id: true,
+          deviceId: true,
+          status: true,
+          pauseReason: true,
+          pausedAt: true,
+          processedCount: true,
+          connectedCount: true,
+          wechatCount: true,
+        },
+      }),
+      prisma.crmDialSettings.findUnique({
+        where: { id: "default" },
+        select: { wechatPauseSeconds: true },
+      }),
+    ]);
+  const deviceConflict = activeDeviceCount > 1;
   const pausedAt = dialSession?.pausedAt ?? null;
   const shouldQuerySetupFailure =
     dialSession?.status === "PAUSED" &&
@@ -299,14 +311,19 @@ export default async function CrmCallConsolePage() {
     };
   }
 
-  const devices = deviceRows.map((device) => ({
-    id: device.id,
-    name: device.name,
-    platform: device.platform,
-    appVersion: device.appVersion,
-    online: isDeviceOnline(device.lastHeartbeatAt, now),
-    lastHeartbeatAt: device.lastHeartbeatAt?.toISOString() ?? null,
-  }));
+  const currentDeviceRow = deviceRows[0];
+  const device =
+    !deviceConflict && currentDeviceRow
+      ? {
+          id: currentDeviceRow.id,
+          name: currentDeviceRow.name,
+          platform: currentDeviceRow.platform,
+          appVersion: currentDeviceRow.appVersion,
+          online: isDeviceOnline(currentDeviceRow.lastHeartbeatAt, now),
+          lastHeartbeatAt:
+            currentDeviceRow.lastHeartbeatAt?.toISOString() ?? null,
+        }
+      : null;
   const session = dialSession
     ? {
         ...dialSession,
@@ -336,7 +353,8 @@ export default async function CrmCallConsolePage() {
       />
       <CallConsole
         canWrite={canWrite}
-        devices={devices}
+        device={device}
+        deviceConflict={deviceConflict}
         session={session}
         call={call}
         pendingOutcome={secondaryPending}

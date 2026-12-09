@@ -114,9 +114,93 @@ describe("电脑端自动外呼控制台", () => {
     });
   });
 
+  it("页面只查询当前用户一台未撤销设备，且异常重复时进入支持错误态", () => {
+    const source = readFileSync(
+      path.join(
+        process.cwd(),
+        "src/app/(app)/crm/call-console/page.tsx",
+      ),
+      "utf8",
+    );
+    const queryStart = source.indexOf(
+      "prisma.crmDialDevice.findMany({",
+    );
+    const queryEnd = source.indexOf(
+      "prisma.crmDialSession.findFirst({",
+      queryStart,
+    );
+
+    expect(queryStart).toBeGreaterThan(-1);
+    expect(queryEnd).toBeGreaterThan(queryStart);
+    const query = source.slice(queryStart, queryEnd);
+
+    expect(query).toContain("userId: login.user.id");
+    expect(query).toContain("revokedAt: null");
+    expect(query).toContain('lastHeartbeatAt: "desc"');
+    expect(query).toContain('updatedAt: "desc"');
+    expect(query).toContain('id: "asc"');
+    expect(query).toContain("take: 1");
+    expect(query).not.toContain("revokedAt: true");
+    expect(source).toContain("prisma.crmDialDevice.count({");
+    expect(source).toContain(
+      "const deviceConflict = activeDeviceCount > 1",
+    );
+    expect(source).toContain(
+      "deviceConflict={deviceConflict}",
+    );
+  });
+
+  it("只有一台当前设备时不渲染设备下拉框", () => {
+    render(
+      <CallConsole
+        canWrite
+        device={DEVICE}
+        session={SESSION}
+        call={CALL}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("combobox", { name: "外呼手机" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("option"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("销售外呼手机")).toBeVisible();
+  });
+
+  it("检测到多条有效设备时显示支持错误，不选择或展示任一设备", () => {
+    render(
+      <CallConsole
+        canWrite
+        device={DEVICE}
+        deviceConflict
+        session={null}
+        call={null}
+      />,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "检测到多条有效设备绑定",
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "联系管理员",
+    );
+    expect(screen.queryByText("销售外呼手机")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: "外呼手机" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "开始自动外呼" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "生成绑定二维码" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("显示设备在线状态、当前客户、脱敏号码、会话计数和控制按钮", () => {
     render(
-      <CallConsole canWrite devices={[DEVICE]} session={SESSION} call={CALL} />,
+      <CallConsole canWrite device={DEVICE} session={SESSION} call={CALL} />,
     );
 
     expect(screen.getByText("手机在线")).toBeVisible();
@@ -141,7 +225,7 @@ describe("电脑端自动外呼控制台", () => {
     const { rerender } = render(
       <CallConsole
         canWrite
-        devices={[{ ...DEVICE, online: false }]}
+        device={{ ...DEVICE, online: false }}
         session={{ ...SESSION, status: "PAUSED" }}
         call={null}
       />,
@@ -151,7 +235,7 @@ describe("电脑端自动外呼控制台", () => {
     rerender(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={{
           ...SESSION,
           status: "PAUSED",
@@ -184,7 +268,7 @@ describe("电脑端自动外呼控制台", () => {
     render(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={{
           ...SESSION,
           status: "PAUSED",
@@ -222,7 +306,7 @@ describe("电脑端自动外呼控制台", () => {
     const { rerender } = render(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={pausedSession}
         call={null}
         setupFailure={setupFailure}
@@ -235,7 +319,7 @@ describe("电脑端自动外呼控制台", () => {
     rerender(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={{ ...pausedSession, status: "ACTIVE" }}
         call={null}
         setupFailure={setupFailure}
@@ -246,7 +330,7 @@ describe("电脑端自动外呼控制台", () => {
     rerender(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={pausedSession}
         call={null}
         setupFailure={{
@@ -260,7 +344,7 @@ describe("电脑端自动外呼控制台", () => {
     rerender(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={null}
         call={null}
         setupFailure={setupFailure}
@@ -276,7 +360,7 @@ describe("电脑端自动外呼控制台", () => {
       }),
     );
     render(
-      <CallConsole canWrite devices={[DEVICE]} session={SESSION} call={CALL} />,
+      <CallConsole canWrite device={DEVICE} session={SESSION} call={CALL} />,
     );
 
     fireEvent.click(screen.getByRole("button", { name: "暂停" }));
@@ -294,7 +378,7 @@ describe("电脑端自动外呼控制台", () => {
     render(
       <CallConsole
         canWrite
-        devices={[{ ...DEVICE, online: false }]}
+        device={{ ...DEVICE, online: false }}
         session={null}
         call={null}
       />,
@@ -302,42 +386,38 @@ describe("电脑端自动外呼控制台", () => {
     expect(screen.getByRole("button", { name: "开始自动外呼" })).toBeDisabled();
   });
 
-  it("首次绑定手机并刷新后自动选中在线设备", () => {
+  it("无设备时禁用开始，绑定一台设备后直接使用当前设备", () => {
     const { rerender } = render(
-      <CallConsole canWrite devices={[]} session={null} call={null} />,
+      <CallConsole canWrite device={null} session={null} call={null} />,
     );
     expect(screen.getByRole("button", { name: "开始自动外呼" })).toBeDisabled();
 
     rerender(
-      <CallConsole canWrite devices={[DEVICE]} session={null} call={null} />,
+      <CallConsole canWrite device={DEVICE} session={null} call={null} />,
     );
     expect(screen.getByRole("button", { name: "开始自动外呼" })).toBeEnabled();
   });
 
-  it("同名外呼手机显示设备 ID 后缀，避免选错设备", () => {
+  it("设备详情只展示当前设备，不再渲染可选设备列表", () => {
     render(
       <CallConsole
         canWrite
-        devices={[
-          DEVICE,
-          {
-            ...DEVICE,
-            id: "cmdevice00000000000000002",
-            appVersion: "1.1",
-          },
-        ]}
+        device={{ ...DEVICE, appVersion: "1.1" }}
         session={null}
         call={null}
       />,
     );
 
     expect(screen.getAllByText(/000001/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/000002/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/000002/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: "外呼手机" }),
+    ).not.toBeInTheDocument();
   });
 
   it("显示法定代表人并支持一键标记 A/B/C/D，未标记时提示默认 D", async () => {
     render(
-      <CallConsole canWrite devices={[DEVICE]} session={SESSION} call={CALL} />,
+      <CallConsole canWrite device={DEVICE} session={SESSION} call={CALL} />,
     );
 
     expect(screen.getByText("法定代表人：张三")).toBeVisible();
@@ -361,7 +441,7 @@ describe("电脑端自动外呼控制台", () => {
     mocks.endDialSessionAction.mockResolvedValue({});
 
     const { rerender } = render(
-      <CallConsole canWrite devices={[DEVICE]} session={null} call={null} />,
+      <CallConsole canWrite device={DEVICE} session={null} call={null} />,
     );
     fireEvent.click(screen.getByRole("button", { name: "开始自动外呼" }));
     await waitFor(() =>
@@ -371,7 +451,7 @@ describe("电脑端自动外呼控制台", () => {
     );
 
     rerender(
-      <CallConsole canWrite devices={[DEVICE]} session={SESSION} call={null} />,
+      <CallConsole canWrite device={DEVICE} session={SESSION} call={null} />,
     );
     fireEvent.click(screen.getByRole("button", { name: "暂停" }));
     await waitFor(() =>
@@ -384,7 +464,7 @@ describe("电脑端自动外呼控制台", () => {
     rerender(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={{ ...SESSION, status: "PAUSED" }}
         call={null}
       />,
@@ -411,7 +491,7 @@ describe("电脑端自动外呼控制台", () => {
     render(
       <CallConsole
         canWrite={false}
-        devices={[DEVICE]}
+        device={DEVICE}
         session={{ ...SESSION, status: "PAUSED_WECHAT" }}
         call={{
           ...CALL,
@@ -447,10 +527,9 @@ describe("电脑端自动外呼控制台", () => {
       expiresAt: new Date("2026-12-08T10:05:00.000Z"),
     });
     render(
-      <CallConsole canWrite devices={[]} session={null} call={null} />,
+      <CallConsole canWrite device={null} session={null} call={null} />,
     );
 
-    fireEvent.click(screen.getByText("设备与配对"));
     fireEvent.click(
       screen.getByRole("button", { name: "生成绑定二维码" }),
     );
@@ -487,10 +566,9 @@ describe("电脑端自动外呼控制台", () => {
   ])("二维码生成遇到%s只显示固定安全文案", async (_label, error) => {
     mocks.createDialDevicePairingCodeAction.mockRejectedValue(error);
     render(
-      <CallConsole canWrite devices={[]} session={null} call={null} />,
+      <CallConsole canWrite device={null} session={null} call={null} />,
     );
 
-    fireEvent.click(screen.getByText("设备与配对"));
     fireEvent.click(
       screen.getByRole("button", { name: "生成绑定二维码" }),
     );
@@ -550,7 +628,7 @@ describe("电脑端自动外呼控制台", () => {
   it("撤销设备先使用统一确认框，确认后再调用服务", async () => {
     mocks.revokeDialDeviceAction.mockResolvedValue({});
     render(
-      <CallConsole canWrite devices={[DEVICE]} session={null} call={null} />,
+      <CallConsole canWrite device={DEVICE} session={null} call={null} />,
     );
 
     fireEvent.click(
@@ -579,7 +657,7 @@ describe("电脑端自动外呼控制台", () => {
     render(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={{ ...SESSION, status: "PAUSED_WECHAT" }}
         call={{
           ...CALL,
@@ -626,7 +704,7 @@ describe("电脑端自动外呼控制台", () => {
     render(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={SESSION}
         call={{
           ...CALL,
@@ -650,7 +728,7 @@ describe("电脑端自动外呼控制台", () => {
     const { rerender } = render(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={{ ...SESSION, status: "PAUSED_WECHAT" }}
         call={{
           ...PENDING_CALL,
@@ -671,7 +749,7 @@ describe("电脑端自动外呼控制台", () => {
     rerender(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={{ ...SESSION, status: "PAUSED_WECHAT" }}
         call={{
           ...PENDING_CALL,
@@ -688,7 +766,7 @@ describe("电脑端自动外呼控制台", () => {
     render(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={{ ...SESSION, status: "PAUSED_WECHAT" }}
         call={{
           ...PENDING_CALL,
@@ -708,7 +786,7 @@ describe("电脑端自动外呼控制台", () => {
     render(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={SESSION}
         call={CALL}
         pendingOutcome={PENDING_CALL}
@@ -728,7 +806,7 @@ describe("电脑端自动外呼控制台", () => {
     const { rerender } = render(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={SESSION}
         call={CALL}
         pendingOutcome={PENDING_CALL}
@@ -742,7 +820,7 @@ describe("电脑端自动外呼控制台", () => {
     rerender(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={SESSION}
         call={CALL}
         pendingOutcome={{
@@ -759,7 +837,7 @@ describe("电脑端自动外呼控制台", () => {
     render(
       <CallConsole
         canWrite
-        devices={[DEVICE]}
+        device={DEVICE}
         session={{ ...SESSION, status: "PAUSED" }}
         call={{
           ...CALL,

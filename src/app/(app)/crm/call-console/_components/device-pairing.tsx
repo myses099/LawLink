@@ -36,10 +36,10 @@ const DIAL_QR_GENERATION_ERROR_MESSAGE =
   "二维码生成失败，请稍后重试";
 
 export function DevicePairing({
-  devices,
+  device,
   canWrite,
 }: {
-  devices: DialConsoleDevice[];
+  device: DialConsoleDevice | null;
   canWrite: boolean;
 }) {
   const router = useRouter();
@@ -100,7 +100,7 @@ export function DevicePairing({
   return (
     <div className="space-y-4">
       <div className="grid gap-2">
-        {devices.length === 0 ? (
+        {!device ? (
           <div className="rounded-[10px] border border-dashed border-[var(--bd-default)] bg-[var(--bg-sunken)] px-4 py-6 text-center">
             <Smartphone
               aria-hidden="true"
@@ -115,55 +115,49 @@ export function DevicePairing({
             </p>
           </div>
         ) : (
-          devices.map((device) => (
-            <div
-              key={device.id}
-              className="flex items-center gap-3 rounded-[10px] border border-[var(--bd-default)] bg-card px-3 py-3"
-            >
-              {device.online ? (
-                <Wifi
-                  aria-hidden="true"
-                  className="text-[var(--teal)]"
-                  size={18}
-                />
-              ) : (
-                <WifiOff
-                  aria-hidden="true"
-                  className="text-[var(--t-faint)]"
-                  size={18}
-                />
-              )}
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-foreground">
-                  {device.name}
-                </p>
-                <p className="mt-0.5 text-xs text-[var(--t-muted)]">
-                  {device.online ? "在线" : "离线"}
-                  {" · "}
-                  设备 {device.id.slice(-6).toUpperCase()}
-                  {" · "}
-                  最近心跳{" "}
-                  {formatCrmDateTime(device.lastHeartbeatAt)}
-                  {device.appVersion
-                    ? ` · v${device.appVersion}`
-                    : ""}
-                </p>
-              </div>
-              {canWrite ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  className="min-h-11 min-w-11"
-                  aria-label={`撤销 ${device.name}`}
-                  disabled={pending}
-                  onClick={() => revoke(device.id, device.name)}
-                >
-                  <Trash2 aria-hidden="true" />
-                </Button>
-              ) : null}
+          <div className="flex items-center gap-3 rounded-[10px] border border-[var(--bd-default)] bg-card px-3 py-3">
+            {device.online ? (
+              <Wifi
+                aria-hidden="true"
+                className="text-[var(--teal)]"
+                size={18}
+              />
+            ) : (
+              <WifiOff
+                aria-hidden="true"
+                className="text-[var(--t-faint)]"
+                size={18}
+              />
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-medium text-foreground">
+                当前绑定设备
+              </p>
+              <p className="mt-0.5 text-xs text-[var(--t-muted)]">
+                {device.online ? "在线" : "离线"}
+                {" · "}
+                设备 {device.id.slice(-6).toUpperCase()}
+                {" · "}
+                最近心跳 {formatCrmDateTime(device.lastHeartbeatAt)}
+                {device.appVersion
+                  ? ` · v${device.appVersion}`
+                  : ""}
+              </p>
             </div>
-          ))
+            {canWrite ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="min-h-11 min-w-11"
+                aria-label={`撤销 ${device.name}`}
+                disabled={pending}
+                onClick={() => revoke(device.id, device.name)}
+              >
+                <Trash2 aria-hidden="true" />
+              </Button>
+            ) : null}
+          </div>
         )}
       </div>
 

@@ -96,7 +96,8 @@ function errorMessage(caught: unknown, fallback: string) {
 
 export function CallConsole({
   canWrite,
-  devices,
+  device,
+  deviceConflict = false,
   session,
   call,
   pendingOutcome = null,
@@ -104,7 +105,8 @@ export function CallConsole({
   setupFailure = null,
 }: {
   canWrite: boolean;
-  devices: DialConsoleDevice[];
+  device: DialConsoleDevice | null;
+  deviceConflict?: boolean;
   session: DialConsoleSession | null;
   call: DialConsoleCall | null;
   pendingOutcome?: DialConsoleCall | null;
@@ -113,31 +115,33 @@ export function CallConsole({
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  const firstOnline =
-    devices.find((device) => device.online)?.id ?? devices[0]?.id ?? "";
-  const [deviceId, setDeviceId] = useState(session?.deviceId ?? firstOnline);
   const [error, setError] = useState("");
-  const selectedDevice = devices.find((device) => device.id === deviceId);
-  const deviceOnline = Boolean(selectedDevice?.online);
-  const deviceLabel = (device: DialConsoleDevice) =>
-    `${device.name} · ${device.online ? "在线" : "离线"} · ${device.id
-      .slice(-6)
-      .toUpperCase()}${device.appVersion ? ` · v${device.appVersion}` : ""}`;
-
-  useEffect(() => {
-    if (session?.deviceId) {
-      if (deviceId !== session.deviceId) {
-        setDeviceId(session.deviceId);
-      }
-      return;
-    }
-    if (devices.some((device) => device.id === deviceId)) {
-      return;
-    }
-    setDeviceId(
-      devices.find((device) => device.online)?.id ?? devices[0]?.id ?? "",
-    );
-  }, [deviceId, devices, session?.deviceId]);
+  const currentDevice = deviceConflict ? null : device;
+  const deviceId = currentDevice?.id ?? "";
+  const deviceOnline = Boolean(currentDevice?.online);
+  const deviceTitle = deviceConflict
+    ? "设备状态异常"
+    : currentDevice?.name ?? "未绑定外呼手机";
+  const deviceDetail = deviceConflict
+    ? "检测到多条有效设备绑定，系统不会自动选择。"
+    : currentDevice
+      ? `设备 ${currentDevice.id.slice(-6).toUpperCase()}${
+          currentDevice.appVersion
+            ? ` · v${currentDevice.appVersion}`
+            : ""
+        } · ${
+          deviceOnline
+            ? "设备在线，可以下发外呼指令"
+            : "设备离线，请检查 App 和前台服务"
+        }${session ? ` · 本次已处理 ${session.processedCount} 条` : ""}`
+      : "生成绑定二维码，在安卓外呼 App 中扫码完成配对。";
+  const deviceBadge = deviceConflict
+    ? "需处理"
+    : currentDevice
+      ? deviceOnline
+        ? "手机在线"
+        : "手机离线"
+      : "未绑定";
 
   useEffect(() => {
     const refreshInterval =
@@ -161,8 +165,12 @@ export function CallConsole({
   }
 
   function start() {
+    if (deviceConflict) {
+      setError("设备状态异常，请先联系管理员修复后刷新页面");
+      return;
+    }
     if (!deviceId) {
-      setError("请先选择一台在线的外呼手机");
+      setError("请先绑定一台在线的外呼手机");
       return;
     }
     run(() => startDialSessionAction({ deviceId }), "外呼启动失败，请稍后重试");
@@ -194,7 +202,7 @@ export function CallConsole({
       pauseReason: session?.pauseReason ?? null,
       sessionDeviceId: session?.deviceId ?? null,
       pausedAt: session?.pausedAt ?? null,
-      selectedDeviceId: deviceId || null,
+      selectedDeviceId: currentDevice?.id ?? null,
       failureDeviceId: setupFailure.deviceId,
       failureCompletedAt: setupFailure.completedAt,
     })
@@ -212,54 +220,37 @@ export function CallConsole({
               </span>
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium text-foreground">
-                  {selectedDevice?.name ?? "未绑定外呼手机"}
+                  {deviceTitle}
                 </p>
                 <p className="mt-0.5 text-xs text-[var(--t-muted)]">
-                  {selectedDevice
-                    ? `设备 ${selectedDevice.id.slice(-6).toUpperCase()}${
-                        selectedDevice.appVersion
-                          ? ` · v${selectedDevice.appVersion}`
-                          : ""
-                      } · `
-                    : ""}
-                  {deviceOnline
-                    ? "设备在线，可以下发外呼指令"
-                    : "设备离线，请检查 App 和前台服务"}
-                  {session ? ` · 本次已处理 ${session.processedCount} 条` : ""}
+                  {deviceDetail}
                 </p>
               </div>
             </div>
             <span
               className={
-                deviceOnline
-                  ? "rounded-full bg-[var(--teal-soft)] px-2.5 py-1 text-xs font-medium text-[var(--teal)]"
-                  : "rounded-full bg-[var(--bg-sunken)] px-2.5 py-1 text-xs font-medium text-[var(--t-muted)]"
+                deviceConflict
+                  ? "rounded-full bg-[var(--red-bg)] px-2.5 py-1 text-xs font-medium text-[var(--red)]"
+                  : deviceOnline
+                    ? "rounded-full bg-[var(--teal-soft)] px-2.5 py-1 text-xs font-medium text-[var(--teal)]"
+                    : "rounded-full bg-[var(--bg-sunken)] px-2.5 py-1 text-xs font-medium text-[var(--t-muted)]"
               }
             >
-              {deviceOnline ? "手机在线" : "手机离线"}
+              {deviceBadge}
             </span>
           </div>
 
-          {devices.length > 1 ? (
-            <label className="block text-xs text-[var(--t-muted)]">
-              外呼手机
-              <select
-                aria-label="外呼手机"
-                value={deviceId}
-                onChange={(event) => setDeviceId(event.target.value)}
-                className="mt-1 min-h-11 w-full rounded-[9px] border border-[var(--bd-default)] bg-card px-3 text-sm text-foreground"
-              >
-                {devices.map((device) => (
-                  <option key={device.id} value={device.id}>
-                    {deviceLabel(device)}
-                  </option>
-                ))}
-              </select>
-            </label>
+          {deviceConflict ? (
+            <div
+              role="alert"
+              className="rounded-[9px] border border-[var(--red-line)] bg-[var(--red-bg)] px-3 py-2 text-xs leading-5 text-[var(--red)]"
+            >
+              检测到多条有效设备绑定。系统已停止自动选择，请联系管理员修复设备唯一绑定后刷新页面。
+            </div>
           ) : null}
 
           <div className="flex flex-wrap gap-2 border-t border-[var(--bd-hair)] pt-4">
-            {canWrite && !session ? (
+            {canWrite && !deviceConflict && !session ? (
               <Button
                 type="button"
                 size="lg"
@@ -336,7 +327,7 @@ export function CallConsole({
             ) : null}
           </div>
 
-          {!deviceOnline ? (
+          {currentDevice && !deviceOnline ? (
             <p className="rounded-[9px] border border-[var(--amber-line)] bg-[var(--amber-bg)] px-3 py-2 text-xs text-[var(--t-secondary)]">
               手机离线时不能开始或继续外呼，请保持外呼 App 联网并开启前台服务。
             </p>
@@ -537,32 +528,34 @@ export function CallConsole({
         </details>
       ) : null}
 
-      <details
-        className="group rounded-[12px] border border-[var(--bd-default)] bg-card"
-        open={devices.length === 0}
-      >
-        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-medium text-foreground marker:hidden [&::-webkit-details-marker]:hidden">
-          <span className="flex items-center gap-2">
-            <Smartphone
-              aria-hidden="true"
-              size={17}
-              className="text-[var(--t-muted)]"
-            />
-            设备与配对
-          </span>
-          <span className="flex items-center gap-2 text-xs font-normal text-[var(--t-muted)]">
-            {devices.length > 0 ? `${devices.length} 台设备` : "尚未绑定"}
-            <ChevronDown
-              aria-hidden="true"
-              className="transition-transform group-open:rotate-180"
-              size={18}
-            />
-          </span>
-        </summary>
-        <div className="border-t border-[var(--bd-hair)] p-4">
-          <DevicePairing devices={devices} canWrite={canWrite} />
-        </div>
-      </details>
+      {!deviceConflict ? (
+        <details
+          className="group rounded-[12px] border border-[var(--bd-default)] bg-card"
+          open={!currentDevice}
+        >
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-medium text-foreground marker:hidden [&::-webkit-details-marker]:hidden">
+            <span className="flex items-center gap-2">
+              <Smartphone
+                aria-hidden="true"
+                size={17}
+                className="text-[var(--t-muted)]"
+              />
+              设备与配对
+            </span>
+            <span className="flex items-center gap-2 text-xs font-normal text-[var(--t-muted)]">
+              {currentDevice ? "当前设备" : "尚未绑定"}
+              <ChevronDown
+                aria-hidden="true"
+                className="transition-transform group-open:rotate-180"
+                size={18}
+              />
+            </span>
+          </summary>
+          <div className="border-t border-[var(--bd-hair)] p-4">
+            <DevicePairing device={currentDevice} canWrite={canWrite} />
+          </div>
+        </details>
+      ) : null}
     </div>
   );
 }
