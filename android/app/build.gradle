@@ -9,6 +9,37 @@ if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.withInputStream { stream ->
         keystoreProperties.load(stream)
     }
+    def requiredSigningProperties = [
+        "storeFile",
+        "storePassword",
+        "keyAlias",
+        "keyPassword",
+    ]
+    def missingSigningProperties = requiredSigningProperties.findAll {
+        !keystoreProperties.getProperty(it)?.trim()
+    }
+    if (!missingSigningProperties.isEmpty()) {
+        throw new GradleException(
+            "android/keystore.properties is missing required fields: " +
+                missingSigningProperties.join(", ")
+        )
+    }
+    def configuredStoreFile = rootProject.file(
+        keystoreProperties.getProperty("storeFile")
+    )
+    if (!configuredStoreFile.isFile()) {
+        throw new GradleException(
+            "android/keystore.properties points to a missing release keystore"
+        )
+    }
+} else if (
+    gradle.startParameter.taskNames.any { taskName ->
+        taskName.toLowerCase(Locale.ROOT).contains("release")
+    }
+) {
+    throw new GradleException(
+        "android/keystore.properties is required for release builds"
+    )
 }
 
 android {
@@ -18,8 +49,8 @@ android {
         applicationId "cn.hlhlawyer.lawlink.dialer"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 3
-        versionName "1.2"
+        versionCode 4
+        versionName "1.3"
         buildConfigField "String", "LAWLINK_BASE_URL", "\"https://lawlink.hlhlawyer.cn\""
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
