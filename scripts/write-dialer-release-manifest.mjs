@@ -55,7 +55,9 @@ const RELEASE_NOTES_REQUIRED_TERMS = [
   "1.2",
   "调试签名",
   "卸载",
+  "安装",
   "1.3",
+  "正式签名",
   "重新扫码",
 ];
 const MAX_RELEASE_NOTES_LENGTH = 4_000;

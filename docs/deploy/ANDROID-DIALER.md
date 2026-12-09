@@ -145,16 +145,21 @@ D:\LawLinkAndroidBuild\app\outputs\apk\debug\app-debug.apk
    `android/keystore.properties`、明文口令文件或明文凭据备份。
 3. `android/app/build.gradle` 只从子进程环境读取
    `KEYSTORE_PATH`、`STORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`。
-   任一缺失时，任何实际配置 release 的任务必须失败。
+   `gradle.taskGraph.whenReady` 对解析后的任务图检查；任一实际配置 release
+   signing/package/assemble/bundle/build 的任务缺变量时必须失败，`aR`
+   缩写也不能绕过。
 4. `scripts/build-dialer-release.ps1` 负责解密 DPAPI 凭据，仅把四个签名变量
-   注入 Gradle 子进程，并处理 JDK 21、Android SDK 与非 ASCII 路径映射。
+   注入单独的 `assembleRelease` Gradle 子进程。`clean/testDebugUnitTest`
+   先在无签名变量的独立子进程执行，并处理 JDK 21、Android SDK 与非 ASCII
+   路径映射。
 5. keystore 另做 AES-256/HMAC 可携加密备份；随机恢复口令同时保存在 DPAPI
    CurrentUser 文件和 Windows Credential Manager。备份必须能解密并通过
    keystore hash 与证书指纹校验。
 6. 每次升级保持同一 `applicationId` 和同一签名证书；证书 SHA256 必须与
    `android/release-cert-sha256.txt` 一致。
 7. App 1.2 是调试签名，不能覆盖安装 1.3。现有设备必须先卸载 1.2，再安装
-   正式签名 1.3，并重新扫码绑定。
+   正式签名 1.3，并重新扫码绑定。发布说明校验强制要求
+   `卸载`、`1.2`、`安装`、`1.3`、`正式签名`、`重新扫码` 六项。
 8. 通过公司文件服务器或 MDM 内部分发签名 APK，并记录版本号和 SHA-256。
 9. 设备遗失或销售离岗时，在电脑端撤销设备并远程停用外呼服务。
 
@@ -164,6 +169,28 @@ D:\LawLinkAndroidBuild\app\outputs\apk\debug\app-debug.apk
 npm run release:dialer:build
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-dialer-release-signing.ps1
 ```
+
+导出可转入企业密码库的恢复包：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File scripts/build-dialer-release.ps1 `
+  -Action ExportRecoveryKit `
+  -RecoveryKitPath <outside-repo>\lawlink-dialer-recovery-kit
+```
+
+离线恢复不依赖 DPAPI/Credential Manager；必须显式指定 target：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File scripts/build-dialer-release.ps1 `
+  -Action RestoreBackup `
+  -EncryptedBackupPath <kit>\lawlink-dialer-release-keystore.aes256 `
+  -RecoveryPassphraseFile <kit>\RECOVERY-INSTRUCTIONS.txt `
+  -RestoreKeystorePath <outside-repo>\lawlink-dialer-restored.jks
+```
+
+秘密路径必须是仓库外 canonical path，路径组件不得包含 symlink/junction。
 
 生成不可变 APK/清单与 latest 指针：
 

@@ -20,15 +20,18 @@ foreach ($name in $signingEnvironmentNames) {
 
 $mappedDrive = $null
 try {
-    $mappedDrive = @("Z", "Y", "X", "W", "V", "U", "T") |
-        Where-Object { -not (Test-Path "${_}:\") } |
-        Select-Object -First 1
+    foreach ($letter in @("Z", "Y", "X", "W", "V", "U", "T")) {
+        if (Test-Path "${letter}:\") {
+            continue
+        }
+        & subst.exe "${letter}:" $repoRoot
+        if ($LASTEXITCODE -eq 0) {
+            $mappedDrive = $letter
+            break
+        }
+    }
     if (-not $mappedDrive) {
         throw "No free drive letter is available for the ASCII build path."
-    }
-    & subst.exe "${mappedDrive}:" $repoRoot
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to map an ASCII build path."
     }
 
     $env:JAVA_HOME =
@@ -43,8 +46,20 @@ try {
             Arguments = @("help", "-PrequireReleaseSigning=true")
         },
         @{
+            Name = "aR task abbreviation"
+            Arguments = @("aR")
+        },
+        @{
             Name = "signingReport"
             Arguments = @("signingReport")
+        },
+        @{
+            Name = "packageRelease"
+            Arguments = @("packageRelease")
+        },
+        @{
+            Name = "bundle"
+            Arguments = @("bundle")
         },
         @{
             Name = "assemble"
@@ -86,6 +101,53 @@ try {
             )
         }
         Write-Output "PASS: $($case.Name) rejected missing signing env."
+    }
+
+    $junctionRoot = Join-Path $env:USERPROFILE (
+        ".lawlink-release-junction-" + [Guid]::NewGuid().ToString("N")
+    )
+    try {
+        New-Item `
+            -ItemType Junction `
+            -Path $junctionRoot `
+            -Target $repoRoot |
+            Out-Null
+        $linkedSecretPath = Join-Path $junctionRoot (
+            "android\release-cert-sha256.txt"
+        )
+        $wrapper = Join-Path $repoRoot (
+            "scripts\build-dialer-release.ps1"
+        )
+        $previousErrorActionPreference = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        $junctionOutput = & powershell.exe `
+            -NoProfile `
+            -ExecutionPolicy Bypass `
+            -File $wrapper `
+            -Action VerifyBackup `
+            -EncryptedBackupPath $linkedSecretPath 2>&1 |
+            Out-String
+        $junctionExitCode = $LASTEXITCODE
+        $ErrorActionPreference = $previousErrorActionPreference
+        if ($junctionExitCode -eq 0) {
+            throw "Secret path junction test unexpectedly passed."
+        }
+        if (
+            -not $junctionOutput.Contains(
+                "symbolic links or junctions"
+            )
+        ) {
+            throw "Secret path junction test failed for an unexpected reason."
+        }
+        Write-Output "PASS: secret path junction was rejected."
+    } finally {
+        if (Test-Path -LiteralPath $junctionRoot) {
+            $junctionItem = Get-Item -LiteralPath $junctionRoot -Force
+            if ($junctionItem.LinkType -ne "Junction") {
+                throw "Refusing to remove an unexpected reparse point."
+            }
+            [IO.Directory]::Delete($junctionRoot, $false)
+        }
     }
 } finally {
     if ($mappedDrive -and (Test-Path "${mappedDrive}:\")) {

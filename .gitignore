@@ -37,6 +37,8 @@ dist
 
 # Backup
 *.bak
+*.p12
+*.pfx
 backups/
 backup*/
 *.backup

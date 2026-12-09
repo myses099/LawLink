@@ -1125,6 +1125,10 @@ describe("Android 外呼终端工程契约", () => {
     ]) {
       expect(ignore).toContain(pattern);
     }
+    const rootIgnore = read(".gitignore");
+    for (const pattern of ["*.p12", "*.pfx"]) {
+      expect(rootIgnore).toContain(pattern);
+    }
     const gradle = read("android/app/build.gradle");
     expect(gradle).not.toContain("keystore.properties");
     expect(gradle).toContain("signingConfigs");
@@ -1142,6 +1146,20 @@ describe("Android 外呼终端工程契约", () => {
     expect(gradle).toContain(
       "Release signing environment is incomplete",
     );
+    expect(gradle).toContain("gradle.taskGraph.whenReady");
+    expect(gradle).not.toContain("startParameter.taskNames");
+    const wrapper = read("scripts/build-dialer-release.ps1");
+    for (const required of [
+      "VerificationGradleTasks",
+      "ReleaseGradleTasks",
+      "Running unprivileged verification Gradle.",
+      "Running isolated release signing Gradle.",
+      "RestoreBackup",
+      "ExportRecoveryKit",
+      "RecoveryPassphraseFile",
+    ]) {
+      expect(wrapper).toContain(required);
+    }
     expect(
       existsSync(path.join(root, "scripts/build-dialer-release.ps1")),
     ).toBe(true);

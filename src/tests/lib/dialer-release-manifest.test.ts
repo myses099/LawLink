@@ -493,10 +493,26 @@ describe("Dialer release manifest", () => {
       "1.2",
       "调试签名",
       "卸载",
+      "安装",
       "1.3",
+      "正式签名",
       "重新扫码",
     ]) {
       expect(DEFAULT_RELEASE_NOTES).toContain(required);
+    }
+    for (const required of [
+      "1.2",
+      "卸载",
+      "安装",
+      "1.3",
+      "正式签名",
+      "重新扫码",
+    ]) {
+      expect(() =>
+        validateReleaseNotes(
+          DEFAULT_RELEASE_NOTES.split(required).join(""),
+        ),
+      ).toThrow(/releaseNotes/);
     }
     expect(() =>
       validateReleaseNotes("请直接覆盖安装 1.3。"),

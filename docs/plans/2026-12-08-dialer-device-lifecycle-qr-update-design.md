@@ -201,13 +201,23 @@
 - 生成固定的正式 release keystore，密钥不进入 Git。
 - `build.gradle` 只从
   `KEYSTORE_PATH`、`STORE_PASSWORD`、`KEY_PASSWORD`、`KEY_ALIAS`
-  子进程环境读取，任一缺失即 fail closed。
+  子进程环境读取。`gradle.taskGraph.whenReady` 检查解析后的任务图，
+  任一 release signing/package/assemble/bundle/build 任务缺变量即 fail
+  closed；任务缩写不能绕过。
 - `scripts/build-dialer-release.ps1` 解密仓库外 DPAPI CurrentUser 凭据，
-  只向 Gradle 子进程注入上述变量；仓库内不保存
+  但先用无签名变量的独立 Gradle 子进程执行 `clean/testDebugUnitTest`，
+  之后只向 `assembleRelease` 子进程注入上述变量；仓库内不保存
   `keystore.properties` 或明文口令。
 - 使用随机恢复口令创建 AES-256 + HMAC 的可携 keystore bundle。恢复口令
   同时存入 DPAPI CurrentUser 文件和 Windows Credential Manager；备份必须
   解密到临时目录并通过 keystore hash 与证书比对。
+- `-ExportRecoveryKit` 在仓库外生成 AES bundle 与仅当前用户可读的一次性
+  恢复说明，便于转入企业密码库，不向 stdout 输出恢复口令。
+- `-RestoreBackup` 使用显式 `-RecoveryPassphraseFile` 或 SecureString，
+  不读取 DPAPI/Credential Manager；解密到显式 target 后通过独立签名环境
+  执行 `assembleRelease` 并验证 APK v1/v2 与证书。
+- 所有秘密路径先规范化，必须位于仓库外，且路径组件不得包含 symlink 或
+  junction。仓库忽略 `*.p12`、`*.pfx`。
 - 首个正式签名版本为 App `1.3`，`versionCode=4`。
 - 现有调试签名 `1.2` 手机不能覆盖安装 1.3；更新说明必须明确要求先卸载
   1.2，再安装正式签名 1.3，并重新扫码绑定。

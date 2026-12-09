@@ -1,11 +1,20 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("Build", "CreateBackup", "VerifyBackup")]
+    [ValidateSet(
+        "Build",
+        "CreateBackup",
+        "VerifyBackup",
+        "RestoreBackup",
+        "ExportRecoveryKit"
+    )]
     [string]$Action = "Build",
 
-    [string[]]$GradleTasks = @(
+    [string[]]$VerificationGradleTasks = @(
         "clean",
-        "testDebugUnitTest",
+        "testDebugUnitTest"
+    ),
+
+    [string[]]$ReleaseGradleTasks = @(
         "assembleRelease"
     ),
 
@@ -34,6 +43,16 @@ param(
         "LawLink/dialer-release-recovery-passphrase"
     ),
 
+    [string]$RestoreKeystorePath = "",
+
+    [string]$RecoveryPassphraseFile = "",
+
+    [Security.SecureString]$RecoveryPassphrase = $null,
+
+    [string]$RecoveryKitPath = "",
+
+    [switch]$Force,
+
     [string]$JavaHome = $env:JAVA_HOME,
 
     [string]$AndroidSdkRoot = $env:ANDROID_SDK_ROOT
@@ -51,6 +70,9 @@ $signingEnvironmentNames = @(
     "KEY_PASSWORD",
     "KEY_ALIAS"
 )
+foreach ($name in $signingEnvironmentNames) {
+    [Environment]::SetEnvironmentVariable($name, $null, "Process")
+}
 $backupMagic = [Text.Encoding]::ASCII.GetBytes("LLKSAES1")
 $backupIterations = 200000
 $backupSaltLength = 16
@@ -279,8 +301,11 @@ public static class LawLinkReleaseNative
 "@
 }
 
-function Assert-OutsideRepository {
-    param([Parameter(Mandatory = $true)][string]$Path)
+function Get-SafeSecretPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [switch]$AllowMissingLeaf
+    )
 
     $absolutePath = [IO.Path]::GetFullPath($Path)
     $repositoryPrefix = $repoRoot.TrimEnd(
@@ -288,6 +313,16 @@ function Assert-OutsideRepository {
         [IO.Path]::AltDirectorySeparatorChar
     ) + [IO.Path]::DirectorySeparatorChar
     if (
+        $absolutePath.TrimEnd(
+            [IO.Path]::DirectorySeparatorChar,
+            [IO.Path]::AltDirectorySeparatorChar
+        ).Equals(
+            $repoRoot.TrimEnd(
+                [IO.Path]::DirectorySeparatorChar,
+                [IO.Path]::AltDirectorySeparatorChar
+            ),
+            [StringComparison]::OrdinalIgnoreCase
+        ) -or
         $absolutePath.StartsWith(
             $repositoryPrefix,
             [StringComparison]::OrdinalIgnoreCase
@@ -295,12 +330,54 @@ function Assert-OutsideRepository {
     ) {
         throw "Signing material must remain outside the Git repository."
     }
+
+    $root = [IO.Path]::GetPathRoot($absolutePath)
+    $segments = $absolutePath.Substring($root.Length).Split(
+        [IO.Path]::DirectorySeparatorChar,
+        [IO.Path]::AltDirectorySeparatorChar
+    ) | Where-Object { $_ }
+    $current = $root
+    for ($index = 0; $index -lt $segments.Count; $index++) {
+        $current = Join-Path $current $segments[$index]
+        if (-not (Test-Path -LiteralPath $current)) {
+            if (-not $AllowMissingLeaf) {
+                throw "Secret path component is missing."
+            }
+            break
+        }
+        $item = Get-Item -LiteralPath $current -Force
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Secret path must not contain symbolic links or junctions."
+        }
+        if (-not $item.PSIsContainer -and $index -lt $segments.Count - 1) {
+            throw "Secret path contains a file in a directory position."
+        }
+    }
+    return $absolutePath
+}
+
+function Set-UserOnlyAcl {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [switch]$Directory
+    )
+
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $grant = if ($Directory) {
+        "*${sid}:(OI)(CI)F"
+    } else {
+        "*${sid}:F"
+    }
+    & icacls.exe $Path /inheritance:r /grant:r $grant | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to restrict ACL on a signing artifact."
+    }
 }
 
 function Read-DpapiJson {
     param([Parameter(Mandatory = $true)][string]$Path)
 
-    Assert-OutsideRepository -Path $Path
+    $Path = Get-SafeSecretPath -Path $Path
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         throw "Required DPAPI credential file is missing."
     }
@@ -337,10 +414,9 @@ function Get-ReleaseCredentials {
             throw "The DPAPI signing record is incomplete."
         }
     }
-    $keystorePath = [IO.Path]::GetFullPath(
+    $keystorePath = Get-SafeSecretPath -Path (
         [string]$credentials.keystorePath
     )
-    Assert-OutsideRepository -Path $keystorePath
     if (-not (Test-Path -LiteralPath $keystorePath -PathType Leaf)) {
         throw "The release keystore is missing."
     }
@@ -728,11 +804,11 @@ function Get-ReleaseBuildPath {
         }
     }
     foreach ($letter in @("Z", "Y", "X", "W", "V", "U", "T")) {
-        if (-not (Test-Path "${letter}:\")) {
-            & subst.exe "${letter}:" $repoRoot
-            if ($LASTEXITCODE -ne 0) {
-                throw "Failed to map an ASCII release build path."
-            }
+        if (Test-Path "${letter}:\") {
+            continue
+        }
+        & subst.exe "${letter}:" $repoRoot
+        if ($LASTEXITCODE -eq 0) {
             return [pscustomobject]@{
                 Root = "${letter}:\"
                 Drive = $letter
@@ -742,10 +818,16 @@ function Get-ReleaseBuildPath {
     throw "No free drive letter is available for the release build."
 }
 
-function Invoke-GradleReleaseBuild {
-    param([Parameter(Mandatory = $true)]$Credentials)
+function Invoke-GradleBuild {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Tasks,
+        [AllowNull()]$Credentials
+    )
 
-    foreach ($task in $GradleTasks) {
+    if ($Tasks.Count -eq 0) {
+        throw "At least one Gradle task is required."
+    }
+    foreach ($task in $Tasks) {
         if ($task -notmatch "^[A-Za-z0-9:_-]+$") {
             throw "Invalid Gradle task name."
         }
@@ -769,7 +851,7 @@ function Invoke-GradleReleaseBuild {
             'call "{0}" -p "{1}" --no-daemon {2}' -f
                 $gradlew,
                 $androidProject,
-                ($GradleTasks -join " ")
+                ($Tasks -join " ")
         )
         [IO.File]::WriteAllText(
             $launcherPath,
@@ -787,14 +869,19 @@ function Invoke-GradleReleaseBuild {
             $AndroidSdkRoot
         $startInfo.EnvironmentVariables["ANDROID_SDK_ROOT"] =
             $AndroidSdkRoot
-        $startInfo.EnvironmentVariables["KEYSTORE_PATH"] =
-            $Credentials.keystorePath
-        $startInfo.EnvironmentVariables["STORE_PASSWORD"] =
-            $Credentials.storePassword
-        $startInfo.EnvironmentVariables["KEY_PASSWORD"] =
-            $Credentials.keyPassword
-        $startInfo.EnvironmentVariables["KEY_ALIAS"] =
-            $Credentials.keyAlias
+        foreach ($name in $signingEnvironmentNames) {
+            [void]$startInfo.EnvironmentVariables.Remove($name)
+        }
+        if ($Credentials) {
+            $startInfo.EnvironmentVariables["KEYSTORE_PATH"] =
+                $Credentials.keystorePath
+            $startInfo.EnvironmentVariables["STORE_PASSWORD"] =
+                $Credentials.storePassword
+            $startInfo.EnvironmentVariables["KEY_PASSWORD"] =
+                $Credentials.keyPassword
+            $startInfo.EnvironmentVariables["KEY_ALIAS"] =
+                $Credentials.keyAlias
+        }
         $process = New-Object Diagnostics.Process
         $process.StartInfo = $startInfo
         try {
@@ -804,7 +891,7 @@ function Invoke-GradleReleaseBuild {
             $process.WaitForExit()
             if ($process.ExitCode -ne 0) {
                 throw (
-                    "Gradle release build failed with exit code " +
+                    "Gradle build failed with exit code " +
                     $process.ExitCode
                 )
             }
@@ -871,8 +958,12 @@ function New-KeystoreBackup {
         [Security.Cryptography.DataProtectionScope]::CurrentUser
     )
     try {
-        Assert-OutsideRepository -Path $EncryptedBackupPath
-        Assert-OutsideRepository -Path $RecoveryPassphraseDpapiPath
+        $EncryptedBackupPath = Get-SafeSecretPath `
+            -Path $EncryptedBackupPath `
+            -AllowMissingLeaf
+        $RecoveryPassphraseDpapiPath = Get-SafeSecretPath `
+            -Path $RecoveryPassphraseDpapiPath `
+            -AllowMissingLeaf
         Write-AtomicBytes `
             -Path $EncryptedBackupPath `
             -Bytes $envelope
@@ -913,6 +1004,8 @@ function New-KeystoreBackup {
 }
 
 function Test-KeystoreBackup {
+    $EncryptedBackupPath = Get-SafeSecretPath `
+        -Path $EncryptedBackupPath
     $passphrase = Read-RecoveryPassphrase
     $credentials = Get-ReleaseCredentials
     if (-not (Test-Path -LiteralPath $EncryptedBackupPath)) {
@@ -981,11 +1074,426 @@ function Test-KeystoreBackup {
     }
 }
 
+function Invoke-CapturedProcess {
+    param(
+        [Parameter(Mandatory = $true)][string]$FileName,
+        [Parameter(Mandatory = $true)][string]$Arguments,
+        [hashtable]$EnvironmentVariables = @{}
+    )
+
+    $startInfo = New-Object Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $FileName
+    $startInfo.Arguments = $Arguments
+    $startInfo.WorkingDirectory = $repoRoot
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    foreach ($name in $EnvironmentVariables.Keys) {
+        $startInfo.EnvironmentVariables[$name] =
+            [string]$EnvironmentVariables[$name]
+    }
+    $process = New-Object Diagnostics.Process
+    $process.StartInfo = $startInfo
+    try {
+        if (-not $process.Start()) {
+            throw "Failed to start verification process."
+        }
+        $stdout = $process.StandardOutput.ReadToEnd()
+        $stderr = $process.StandardError.ReadToEnd()
+        $process.WaitForExit()
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            StdOut = $stdout
+            StdErr = $stderr
+        }
+    } finally {
+        $process.Dispose()
+    }
+}
+
+function Get-LatestBuildToolsDirectory {
+    $buildToolsRoot = Join-Path $AndroidSdkRoot "build-tools"
+    $directory = Get-ChildItem -LiteralPath $buildToolsRoot -Directory |
+        Sort-Object {
+            try {
+                [version]$_.Name
+            } catch {
+                [version]"0.0"
+            }
+        } -Descending |
+        Select-Object -First 1
+    if (-not $directory) {
+        throw "Android build-tools are missing."
+    }
+    return $directory.FullName
+}
+
+function Test-SignedReleaseApk {
+    $mapping = Get-ReleaseBuildPath
+    try {
+        $apkPath = Join-Path $mapping.Root (
+            "android\app\build\outputs\apk\release\app-release.apk"
+        )
+        if (-not (Test-Path -LiteralPath $apkPath -PathType Leaf)) {
+            throw "Recovered release APK is missing."
+        }
+        $buildTools = Get-LatestBuildToolsDirectory
+        $aapt = Join-Path $buildTools "aapt.exe"
+        $apksignerJar = Join-Path $buildTools "lib\apksigner.jar"
+        if (-not (Test-Path -LiteralPath $apksignerJar -PathType Leaf)) {
+            $apksignerJar = Join-Path $buildTools "apksigner.jar"
+        }
+        if (
+            -not (Test-Path -LiteralPath $aapt -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $apksignerJar -PathType Leaf)
+        ) {
+            throw "aapt or apksigner.jar is missing."
+        }
+
+        $badging = Invoke-CapturedProcess `
+            -FileName $aapt `
+            -Arguments ('dump badging "{0}"' -f $apkPath)
+        $badgingText = $badging.StdOut + $badging.StdErr
+        if (
+            $badging.ExitCode -ne 0 -or
+            $badgingText -notmatch "package: name='cn\.hlhlawyer\.lawlink\.dialer' versionCode='4' versionName='1\.3'"
+        ) {
+            throw "Recovered APK metadata does not match App 1.3."
+        }
+        if ($badgingText -match "(?m)^application-debuggable$") {
+            throw "Recovered APK is debuggable."
+        }
+
+        $java = Join-Path $JavaHome "bin\java.exe"
+        $signerArguments = (
+            '-Xmx1024M -Xss1m -jar "{0}" ' +
+            'verify --verbose --print-certs "{1}"'
+        ) -f $apksignerJar, $apkPath
+        $signer = Invoke-CapturedProcess `
+            -FileName $java `
+            -Arguments $signerArguments
+        $signerText = $signer.StdOut + $signer.StdErr
+        if ($signer.ExitCode -ne 0) {
+            throw "Recovered APK signature does not verify."
+        }
+        if (
+            $signerText -notmatch "v1 scheme[^:]*:\s*true" -or
+            $signerText -notmatch "v2 scheme[^:]*:\s*true"
+        ) {
+            throw "Recovered APK is missing v1/v2 signatures."
+        }
+        $signerCount = [regex]::Match(
+            $signerText,
+            "Number of signers:\s*(\d+)"
+        ).Groups[1].Value
+        if ($signerCount -ne "1") {
+            throw "Recovered APK must have exactly one signer."
+        }
+        $certificateSha256 = [regex]::Match(
+            $signerText,
+            "certificate SHA-256 digest:\s*([0-9a-f]+)"
+        ).Groups[1].Value.ToLowerInvariant()
+        if (
+            $certificateSha256 -ne
+            (Get-ExpectedReleaseCertificateSha256)
+        ) {
+            throw "Recovered APK certificate does not match."
+        }
+        return [pscustomobject]@{
+            apkPath = $apkPath
+            certificateSha256 = $certificateSha256
+        }
+    } finally {
+        if ($mapping.Drive) {
+            & subst.exe "$($mapping.Drive):" /D | Out-Null
+        }
+    }
+}
+
+function ConvertFrom-SecureStringPlaintext {
+    param(
+        [Parameter(Mandatory = $true)]
+        [Security.SecureString]$SecureString
+    )
+
+    $pointer = [IntPtr]::Zero
+    try {
+        $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR(
+            $SecureString
+        )
+        return [Runtime.InteropServices.Marshal]::PtrToStringBSTR(
+            $pointer
+        )
+    } finally {
+        if ($pointer -ne [IntPtr]::Zero) {
+            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer)
+        }
+    }
+}
+
+function Read-RestorePassphrase {
+    if (
+        $RecoveryPassphraseFile -and
+        $null -ne $RecoveryPassphrase
+    ) {
+        throw "Provide only one recovery passphrase source."
+    }
+    if ($RecoveryPassphraseFile) {
+        $safeFile = Get-SafeSecretPath -Path $RecoveryPassphraseFile
+        if (-not (Test-Path -LiteralPath $safeFile -PathType Leaf)) {
+            throw "Recovery passphrase file is missing."
+        }
+        $contents = [IO.File]::ReadAllText($safeFile)
+        $match = [regex]::Match(
+            $contents,
+            "(?im)^RECOVERY_PASSPHRASE=([A-Za-z0-9_-]+)\s*$"
+        )
+        $passphrase = if ($match.Success) {
+            $match.Groups[1].Value
+        } else {
+            $contents.Trim()
+        }
+    } elseif ($null -ne $RecoveryPassphrase) {
+        $passphrase = ConvertFrom-SecureStringPlaintext `
+            -SecureString $RecoveryPassphrase
+    } else {
+        $passphrase = ConvertFrom-SecureStringPlaintext `
+            -SecureString (Read-Host `
+                -Prompt "Recovery passphrase" `
+                -AsSecureString)
+    }
+    if ([string]::IsNullOrWhiteSpace($passphrase) -or $passphrase.Length -lt 32) {
+        throw "Recovery passphrase is missing or too short."
+    }
+    return $passphrase
+}
+
+function Export-RecoveryKit {
+    if (-not $RecoveryKitPath) {
+        throw "-RecoveryKitPath is required for ExportRecoveryKit."
+    }
+    $EncryptedBackupPath = Get-SafeSecretPath `
+        -Path $EncryptedBackupPath
+    if (
+        -not (Test-Path -LiteralPath $EncryptedBackupPath -PathType Leaf)
+    ) {
+        throw "The encrypted keystore backup is missing."
+    }
+    $RecoveryKitPath = Get-SafeSecretPath `
+        -Path $RecoveryKitPath `
+        -AllowMissingLeaf
+    if (Test-Path -LiteralPath $RecoveryKitPath) {
+        throw "Recovery kit destination already exists."
+    }
+    $passphrase = Read-RecoveryPassphrase
+    $backupBytes = $null
+    $instructionsBytes = $null
+    $verificationPlain = $null
+    try {
+        $backupBytes = [IO.File]::ReadAllBytes($EncryptedBackupPath)
+        $verificationPlain = Unprotect-KeystoreBackup `
+            -Envelope $backupBytes `
+            -Passphrase $passphrase
+        [Array]::Clear(
+            $verificationPlain,
+            0,
+            $verificationPlain.Length
+        )
+        $verificationPlain = $null
+        New-Item -ItemType Directory -Path $RecoveryKitPath | Out-Null
+        Set-UserOnlyAcl -Path $RecoveryKitPath -Directory
+        $kitBackupPath = Join-Path $RecoveryKitPath (
+            "lawlink-dialer-release-keystore.aes256"
+        )
+        Write-AtomicBytes -Path $kitBackupPath -Bytes $backupBytes
+        Set-UserOnlyAcl -Path $kitBackupPath
+
+        $instructionsPath = Join-Path $RecoveryKitPath (
+            "RECOVERY-INSTRUCTIONS.txt"
+        )
+        $instructions = @"
+LawLink Dialer Release Recovery Kit
+CreatedAtUtc: $([DateTimeOffset]::UtcNow.ToString("o"))
+EncryptedBackup: lawlink-dialer-release-keystore.aes256
+RECOVERY_PASSPHRASE=$passphrase
+
+One-time handling:
+1. Move this directory into the enterprise password vault.
+2. Restrict access to authorized release custodians.
+3. Delete the local copy after the vault import is verified.
+
+Restore verification command:
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dialer-release.ps1 -Action RestoreBackup -EncryptedBackupPath <this-kit>\lawlink-dialer-release-keystore.aes256 -RecoveryPassphraseFile <this-kit>\RECOVERY-INSTRUCTIONS.txt -RestoreKeystorePath <outside-repo>\lawlink-dialer-restored.jks
+"@
+        $instructionsBytes = [Text.Encoding]::UTF8.GetBytes(
+            $instructions
+        )
+        Write-AtomicBytes `
+            -Path $instructionsPath `
+            -Bytes $instructionsBytes
+        Set-UserOnlyAcl -Path $instructionsPath
+
+        $hashLines = @(
+            "$((Get-FileHash -LiteralPath $kitBackupPath -Algorithm SHA256).Hash.ToLowerInvariant())  lawlink-dialer-release-keystore.aes256",
+            "$((Get-FileHash -LiteralPath $instructionsPath -Algorithm SHA256).Hash.ToLowerInvariant())  RECOVERY-INSTRUCTIONS.txt"
+        ) -join "`r`n"
+        $hashPath = Join-Path $RecoveryKitPath "SHA256SUMS.txt"
+        Write-AtomicBytes `
+            -Path $hashPath `
+            -Bytes ([Text.Encoding]::UTF8.GetBytes(
+                $hashLines + "`r`n"
+            ))
+        Set-UserOnlyAcl -Path $hashPath
+        Write-Output "Recovery kit created outside Git:"
+        Write-Output $RecoveryKitPath
+    } catch {
+        if (Test-Path -LiteralPath $RecoveryKitPath) {
+            [IO.Directory]::Delete($RecoveryKitPath, $true)
+        }
+        throw
+    } finally {
+        if ($backupBytes) {
+            [Array]::Clear($backupBytes, 0, $backupBytes.Length)
+        }
+        if ($verificationPlain) {
+            [Array]::Clear(
+                $verificationPlain,
+                0,
+                $verificationPlain.Length
+            )
+        }
+        if ($instructionsBytes) {
+            [Array]::Clear(
+                $instructionsBytes,
+                0,
+                $instructionsBytes.Length
+            )
+        }
+        $passphrase = $null
+    }
+}
+
+function Restore-KeystoreBackup {
+    if (-not $RestoreKeystorePath) {
+        throw "-RestoreKeystorePath is required for RestoreBackup."
+    }
+    if ($ReleaseGradleTasks -notcontains "assembleRelease") {
+        throw "RestoreBackup must include assembleRelease."
+    }
+    $restorePassphrase = Read-RestorePassphrase
+    $EncryptedBackupPath = Get-SafeSecretPath `
+        -Path $EncryptedBackupPath
+    $RestoreKeystorePath = Get-SafeSecretPath `
+        -Path $RestoreKeystorePath `
+        -AllowMissingLeaf
+    if (
+        (Test-Path -LiteralPath $RestoreKeystorePath) -and
+        -not $Force
+    ) {
+        throw "Restore target already exists; use -Force explicitly."
+    }
+    $envelope = [IO.File]::ReadAllBytes($EncryptedBackupPath)
+    $plainBundle = Unprotect-KeystoreBackup `
+        -Envelope $envelope `
+        -Passphrase $restorePassphrase
+    $keystoreBytes = $null
+    try {
+        $bundle = (
+            [Text.Encoding]::UTF8.GetString($plainBundle)
+        ) | ConvertFrom-Json
+        foreach ($property in @(
+            "keystoreSha256",
+            "keystoreBase64",
+            "keystoreType",
+            "keyAlias",
+            "storePassword",
+            "keyPassword"
+        )) {
+            if (
+                -not (
+                    $bundle.PSObject.Properties.Name -contains $property
+                ) -or
+                [string]::IsNullOrWhiteSpace([string]$bundle.$property)
+            ) {
+                throw "Recovery bundle is incomplete."
+            }
+        }
+        if ([string]$bundle.keystoreType -ne "PKCS12") {
+            throw "Recovery bundle has an unsupported keystore type."
+        }
+        $keystoreBytes = [Convert]::FromBase64String(
+            [string]$bundle.keystoreBase64
+        )
+        $restoredSha256 = Get-Sha256Hex -Bytes $keystoreBytes
+        if ($restoredSha256 -ne [string]$bundle.keystoreSha256) {
+            throw "Recovery bundle keystore hash does not match."
+        }
+        $restoreDirectory = Split-Path -Parent $RestoreKeystorePath
+        if (-not (Test-Path -LiteralPath $restoreDirectory)) {
+            New-Item -ItemType Directory -Path $restoreDirectory |
+                Out-Null
+            Set-UserOnlyAcl -Path $restoreDirectory -Directory
+        }
+        Write-AtomicBytes `
+            -Path $RestoreKeystorePath `
+            -Bytes $keystoreBytes
+        Set-UserOnlyAcl -Path $RestoreKeystorePath
+        $restoredCertificateSha256 = Get-KeytoolCertificateSha256 `
+            -KeystorePath $RestoreKeystorePath `
+            -Alias ([string]$bundle.keyAlias) `
+            -StorePassword ([string]$bundle.storePassword)
+        if (
+            $restoredCertificateSha256 -ne
+            (Get-ExpectedReleaseCertificateSha256)
+        ) {
+            throw "Recovered keystore certificate does not match."
+        }
+
+        $recoveredCredentials = [pscustomobject]@{
+            keystorePath = $RestoreKeystorePath
+            storePassword = [string]$bundle.storePassword
+            keyPassword = [string]$bundle.keyPassword
+            keyAlias = [string]$bundle.keyAlias
+        }
+        Invoke-GradleBuild `
+            -Tasks $ReleaseGradleTasks `
+            -Credentials $recoveredCredentials
+        $verification = Test-SignedReleaseApk
+        Write-Output "Restored keystore verified:"
+        Write-Output $RestoreKeystorePath
+        Write-Output "Recovered assembleRelease APK verified."
+        Write-Output (
+            "Certificate SHA256: " +
+            $verification.certificateSha256
+        )
+    } finally {
+        if ($keystoreBytes) {
+            [Array]::Clear($keystoreBytes, 0, $keystoreBytes.Length)
+        }
+        [Array]::Clear($plainBundle, 0, $plainBundle.Length)
+        $restorePassphrase = $null
+    }
+}
+
 switch ($Action) {
     "Build" {
+        if ($ReleaseGradleTasks -notcontains "assembleRelease") {
+            throw "Build must include assembleRelease."
+        }
+        Write-Output "Running unprivileged verification Gradle."
+        Invoke-GradleBuild `
+            -Tasks $VerificationGradleTasks `
+            -Credentials $null
         $credentials = Get-ReleaseCredentials
-        Invoke-GradleReleaseBuild -Credentials $credentials
-        $credentials = $null
+        try {
+            Write-Output "Running isolated release signing Gradle."
+            Invoke-GradleBuild `
+                -Tasks $ReleaseGradleTasks `
+                -Credentials $credentials
+        } finally {
+            $credentials = $null
+        }
         Write-Output "Release build completed."
     }
     "CreateBackup" {
@@ -994,5 +1502,11 @@ switch ($Action) {
     }
     "VerifyBackup" {
         Test-KeystoreBackup
+    }
+    "RestoreBackup" {
+        Restore-KeystoreBackup
+    }
+    "ExportRecoveryKit" {
+        Export-RecoveryKit
     }
 }

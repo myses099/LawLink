@@ -12,26 +12,11 @@ def releaseConfiguringTasks = [
     "build",
     "bundle",
     "install",
+    "package",
     "publish",
     "signingreport",
 ]
-def releaseSigningRequestedByTask = gradle.startParameter.taskNames.any {
-    taskName ->
-    def normalized = taskName.toLowerCase(Locale.ROOT)
-    def leafName = normalized.substring(normalized.lastIndexOf(":") + 1)
-    leafName.contains("release") ||
-        releaseConfiguringTasks.contains(leafName)
-}
-def releaseSigningRequired =
-    releaseSigningRequestedByTask ||
-    (
-        project.hasProperty("requireReleaseSigning") &&
-        project.property("requireReleaseSigning")
-            .toString()
-            .toBoolean()
-    )
-def releaseSigningEnvironment = null
-if (releaseSigningRequired) {
+def readReleaseSigningEnvironment = {
     def missing = []
     def values = [:]
     releaseSigningEnvironmentNames.each { name ->
@@ -49,19 +34,44 @@ if (releaseSigningRequired) {
             values[name] = value
         }
     }
-    if (!missing.isEmpty()) {
+    return [
+        values: values,
+        missing: missing,
+    ]
+}
+def configuredReleaseSigning = readReleaseSigningEnvironment()
+def releaseSigningEnvironment =
+    configuredReleaseSigning.missing.isEmpty()
+        ? configuredReleaseSigning.values
+        : null
+
+gradle.taskGraph.whenReady { taskGraph ->
+    def releaseTasks = taskGraph.allTasks.findAll { task ->
+        def normalizedName = task.name.toLowerCase(Locale.ROOT)
+        normalizedName.contains("release") ||
+            releaseConfiguringTasks.contains(normalizedName)
+    }
+    def forceReleaseSigning =
+        project.hasProperty("requireReleaseSigning") &&
+        project.property("requireReleaseSigning")
+            .toString()
+            .toBoolean()
+    if (!forceReleaseSigning && releaseTasks.isEmpty()) {
+        return
+    }
+    def signing = readReleaseSigningEnvironment()
+    if (!signing.missing.isEmpty()) {
         throw new GradleException(
             "Release signing environment is incomplete: " +
-                missing.join(", ")
+                signing.missing.join(", ")
         )
     }
-    def keystoreFile = file(values["KEYSTORE_PATH"])
+    def keystoreFile = file(signing.values["KEYSTORE_PATH"])
     if (!keystoreFile.isFile()) {
         throw new GradleException(
             "KEYSTORE_PATH does not point to a release keystore"
         )
     }
-    releaseSigningEnvironment = values
 }
 
 android {

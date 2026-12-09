@@ -922,8 +922,10 @@ CurrentUser credential record.
 - `KEY_ALIAS`
 
 Any task that configures release signing must fail closed if one variable is
-missing. `signingReport`, `assemble`, `build`, and
-`-PrequireReleaseSigning=true` are mandatory negative-test entry points.
+missing. The guard runs in `gradle.taskGraph.whenReady` against resolved tasks,
+not raw `startParameter.taskNames`. `aR` abbreviation, `signingReport`,
+`assemble`, `build`, and `-PrequireReleaseSigning=true` are mandatory
+negative-test entry points.
 
 Add the fixed build-time `LAWLINK_BASE_URL` and increment:
 
@@ -935,13 +937,22 @@ versionName "1.3"
 **Step 3: Create encrypted recovery material**
 
 The wrapper decrypts the repository-external DPAPI signing record and exposes
-signing values only to the Gradle child process. It also creates a portable
-AES-256 encrypted keystore bundle using a random recovery passphrase. Store
-that passphrase in both a DPAPI CurrentUser file and Windows Credential
-Manager, then decrypt to a temporary directory and verify the keystore hash
-and signing certificate.
+signing values only to a dedicated `assembleRelease` Gradle child process.
+`clean/testDebugUnitTest` run in a separate first child with no signing
+variables; the wrapper process removes those variables before decryption.
+
+It also creates a portable AES-256 encrypted keystore bundle using a random
+recovery passphrase. Store that passphrase in both a DPAPI CurrentUser file
+and Windows Credential Manager. `-ExportRecoveryKit` produces the AES bundle
+plus ACL-protected one-time recovery instructions outside Git. `-RestoreBackup`
+accepts an explicit recovery passphrase file or SecureString, does not read
+DPAPI/Credential Manager, decrypts to an explicit target, verifies the
+keystore hash and certificate, then runs a separate signed `assembleRelease`
+build and verifies the resulting APK.
 
 Do not keep `android/keystore.properties` or any plaintext password backup.
+Secret path inputs are canonicalized, must remain outside Git, and must not
+traverse symbolic links or junctions.
 
 **Step 4: Build release APK**
 
@@ -950,7 +961,8 @@ npm run release:dialer:build
 ```
 
 The wrapper handles JDK 21, Android SDK, and the ASCII `subst` path required
-by the current Windows checkout.
+by the current Windows checkout. Drive letters are tried sequentially until
+`subst` succeeds rather than assuming the first free-looking letter works.
 
 **Step 5: Verify signature and version**
 
@@ -1037,9 +1049,8 @@ Write files through same-directory temporary files, fsync them, and atomically
 rename them. Fail on invalid metadata, signature, version, hash, URL,
 timestamp, or release notes.
 
-`DEFAULT_RELEASE_NOTES` must explicitly state that App 1.2 uses a debug
-signature and existing devices must uninstall it, install signed App 1.3, and
-rebind by QR code.
+`DEFAULT_RELEASE_NOTES` must explicitly contain all six required terms:
+`卸载`, `1.2`, `安装`, `1.3`, `正式签名`, `重新扫码`.
 
 **Step 4: Confirm GREEN**
 
