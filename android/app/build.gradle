@@ -1,45 +1,67 @@
-import java.util.Properties
-
 apply plugin: 'com.android.application'
 apply plugin: 'org.jetbrains.kotlin.android'
 
-def keystorePropertiesFile = rootProject.file("keystore.properties")
-def keystoreProperties = new Properties()
-if (keystorePropertiesFile.exists()) {
-    keystorePropertiesFile.withInputStream { stream ->
-        keystoreProperties.load(stream)
+def releaseSigningEnvironmentNames = [
+    "KEYSTORE_PATH",
+    "STORE_PASSWORD",
+    "KEY_PASSWORD",
+    "KEY_ALIAS",
+]
+def releaseConfiguringTasks = [
+    "assemble",
+    "build",
+    "bundle",
+    "install",
+    "publish",
+    "signingreport",
+]
+def releaseSigningRequestedByTask = gradle.startParameter.taskNames.any {
+    taskName ->
+    def normalized = taskName.toLowerCase(Locale.ROOT)
+    def leafName = normalized.substring(normalized.lastIndexOf(":") + 1)
+    leafName.contains("release") ||
+        releaseConfiguringTasks.contains(leafName)
+}
+def releaseSigningRequired =
+    releaseSigningRequestedByTask ||
+    (
+        project.hasProperty("requireReleaseSigning") &&
+        project.property("requireReleaseSigning")
+            .toString()
+            .toBoolean()
+    )
+def releaseSigningEnvironment = null
+if (releaseSigningRequired) {
+    def missing = []
+    def values = [:]
+    releaseSigningEnvironmentNames.each { name ->
+        def value = System.getenv(name)
+        if (
+            value == null ||
+            value.isEmpty() ||
+            (
+                (name == "KEYSTORE_PATH" || name == "KEY_ALIAS") &&
+                value.trim().isEmpty()
+            )
+        ) {
+            missing.add(name)
+        } else {
+            values[name] = value
+        }
     }
-    def requiredSigningProperties = [
-        "storeFile",
-        "storePassword",
-        "keyAlias",
-        "keyPassword",
-    ]
-    def missingSigningProperties = requiredSigningProperties.findAll {
-        !keystoreProperties.getProperty(it)?.trim()
-    }
-    if (!missingSigningProperties.isEmpty()) {
+    if (!missing.isEmpty()) {
         throw new GradleException(
-            "android/keystore.properties is missing required fields: " +
-                missingSigningProperties.join(", ")
+            "Release signing environment is incomplete: " +
+                missing.join(", ")
         )
     }
-    def configuredStoreFile = rootProject.file(
-        keystoreProperties.getProperty("storeFile")
-    )
-    if (!configuredStoreFile.isFile()) {
+    def keystoreFile = file(values["KEYSTORE_PATH"])
+    if (!keystoreFile.isFile()) {
         throw new GradleException(
-            "android/keystore.properties points to a missing release keystore"
+            "KEYSTORE_PATH does not point to a release keystore"
         )
     }
-} else if (
-    gradle.startParameter.taskNames.any { taskName ->
-        taskName.toLowerCase(Locale.ROOT).contains("release")
-    }
-) {
-    throw new GradleException(
-        "android/keystore.properties is required for release builds"
-    )
+    releaseSigningEnvironment = values
 }
 
 android {
@@ -60,18 +82,18 @@ android {
         }
     }
     signingConfigs {
-        if (keystorePropertiesFile.exists()) {
+        if (releaseSigningEnvironment != null) {
             release {
-                storeFile rootProject.file(keystoreProperties["storeFile"])
-                storePassword keystoreProperties["storePassword"]
-                keyAlias keystoreProperties["keyAlias"]
-                keyPassword keystoreProperties["keyPassword"]
+                storeFile file(releaseSigningEnvironment["KEYSTORE_PATH"])
+                storePassword releaseSigningEnvironment["STORE_PASSWORD"]
+                keyAlias releaseSigningEnvironment["KEY_ALIAS"]
+                keyPassword releaseSigningEnvironment["KEY_PASSWORD"]
             }
         }
     }
     buildTypes {
         release {
-            if (keystorePropertiesFile.exists()) {
+            if (releaseSigningEnvironment != null) {
                 signingConfig signingConfigs.release
             }
             minifyEnabled false
