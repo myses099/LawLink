@@ -862,6 +862,10 @@ Review adds these mandatory controls to Tasks 15 and 16:
   enforce the 64 KiB limit on received bytes, cancel the reader on overflow or
   failure, release the lock in `finally`, and decode UTF-8 only after the byte
   limit is proven.
+- Apply the timeout to one `loadManifestOnce` transaction covering fetch, body
+  read, UTF-8 decode, JSON parsing, and schema validation. The same timeout
+  promise races each reader read, so a reader that hangs after fetch cannot
+  outlive the deadline even when `AbortController` is unavailable.
 - Preserve fixed transport codes such as `UPDATE_HTTP`, `UPDATE_REDIRECT`,
   `UPDATE_MANIFEST_LENGTH`, `UPDATE_APK_LENGTH`, `UPDATE_SCHEMA`,
   `UPDATE_NETWORK`, `UPDATE_TIMEOUT`, `UPDATE_TOTAL_TIMEOUT`, and
@@ -877,10 +881,11 @@ Review adds these mandatory controls to Tasks 15 and 16:
   releases the update lock, and shuts down its executors.
 - Every update run receives a monotonically increasing run token. The main
   thread install callback atomically checks that the token is still active and
-  that the prepared APK still exists, matches its expected length, and passes
-  SHA256 verification. Cancelled or stale callbacks cannot launch an installer,
-  and stale files have token-specific names so old cleanup cannot delete a new
-  run's APK.
+  immutable verified metadata: file ownership, existence, and verified length.
+  SHA256 is computed only on the download worker and stored in the prepared
+  object as `verifiedSha256`; it is never recomputed on the Android main
+  thread. Cancelled or stale callbacks cannot launch an installer, and stale
+  files have token-specific names so old cleanup cannot delete a new run's APK.
 - Background refresh never overwrites an in-flight download UI. Repeated
   updates use “重新下载并安装”; “重新打开安装器” is not shown unless a prepared
   URI is retained.

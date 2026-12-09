@@ -346,7 +346,7 @@ class AppUpdateInstallerTest {
             plugin.contains("updateInstallCoordinator.claimLaunch("),
         )
         assertTrue(plugin.contains("cancelRun("))
-        assertTrue(plugin.contains("isPreparedUpdateValid("))
+        assertTrue(plugin.contains("isPreparedMetadataCurrent("))
         assertTrue(
             plugin.contains(
                 "notifyListeners(\"updateProgress\", payload)",
@@ -529,7 +529,7 @@ class AppUpdateInstallerTest {
         assertFalse(coordinator.isActive(runId))
         var launched = false
         val claimed = coordinator.claimLaunch(runId) {
-            installer.isPreparedUpdateValid(prepared)
+            installer.isPreparedMetadataCurrent(prepared)
         }
         if (claimed) launched = true
         assertFalse(claimed)
@@ -570,7 +570,7 @@ class AppUpdateInstallerTest {
     }
 
     @Test
-    fun `run 有效但文件被篡改时也可以拒绝 claim`() {
+    fun `run 有效但文件长度被篡改时 metadata claim 失败`() {
         val payload = "valid-apk".toByteArray()
         val connection = FakeUpdateConnection(
             contentLength = payload.size.toLong(),
@@ -598,12 +598,123 @@ class AppUpdateInstallerTest {
         prepared.file.writeBytes("tampered".toByteArray())
 
         val claimed = coordinator.claimLaunch(runId) {
-            installer.isPreparedUpdateValid(prepared)
+            installer.isPreparedMetadataCurrent(prepared)
         }
 
         assertFalse(claimed)
+        installer.discardPrepared(prepared)
         assertFalse(prepared.file.exists())
+        coordinator.finish(runId)
+    }
+
+    @Test
+    fun `claimLaunch 只比较摘要元数据且不在主线程重算哈希`() {
+        val payload = "valid-apk".toByteArray()
+        var hashCalls = 0
+        val connection = FakeUpdateConnection(
+            contentLength = payload.size.toLong(),
+            input = ByteArrayInputStream(payload),
+        )
+        val installer = AppUpdateInstaller(
+            context = context,
+            connectionFactory = { connection },
+            fileProviderUriFactory = ::testFileProviderUri,
+            sha256Provider = { file ->
+                hashCalls += 1
+                sha256(file.readBytes())
+            },
+            elapsedRealtime = { 0L },
+            totalTimeoutMillis = 300_000L,
+        )
+        val coordinator = AppUpdateInstallCoordinator()
+        val runId = coordinator.start { id -> installer.cancelRun(id) }
+        assertNotNull(runId)
+        val prepared = installer.downloadAndVerify(
+            request = AppUpdateRequest.validate(
+                apkUrl = validUrl,
+                sha256 = sha256(payload),
+                versionCode = 4,
+                currentVersionCode = 3,
+            ),
+            runToken = runId!!,
+        )
+        val hashesAfterDownload = hashCalls
+
+        val claimed = coordinator.claimLaunch(runId) {
+            installer.isPreparedMetadataCurrent(prepared)
+        }
+
+        assertTrue(claimed)
+        assertEquals(hashesAfterDownload, hashCalls)
         coordinator.cancelActive()
+    }
+
+    @Test
+    fun `哈希校验中取消不会发布 prepared 并释放锁`() {
+        val payload = "valid-apk".toByteArray()
+        val digestStarted = CountDownLatch(1)
+        val releaseDigest = CountDownLatch(1)
+        val connection = FakeUpdateConnection(
+            contentLength = payload.size.toLong(),
+            input = ByteArrayInputStream(payload),
+        )
+        val installer = AppUpdateInstaller(
+            context = context,
+            connectionFactory = { connection },
+            fileProviderUriFactory = ::testFileProviderUri,
+            sha256Provider = { file ->
+                digestStarted.countDown()
+                releaseDigest.await(3, TimeUnit.SECONDS)
+                sha256(file.readBytes())
+            },
+            elapsedRealtime = { 0L },
+            totalTimeoutMillis = 300_000L,
+        )
+        val coordinator = AppUpdateInstallCoordinator()
+        val runId = coordinator.start { id -> installer.cancelRun(id) }
+        assertNotNull(runId)
+        val activeRunToken = runId!!
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val future = executor.submit<PreparedAppUpdate> {
+                installer.downloadAndVerify(
+                    request = AppUpdateRequest.validate(
+                        apkUrl = validUrl,
+                        sha256 = sha256(payload),
+                        versionCode = 4,
+                        currentVersionCode = 3,
+                    ),
+                    runToken = activeRunToken,
+                )
+            }
+            assertTrue(
+                digestStarted.await(3, TimeUnit.SECONDS),
+            )
+
+            coordinator.cancelActive()
+            releaseDigest.countDown()
+
+            val thrown = assertThrows(Exception::class.java) {
+                future.get(3, TimeUnit.SECONDS)
+            }
+            var cause: Throwable = thrown
+            while (cause.cause != null) {
+                cause = cause.cause!!
+            }
+            assertTrue(cause is AppUpdateException)
+            assertEquals(
+                "UPDATE_CANCELLED",
+                (cause as AppUpdateException).code,
+            )
+            assertFalse(updateFile(activeRunToken).exists())
+            assertFalse(coordinator.isActive(activeRunToken))
+            val nextRun = coordinator.start {}
+            assertNotNull(nextRun)
+            coordinator.finish(nextRun!!)
+        } finally {
+            releaseDigest.countDown()
+            executor.shutdownNow()
+        }
     }
 
     private fun validRequest() = AppUpdateRequest.validate(

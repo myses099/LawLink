@@ -493,6 +493,49 @@ describe("Dialer App 更新检查", () => {
       },
     });
   });
+
+  it(
+    "无 AbortController 且 fetch 后 reader 永久挂起时整体超时",
+    async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("AbortController", undefined);
+      const cancel = vi.fn(async () => undefined);
+      const releaseLock = vi.fn();
+      const fetchImpl = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        redirected: false,
+        url: DIALER_UPDATE_MANIFEST_URL,
+        headers: new Headers(),
+        body: {
+          getReader: () => ({
+            read: vi.fn(() => new Promise(() => undefined)),
+            cancel,
+            releaseLock,
+          }),
+          cancel,
+        },
+        text: vi.fn(),
+      }));
+      const pending = checkForDialerUpdate({
+        fetchImpl: fetchImpl as typeof fetch,
+        readCurrentVersion: async () => ({
+          versionCode: 3,
+          versionName: "1.2",
+        }),
+        timeoutMillis: 50,
+      });
+      await vi.advanceTimersByTimeAsync(50);
+
+      await expect(pending).resolves.toMatchObject({
+        status: "unavailable",
+        diagnostic: {
+          code: "UPDATE_TIMEOUT",
+        },
+      });
+    },
+    500,
+  );
 });
 
 describe("Dialer App 更新提示卡", () => {

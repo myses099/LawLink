@@ -212,7 +212,7 @@ function isUint8Array(value) {
   );
 }
 
-async function readLimitedBytes(response) {
+async function readLimitedBytes(response, timeoutTask) {
   if (
     !response?.body ||
     typeof response.body.getReader !== "function"
@@ -228,8 +228,12 @@ async function readLimitedBytes(response) {
     while (true) {
       let result;
       try {
-        result = await reader.read();
-      } catch {
+        result = await Promise.race([
+          reader.read(),
+          timeoutTask,
+        ]);
+      } catch (error) {
+        if (error instanceof DialerUpdateError) throw error;
         invalid("UPDATE_NETWORK", "读取更新清单失败");
       }
       if (!result || typeof result !== "object") {
@@ -275,7 +279,7 @@ async function readLimitedBytes(response) {
   return bytes;
 }
 
-async function readManifestResponse(response) {
+async function readManifestResponse(response, timeoutTask) {
   if (
     response?.redirected !== false ||
     response?.url !== DIALER_UPDATE_MANIFEST_URL
@@ -290,7 +294,7 @@ async function readManifestResponse(response) {
     }
     invalid("UPDATE_HTTP", "更新清单 HTTP 响应失败");
   }
-  const bytes = await readLimitedBytes(response);
+  const bytes = await readLimitedBytes(response, timeoutTask);
   let text;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -313,6 +317,36 @@ async function readManifestResponse(response) {
   }
 }
 
+async function loadManifestOnce({
+  fetchImpl,
+  signal,
+  timeoutTask,
+}) {
+  let response;
+  try {
+    response = await Promise.race([
+      Promise.resolve().then(() =>
+        fetchImpl(DIALER_UPDATE_MANIFEST_URL, {
+          method: "GET",
+          credentials: "omit",
+          cache: "no-store",
+          redirect: "error",
+          headers: { Accept: "application/json" },
+          signal,
+        }),
+      ),
+      timeoutTask,
+    ]);
+  } catch (error) {
+    if (error instanceof DialerUpdateError) throw error;
+    if (error?.name === "AbortError") {
+      invalid("UPDATE_TIMEOUT", "更新检查超时");
+    }
+    invalid("UPDATE_NETWORK", "更新检查网络失败");
+  }
+  return readManifestResponse(response, timeoutTask);
+}
+
 async function fetchUpdateManifest({
   fetchImpl,
   timeoutMillis,
@@ -321,11 +355,9 @@ async function fetchUpdateManifest({
     typeof AbortController === "function"
       ? new AbortController()
       : null;
-  let timedOut = false;
   let timeoutHandle;
-  const timeoutTask = new Promise((_resolve, reject) => {
+  const timeoutTask = new Promise((_resolvePromise, reject) => {
     timeoutHandle = globalThis.setTimeout(() => {
-      timedOut = true;
       controller?.abort();
       reject(
         new DialerUpdateError(
@@ -336,40 +368,25 @@ async function fetchUpdateManifest({
     }, timeoutMillis);
   });
   try {
-    let response;
     try {
-      response = await Promise.race([
-        Promise.resolve().then(() =>
-          fetchImpl(DIALER_UPDATE_MANIFEST_URL, {
-            method: "GET",
-            credentials: "omit",
-            cache: "no-store",
-            redirect: "error",
-            headers: { Accept: "application/json" },
-            signal: controller?.signal,
-          }),
-        ),
+      return await Promise.race([
+        loadManifestOnce({
+          fetchImpl,
+          signal: controller?.signal,
+          timeoutTask,
+        }),
         timeoutTask,
       ]);
     } catch (error) {
       if (
-        timedOut ||
         error?.name === "AbortError" ||
         (error instanceof DialerUpdateError &&
           error.code === "UPDATE_TIMEOUT")
       ) {
         invalid("UPDATE_TIMEOUT", "更新检查超时");
       }
-      invalid("UPDATE_NETWORK", "更新检查网络失败");
-    }
-    try {
-      return await readManifestResponse(response);
-    } catch (error) {
-      if (timedOut) {
-        invalid("UPDATE_TIMEOUT", "读取更新清单超时");
-      }
       if (error instanceof DialerUpdateError) throw error;
-      invalid("UPDATE_NETWORK", "读取更新清单网络失败");
+      invalid("UPDATE_NETWORK", "更新检查网络失败");
     }
   } finally {
     globalThis.clearTimeout(timeoutHandle);

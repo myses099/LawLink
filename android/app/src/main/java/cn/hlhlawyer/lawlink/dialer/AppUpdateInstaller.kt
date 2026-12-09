@@ -122,8 +122,8 @@ internal data class PreparedAppUpdate(
     val runToken: Long,
     val file: File,
     val contentUri: Uri,
-    val expectedLength: Long,
-    val expectedSha256: String,
+    val verifiedLength: Long,
+    val verifiedSha256: String,
 )
 
 internal data class AppUpdateLaunchResult(
@@ -251,6 +251,8 @@ internal class AppUpdateInstaller(
     },
     private val fileProviderUriFactory: (Context, File) -> Uri =
         ::defaultFileProviderUri,
+    private val sha256Provider: (File) -> String =
+        ::defaultFileSha256,
     private val elapsedRealtime: () -> Long = {
         SystemClock.elapsedRealtime()
     },
@@ -424,7 +426,9 @@ internal class AppUpdateInstaller(
                 file = destination,
                 expectedSha256 = request.sha256,
                 expectedLength = contentLength,
+                hasher = sha256Provider,
             )
+            checkTransport()
             val prepared = PreparedAppUpdate(
                 runToken = runToken,
                 file = destination,
@@ -432,8 +436,8 @@ internal class AppUpdateInstaller(
                     context,
                     destination,
                 ),
-                expectedLength = contentLength,
-                expectedSha256 = request.sha256,
+                verifiedLength = contentLength,
+                verifiedSha256 = request.sha256,
             )
             completed = true
             return prepared
@@ -462,16 +466,21 @@ internal class AppUpdateInstaller(
         }
     }
 
-    fun isPreparedUpdateValid(
+    fun isPreparedMetadataCurrent(
         prepared: PreparedAppUpdate,
     ): Boolean {
         return runCatching {
-            verifyDownloadedFile(
-                file = prepared.file,
-                expectedSha256 = prepared.expectedSha256,
-                expectedLength = prepared.expectedLength,
-            )
-            true
+            val expectedFile = File(
+                updateDirectory(context),
+                updateFileName(prepared.runToken),
+            ).canonicalFile
+            val actualFile = prepared.file.canonicalFile
+            actualFile == expectedFile &&
+                actualFile.isFile &&
+                actualFile.length() == prepared.verifiedLength &&
+                APP_UPDATE_SHA256.matches(
+                    prepared.verifiedSha256,
+                )
         }.getOrDefault(false)
     }
 
@@ -491,17 +500,11 @@ internal class AppUpdateInstaller(
                 retryable = true,
             )
         }
-        if (!prepared.file.isFile) {
-            throw AppUpdateException(
-                "UPDATE_FILE_MISSING",
-                "更新包不存在",
-            )
-        }
-        if (prepared.file.length() != prepared.expectedLength) {
+        if (!isPreparedMetadataCurrent(prepared)) {
             discardPrepared(prepared)
             throw AppUpdateException(
-                "UPDATE_APK_LENGTH",
-                "更新包长度校验失败",
+                "UPDATE_FILE_MISSING",
+                "更新包不存在或元数据已变化",
             )
         }
         if (!isRunActive() || cancelled) {
@@ -656,6 +659,7 @@ internal class AppUpdateInstaller(
             file: File,
             expectedSha256: String,
             expectedLength: Long? = null,
+            hasher: (File) -> String = ::defaultFileSha256,
         ) {
             if (!file.isFile) {
                 throw AppUpdateException(
@@ -673,7 +677,7 @@ internal class AppUpdateInstaller(
                     "更新包长度校验失败",
                 )
             }
-            val actualSha256 = sha256(file)
+            val actualSha256 = hasher(file)
             if (
                 !MessageDigest.isEqual(
                     actualSha256.toByteArray(Charsets.US_ASCII),
@@ -685,21 +689,6 @@ internal class AppUpdateInstaller(
                     "UPDATE_HASH",
                     "更新包完整性校验失败",
                 )
-            }
-        }
-
-        private fun sha256(file: File): String {
-            val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    if (read > 0) digest.update(buffer, 0, read)
-                }
-            }
-            return digest.digest().joinToString("") {
-                String.format(Locale.US, "%02x", it.toInt() and 0xff)
             }
         }
 
@@ -736,4 +725,19 @@ private fun defaultFileProviderUri(
     file: File,
 ): Uri {
     return AppUpdateInstaller.fileProviderUri(context, file)
+}
+
+private fun defaultFileSha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (read > 0) digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") {
+        String.format(Locale.US, "%02x", it.toInt() and 0xff)
+    }
 }

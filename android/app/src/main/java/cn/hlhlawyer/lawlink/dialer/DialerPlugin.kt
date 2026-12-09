@@ -906,7 +906,7 @@ class DialerPlugin : Plugin() {
                     val claimed =
                         updateInstallCoordinator.claimLaunch(runToken) {
                             updateInstaller
-                                .isPreparedUpdateValid(prepared)
+                                .isPreparedMetadataCurrent(prepared)
                         }
                     if (!claimed) {
                         updateInstaller.discardPrepared(prepared)
