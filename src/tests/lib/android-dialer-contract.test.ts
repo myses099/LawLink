@@ -106,6 +106,7 @@ describe("Android 外呼终端工程契约", () => {
       "android.permission.CALL_PHONE",
       "android.permission.READ_PHONE_STATE",
       "android.permission.READ_CALL_LOG",
+      "android.permission.REQUEST_INSTALL_PACKAGES",
       "android.permission.POST_NOTIFICATIONS",
       "android.permission.USE_FULL_SCREEN_INTENT",
       "android.permission.SYSTEM_ALERT_WINDOW",

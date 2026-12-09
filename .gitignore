@@ -57,6 +57,9 @@ outputs/
 # Local test and browser artifacts are not release content
 output/
 
+# Local dialer release staging
+.release/
+
 # Generated service worker
 /public/sw.js
 /public/sw.js.map
