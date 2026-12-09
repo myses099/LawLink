@@ -378,4 +378,35 @@ describe("Dialer App 更新提示卡", () => {
     expect(elements.message.textContent).toContain("手动确认");
     expect(elements.message.textContent).not.toMatch(/已安装|安装完成/);
   });
+
+  it("未知源权限缺失时提示先到系统设置授权后重试", async () => {
+    const elements = updateElements();
+    const installUpdate = vi.fn(async () => ({
+      installerOpened: false,
+      openedSettings: true,
+      userConfirmationRequired: true,
+    }));
+    const controller = createDialerUpdateController({
+      elements,
+      check: async () => ({
+        status: "update",
+        currentVersion: { versionCode: 3, versionName: "1.2" },
+        manifest: validateDialerUpdateManifest(VALID_MANIFEST),
+        diagnostic: null,
+      }),
+      installUpdate,
+    });
+    await controller.refresh();
+
+    await expect(controller.installUpdate()).resolves.toBe(true);
+    expect(elements.card.hidden).toBe(false);
+    expect(elements.button.disabled).toBe(false);
+    expect(elements.message.textContent).toContain(
+      "允许安装未知应用",
+    );
+    expect(elements.message.textContent).toContain("重试");
+    expect(elements.message.textContent).not.toContain(
+      "已打开系统安装器",
+    );
+  });
 });

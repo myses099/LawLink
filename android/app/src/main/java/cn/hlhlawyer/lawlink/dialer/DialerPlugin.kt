@@ -654,6 +654,8 @@ internal fun revokeThenClearPairing(
 )
 class DialerPlugin : Plugin() {
     private val executor = Executors.newSingleThreadExecutor()
+    private val updateExecutor = Executors.newSingleThreadExecutor()
+    private val updateInstallRunning = AtomicBoolean(false)
 
     @PluginMethod
     fun pair(call: PluginCall) {
@@ -823,6 +825,108 @@ class DialerPlugin : Plugin() {
                 .put("versionCode", BuildConfig.VERSION_CODE)
                 .put("versionName", BuildConfig.VERSION_NAME),
         )
+    }
+
+    @PluginMethod
+    fun downloadAndInstallUpdate(call: PluginCall) {
+        val request = try {
+            AppUpdateRequest.fromPayload(
+                payload = call.data,
+                currentVersionCode = BuildConfig.VERSION_CODE,
+            )
+        } catch (error: AppUpdateException) {
+            rejectUpdate(call, error)
+            return
+        }
+        if (!updateInstallRunning.compareAndSet(false, true)) {
+            call.reject(
+                "更新包正在下载或校验",
+                "UPDATE_BUSY",
+                JSObject().put("retryable", true),
+            )
+            return
+        }
+
+        updateExecutor.execute {
+            val installer = AppUpdateInstaller(context)
+            if (installer.requiresUnknownSourcesPermission()) {
+                bridge.executeOnMainThread {
+                    try {
+                        call.resolve(
+                            updateResultData(
+                                installer.openUnknownSourcesSettings(),
+                            ),
+                        )
+                    } catch (error: Exception) {
+                        rejectUpdate(
+                            call,
+                            error as? AppUpdateException
+                                ?: AppUpdateException(
+                                    "UPDATE_SETTINGS_UNAVAILABLE",
+                                    "无法打开未知应用安装设置",
+                                    retryable = false,
+                                ),
+                        )
+                    } finally {
+                        updateInstallRunning.set(false)
+                    }
+                }
+                return@execute
+            }
+
+            try {
+                var lastPercent = -1
+                val prepared = installer.downloadAndVerify(
+                    request = request,
+                ) { progress ->
+                    if (
+                        progress.phase == "DOWNLOADING" &&
+                        progress.percent == lastPercent
+                    ) {
+                        return@downloadAndVerify
+                    }
+                    if (progress.phase == "DOWNLOADING") {
+                        lastPercent = progress.percent ?: lastPercent
+                    }
+                    notifyUpdateProgress(progress)
+                }
+                bridge.executeOnMainThread {
+                    try {
+                        notifyUpdateProgress(
+                            AppUpdateProgress("OPENING_INSTALLER"),
+                        )
+                        call.resolve(
+                            updateResultData(
+                                installer.launchInstaller(prepared),
+                            ),
+                        )
+                    } catch (error: Exception) {
+                        rejectUpdate(
+                            call,
+                            error as? AppUpdateException
+                                ?: AppUpdateException(
+                                    "UPDATE_INSTALLER_UNAVAILABLE",
+                                    "无法打开系统安装器",
+                                    retryable = false,
+                                ),
+                        )
+                    } finally {
+                        updateInstallRunning.set(false)
+                    }
+                }
+            } catch (error: Exception) {
+                updateInstallRunning.set(false)
+                rejectUpdate(
+                    call,
+                    error as? AppUpdateException
+                        ?: AppUpdateException(
+                            "UPDATE_FAILED",
+                            "App 更新失败",
+                            retryable = true,
+                        ),
+                )
+            }
+        }
     }
 
     @PluginMethod
@@ -1224,6 +1328,44 @@ class DialerPlugin : Plugin() {
             PackageManager.PERMISSION_GRANTED
     }
 
+    private fun notifyUpdateProgress(progress: AppUpdateProgress) {
+        val payload = JSObject()
+            .put("phase", progress.phase)
+        if (progress.percent == null) {
+            payload.put("percent", JSONObject.NULL)
+        } else {
+            payload.put("percent", progress.percent)
+        }
+        bridge.executeOnMainThread {
+            notifyListeners("updateProgress", payload)
+        }
+    }
+
+    private fun updateResultData(
+        result: AppUpdateLaunchResult,
+    ): JSObject {
+        return JSObject()
+            .put("installerOpened", result.installerOpened)
+            .put("openedSettings", result.openedSettings)
+            .put(
+                "userConfirmationRequired",
+                result.userConfirmationRequired,
+            )
+    }
+
+    private fun rejectUpdate(
+        call: PluginCall,
+        error: AppUpdateException,
+    ) {
+        call.reject(
+            error.message,
+            error.code,
+            JSObject()
+                .put("retryable", error.retryable)
+                .put("errorCode", error.code),
+        )
+    }
+
     private fun hasBackgroundDialPermission(): Boolean {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
             Settings.canDrawOverlays(context)
@@ -1263,6 +1405,7 @@ class DialerPlugin : Plugin() {
 
     override fun handleOnDestroy() {
         executor.shutdownNow()
+        updateExecutor.shutdownNow()
         super.handleOnDestroy()
     }
 }

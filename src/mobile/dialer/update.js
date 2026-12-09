@@ -402,12 +402,21 @@ export function createDialerUpdateController({
     elements.button.textContent = "正在下载并校验…";
     elements.message.textContent = "正在下载并校验更新包…";
     try {
-      await installUpdate(latestManifest, (progress) => {
-        elements.message.textContent = progressText(progress);
-      });
-      elements.message.textContent =
-        "已打开系统安装器，请手动确认安装。";
-      elements.button.textContent = "重新打开安装器";
+      const result = await installUpdate(
+        latestManifest,
+        (progress) => {
+          elements.message.textContent = progressText(progress);
+        },
+      );
+      if (result?.openedSettings) {
+        elements.message.textContent =
+          "请先在系统设置中允许安装未知应用，返回后点击“设置后重试”。";
+        elements.button.textContent = "设置后重试";
+      } else {
+        elements.message.textContent =
+          "已打开系统安装器，请手动确认安装。";
+        elements.button.textContent = "重新打开安装器";
+      }
       return true;
     } catch {
       elements.message.textContent =
