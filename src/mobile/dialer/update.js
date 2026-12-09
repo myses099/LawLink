@@ -24,7 +24,10 @@ const SAFE_DIAGNOSTICS = Object.freeze({
   UPDATE_HTTP: "更新下载服务暂不可用，稍后会自动重试。",
   UPDATE_REDIRECT:
     "更新服务返回了不允许的重定向，本次不更新 App。",
-  UPDATE_LENGTH: "更新清单超过安全大小限制，本次不更新 App。",
+  UPDATE_MANIFEST_LENGTH:
+    "更新清单超过安全大小限制，本次不更新 App。",
+  UPDATE_APK_LENGTH:
+    "更新包大小异常，当前版本保持不变，请稍后重试。",
   UPDATE_SCHEMA:
     "更新清单缺失或格式错误，本次不更新 App。",
   UPDATE_NETWORK:
@@ -244,7 +247,10 @@ async function readLimitedBytes(response) {
       if (totalBytes + value.byteLength > MAX_MANIFEST_BYTES) {
         cancelled = true;
         await reader.cancel("manifest-too-large").catch(() => undefined);
-        invalid("UPDATE_LENGTH", "更新清单超过安全大小限制");
+        invalid(
+          "UPDATE_MANIFEST_LENGTH",
+          "更新清单超过安全大小限制",
+        );
       }
       totalBytes += value.byteLength;
       chunks.push(value);
@@ -277,6 +283,11 @@ async function readManifestResponse(response) {
     invalid("UPDATE_REDIRECT", "更新清单响应发生重定向");
   }
   if (!response || response.ok !== true) {
+    try {
+      await response?.body?.cancel?.();
+    } catch {
+      // HTTP status remains the safe diagnostic for this response.
+    }
     invalid("UPDATE_HTTP", "更新清单 HTTP 响应失败");
   }
   const bytes = await readLimitedBytes(response);
@@ -311,25 +322,41 @@ async function fetchUpdateManifest({
       ? new AbortController()
       : null;
   let timedOut = false;
-  const timeout = globalThis.setTimeout(() => {
-    timedOut = true;
-    controller?.abort();
-  }, timeoutMillis);
+  let timeoutHandle;
+  const timeoutTask = new Promise((_resolve, reject) => {
+    timeoutHandle = globalThis.setTimeout(() => {
+      timedOut = true;
+      controller?.abort();
+      reject(
+        new DialerUpdateError(
+          "UPDATE_TIMEOUT",
+          "更新检查超时",
+        ),
+      );
+    }, timeoutMillis);
+  });
   try {
     let response;
     try {
-      response = await fetchImpl(DIALER_UPDATE_MANIFEST_URL, {
-        method: "GET",
-        credentials: "omit",
-        cache: "no-store",
-        redirect: "error",
-        headers: { Accept: "application/json" },
-        signal: controller?.signal,
-      });
+      response = await Promise.race([
+        Promise.resolve().then(() =>
+          fetchImpl(DIALER_UPDATE_MANIFEST_URL, {
+            method: "GET",
+            credentials: "omit",
+            cache: "no-store",
+            redirect: "error",
+            headers: { Accept: "application/json" },
+            signal: controller?.signal,
+          }),
+        ),
+        timeoutTask,
+      ]);
     } catch (error) {
       if (
         timedOut ||
-        error?.name === "AbortError"
+        error?.name === "AbortError" ||
+        (error instanceof DialerUpdateError &&
+          error.code === "UPDATE_TIMEOUT")
       ) {
         invalid("UPDATE_TIMEOUT", "更新检查超时");
       }
@@ -345,7 +372,7 @@ async function fetchUpdateManifest({
       invalid("UPDATE_NETWORK", "读取更新清单网络失败");
     }
   } finally {
-    globalThis.clearTimeout(timeout);
+    globalThis.clearTimeout(timeoutHandle);
   }
 }
 

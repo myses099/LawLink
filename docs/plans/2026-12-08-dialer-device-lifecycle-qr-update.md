@@ -863,15 +863,24 @@ Review adds these mandatory controls to Tasks 15 and 16:
   failure, release the lock in `finally`, and decode UTF-8 only after the byte
   limit is proven.
 - Preserve fixed transport codes such as `UPDATE_HTTP`, `UPDATE_REDIRECT`,
-  `UPDATE_LENGTH`, `UPDATE_SCHEMA`, `UPDATE_NETWORK`, `UPDATE_TIMEOUT`,
-  `UPDATE_TOTAL_TIMEOUT`, and `UPDATE_HASH`; the UI displays only mapped safe
-  diagnostics.
+  `UPDATE_MANIFEST_LENGTH`, `UPDATE_APK_LENGTH`, `UPDATE_SCHEMA`,
+  `UPDATE_NETWORK`, `UPDATE_TIMEOUT`, `UPDATE_TOTAL_TIMEOUT`, and
+  `UPDATE_HASH`; the UI displays only mapped safe diagnostics. A redirect
+  rejected by real fetch as an indistinguishable `TypeError` remains
+  `UPDATE_NETWORK`; `UPDATE_REDIRECT` is used only when `redirected` or the
+  response URL proves a redirect.
 - Android downloads have a five-minute total deadline in addition to connect
   and read timeouts. Every read checks cancellation and elapsed time, and all
   failure paths disconnect, close streams, delete temporary files, and release
   the single-update lock.
 - Plugin destruction cancels the active connection, cleans temporary files,
   releases the update lock, and shuts down its executors.
+- Every update run receives a monotonically increasing run token. The main
+  thread install callback atomically checks that the token is still active and
+  that the prepared APK still exists, matches its expected length, and passes
+  SHA256 verification. Cancelled or stale callbacks cannot launch an installer,
+  and stale files have token-specific names so old cleanup cannot delete a new
+  run's APK.
 - Background refresh never overwrites an in-flight download UI. Repeated
   updates use “重新下载并安装”; “重新打开安装器” is not shown unless a prepared
   URI is retained.

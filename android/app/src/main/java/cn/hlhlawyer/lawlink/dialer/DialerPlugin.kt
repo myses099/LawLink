@@ -842,11 +842,10 @@ class DialerPlugin : Plugin() {
             rejectUpdate(call, error)
             return
         }
-        if (
-            !updateInstallCoordinator.start {
-                updateInstaller.cancelActiveDownload()
-            }
-        ) {
+        val runToken = updateInstallCoordinator.start { token ->
+            updateInstaller.cancelRun(token)
+        }
+        if (runToken == null) {
             call.reject(
                 "更新包正在下载或校验",
                 "UPDATE_BUSY",
@@ -881,7 +880,7 @@ class DialerPlugin : Plugin() {
                                         ),
                                 )
                             } finally {
-                                updateInstallCoordinator.finish()
+                                updateInstallCoordinator.finish(runToken)
                             }
                         }
                         return@execute
@@ -890,6 +889,7 @@ class DialerPlugin : Plugin() {
                 var lastPercent = -1
                 val prepared = updateInstaller.downloadAndVerify(
                     request = request,
+                    runToken = runToken,
                 ) { progress ->
                     if (
                         progress.phase == "DOWNLOADING" &&
@@ -903,13 +903,38 @@ class DialerPlugin : Plugin() {
                     notifyUpdateProgress(progress)
                 }
                 bridge.executeOnMainThread {
+                    val claimed =
+                        updateInstallCoordinator.claimLaunch(runToken) {
+                            updateInstaller
+                                .isPreparedUpdateValid(prepared)
+                        }
+                    if (!claimed) {
+                        updateInstaller.discardPrepared(prepared)
+                        if (updateInstallCoordinator.isActive(runToken)) {
+                            updateInstallCoordinator.finish(runToken)
+                            rejectUpdate(
+                                call,
+                                AppUpdateException(
+                                    "UPDATE_FILE_MISSING",
+                                    "更新包已失效，请重新下载",
+                                    retryable = true,
+                                ),
+                            )
+                        }
+                        return@executeOnMainThread
+                    }
                     try {
                         notifyUpdateProgress(
                             AppUpdateProgress("OPENING_INSTALLER"),
                         )
                         call.resolve(
                             updateResultData(
-                                updateInstaller.launchInstaller(prepared),
+                                updateInstaller.launchInstaller(
+                                    prepared,
+                                ) {
+                                    updateInstallCoordinator
+                                        .isActive(runToken)
+                                },
                             ),
                         )
                     } catch (error: Exception) {
@@ -923,11 +948,11 @@ class DialerPlugin : Plugin() {
                                 ),
                         )
                     } finally {
-                        updateInstallCoordinator.finish()
+                        updateInstallCoordinator.finish(runToken)
                     }
                 }
                 } catch (error: Exception) {
-                    updateInstallCoordinator.finish()
+                    updateInstallCoordinator.finish(runToken)
                     rejectUpdate(
                         call,
                         error as? AppUpdateException
@@ -940,7 +965,7 @@ class DialerPlugin : Plugin() {
                 }
             }
         } catch (error: Exception) {
-            updateInstallCoordinator.finish()
+            updateInstallCoordinator.finish(runToken)
             rejectUpdate(
                 call,
                 AppUpdateException(

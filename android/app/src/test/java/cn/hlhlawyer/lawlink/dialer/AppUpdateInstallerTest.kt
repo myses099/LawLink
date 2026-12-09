@@ -10,6 +10,7 @@ import androidx.core.content.FileProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -93,7 +94,7 @@ class AppUpdateInstallerTest {
             )
         }
 
-        assertEquals("UPDATE_LENGTH", error.code)
+        assertEquals("UPDATE_APK_LENGTH", error.code)
         assertFalse(file.exists())
     }
 
@@ -115,7 +116,7 @@ class AppUpdateInstallerTest {
             .scheme("content")
             .authority("${context.packageName}.fileprovider")
             .appendPath("dialer_updates")
-            .appendPath("lawlink-dialer-latest.apk")
+            .appendPath("lawlink-dialer-update-0.apk")
             .build()
         val uri =
             if (File.separatorChar == '/') {
@@ -134,7 +135,7 @@ class AppUpdateInstallerTest {
             uri.authority,
         )
         assertEquals(
-            "/dialer_updates/lawlink-dialer-latest.apk",
+            "/dialer_updates/lawlink-dialer-update-0.apk",
             uri.path,
         )
         assertEquals(Intent.ACTION_VIEW, intent.action)
@@ -342,6 +343,11 @@ class AppUpdateInstallerTest {
             plugin.contains("AppUpdateRequest.fromPayload("),
         )
         assertTrue(
+            plugin.contains("updateInstallCoordinator.claimLaunch("),
+        )
+        assertTrue(plugin.contains("cancelRun("))
+        assertTrue(plugin.contains("isPreparedUpdateValid("))
+        assertTrue(
             plugin.contains(
                 "notifyListeners(\"updateProgress\", payload)",
             ),
@@ -406,6 +412,7 @@ class AppUpdateInstallerTest {
         val installer = AppUpdateInstaller(
             context = context,
             connectionFactory = { connection },
+            fileProviderUriFactory = ::testFileProviderUri,
             elapsedRealtime = { 0L },
             totalTimeoutMillis = 300_000L,
         )
@@ -450,6 +457,7 @@ class AppUpdateInstallerTest {
         val installer = AppUpdateInstaller(
             context = context,
             connectionFactory = { connection },
+            fileProviderUriFactory = ::testFileProviderUri,
             elapsedRealtime = { 0L },
             totalTimeoutMillis = 300_000L,
         )
@@ -468,20 +476,134 @@ class AppUpdateInstallerTest {
         val coordinator = AppUpdateInstallCoordinator()
         var cancelled = false
 
-        assertTrue(
-            coordinator.start {
-                cancelled = true
-            },
-        )
-        assertFalse(coordinator.start {})
+        val first = coordinator.start {
+            cancelled = true
+        }
+        assertNotNull(first)
+        assertNull(coordinator.start {})
 
         coordinator.cancelActive()
 
         assertTrue(cancelled)
         assertFalse(coordinator.isRunning)
-        assertTrue(coordinator.start {})
-        coordinator.finish()
+        val second = coordinator.start {}
+        assertNotNull(second)
+        coordinator.finish(second!!)
         assertFalse(coordinator.isRunning)
+    }
+
+    @Test
+    fun `下载完成但取消后主线程 claim 不启动并删除文件释放锁`() {
+        val payload = "valid-apk".toByteArray()
+        val expectedSha = sha256(payload)
+        val connection = FakeUpdateConnection(
+            contentLength = payload.size.toLong(),
+            input = ByteArrayInputStream(payload),
+        )
+        val installer = AppUpdateInstaller(
+            context = context,
+            connectionFactory = { connection },
+            fileProviderUriFactory = ::testFileProviderUri,
+            elapsedRealtime = { 0L },
+            totalTimeoutMillis = 300_000L,
+        )
+        val coordinator = AppUpdateInstallCoordinator()
+        val runId = coordinator.start { id ->
+            installer.cancelRun(id)
+        }
+        assertNotNull(runId)
+        val prepared = installer.downloadAndVerify(
+            request = AppUpdateRequest.validate(
+                apkUrl = validUrl,
+                sha256 = expectedSha,
+                versionCode = 4,
+                currentVersionCode = 3,
+            ),
+            runToken = runId!!,
+        )
+        assertTrue(prepared.file.isFile)
+
+        coordinator.cancelActive()
+
+        assertFalse(prepared.file.exists())
+        assertFalse(coordinator.isActive(runId))
+        var launched = false
+        val claimed = coordinator.claimLaunch(runId) {
+            installer.isPreparedUpdateValid(prepared)
+        }
+        if (claimed) launched = true
+        assertFalse(claimed)
+        assertFalse(launched)
+        val error = assertThrows(AppUpdateException::class.java) {
+            installer.launchInstaller(prepared) {
+                coordinator.isActive(runId)
+            }
+        }
+        assertEquals("UPDATE_CANCELLED", error.code)
+
+        val nextRun = coordinator.start {}
+        assertNotNull(nextRun)
+        coordinator.finish(nextRun!!)
+    }
+
+    @Test
+    fun `旧 run 的排队回调在新 run 启动后不能 claim`() {
+        val coordinator = AppUpdateInstallCoordinator()
+        val oldRun = coordinator.start {}
+        assertNotNull(oldRun)
+        coordinator.cancelActive()
+        val newRun = coordinator.start {}
+        assertNotNull(newRun)
+
+        var oldLaunch = false
+        val oldClaimed = coordinator.claimLaunch(oldRun!!) {
+            oldLaunch = true
+            true
+        }
+
+        assertFalse(oldClaimed)
+        assertFalse(oldLaunch)
+        assertTrue(coordinator.isActive(newRun!!))
+        assertTrue(coordinator.claimLaunch(newRun) { true })
+        coordinator.finish(newRun)
+        assertFalse(coordinator.isRunning)
+    }
+
+    @Test
+    fun `run 有效但文件被篡改时也可以拒绝 claim`() {
+        val payload = "valid-apk".toByteArray()
+        val connection = FakeUpdateConnection(
+            contentLength = payload.size.toLong(),
+            input = ByteArrayInputStream(payload),
+        )
+        val installer = AppUpdateInstaller(
+            context = context,
+            connectionFactory = { connection },
+            fileProviderUriFactory = ::testFileProviderUri,
+            elapsedRealtime = { 0L },
+            totalTimeoutMillis = 300_000L,
+        )
+        val coordinator = AppUpdateInstallCoordinator()
+        val runId = coordinator.start { id -> installer.cancelRun(id) }
+        assertNotNull(runId)
+        val prepared = installer.downloadAndVerify(
+            request = AppUpdateRequest.validate(
+                apkUrl = validUrl,
+                sha256 = sha256(payload),
+                versionCode = 4,
+                currentVersionCode = 3,
+            ),
+            runToken = runId!!,
+        )
+        prepared.file.writeBytes("tampered".toByteArray())
+
+        val claimed = coordinator.claimLaunch(runId) {
+            installer.isPreparedUpdateValid(prepared)
+        }
+
+        assertFalse(claimed)
+        assertFalse(prepared.file.exists())
+        coordinator.cancelActive()
     }
 
     private fun validRequest() = AppUpdateRequest.validate(
@@ -491,10 +613,31 @@ class AppUpdateInstallerTest {
         currentVersionCode = 3,
     )
 
-    private fun updateFile(): File {
+    private fun sha256(payload: ByteArray): String {
+        return MessageDigest.getInstance("SHA-256")
+            .digest(payload)
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    private fun testFileProviderUri(
+        context: Context,
+        file: File,
+    ): Uri {
+        if (File.separatorChar == '/') {
+            return AppUpdateInstaller.fileProviderUri(context, file)
+        }
+        return Uri.Builder()
+            .scheme("content")
+            .authority("${context.packageName}.fileprovider")
+            .appendPath("dialer_updates")
+            .appendPath(file.name)
+            .build()
+    }
+
+    private fun updateFile(runToken: Long = 0L): File {
         val directory = File(context.cacheDir, "updates")
         assertTrue(directory.exists() || directory.mkdirs())
-        return File(directory, "lawlink-dialer-latest.apk")
+        return File(directory, "lawlink-dialer-update-$runToken.apk")
     }
 
     private fun readMainFile(relativePath: String): String {

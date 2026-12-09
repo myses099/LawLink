@@ -70,6 +70,7 @@ function streamingResponse(
       headers: new Headers(headers),
       body: {
         getReader: () => reader,
+        cancel,
       },
       text: textSpy,
     },
@@ -190,6 +191,7 @@ describe("Dialer App 更新清单", () => {
 describe("Dialer App 更新检查", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it("使用固定清单地址发起不使用凭据的 GET 请求", async () => {
@@ -271,6 +273,7 @@ describe("Dialer App 更新检查", () => {
 
     expect(result.status).toBe("unavailable");
     expect(result.diagnostic?.code).toBe("UPDATE_HTTP");
+    expect(streamed.cancel).toHaveBeenCalledTimes(1);
     expect(streamed.textSpy).not.toHaveBeenCalled();
   });
 
@@ -295,7 +298,22 @@ describe("Dialer App 更新检查", () => {
     }
   });
 
-  it("无 Content-Length 的超限流被取消并返回 UPDATE_LENGTH", async () => {
+  it("真实 fetch 的 redirect TypeError 不虚构 UPDATE_REDIRECT", async () => {
+    const result = await checkForDialerUpdate({
+      fetchImpl: vi.fn(async () => {
+        throw new TypeError("Failed to fetch");
+      }) as typeof fetch,
+      readCurrentVersion: async () => ({
+        versionCode: 3,
+        versionName: "1.2",
+      }),
+    });
+
+    expect(result.status).toBe("unavailable");
+    expect(result.diagnostic?.code).toBe("UPDATE_NETWORK");
+  });
+
+  it("无 Content-Length 的清单超限流被取消并返回 UPDATE_MANIFEST_LENGTH", async () => {
     const streamed = streamingResponse(null, {
       chunks: [new Uint8Array(64 * 1024 + 1)],
     });
@@ -308,7 +326,7 @@ describe("Dialer App 更新检查", () => {
     });
 
     expect(result.status).toBe("unavailable");
-    expect(result.diagnostic?.code).toBe("UPDATE_LENGTH");
+    expect(result.diagnostic?.code).toBe("UPDATE_MANIFEST_LENGTH");
     expect(streamed.cancel).toHaveBeenCalledTimes(1);
     expect(streamed.releaseLock).toHaveBeenCalledTimes(1);
     expect(streamed.textSpy).not.toHaveBeenCalled();
@@ -429,6 +447,7 @@ describe("Dialer App 更新检查", () => {
           headers: new Headers(),
           body: {
             getReader: () => reader,
+            cancel,
           },
           text: vi.fn(),
         });
@@ -452,6 +471,27 @@ describe("Dialer App 更新检查", () => {
     });
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(releaseLock).toHaveBeenCalledTimes(1);
+  });
+
+  it("AbortController 缺失时用 Promise.race 超时失败关闭", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("AbortController", undefined);
+    const pending = checkForDialerUpdate({
+      fetchImpl: (() => new Promise(() => undefined)) as typeof fetch,
+      readCurrentVersion: async () => ({
+        versionCode: 3,
+        versionName: "1.2",
+      }),
+      timeoutMillis: 50,
+    });
+    await vi.advanceTimersByTimeAsync(50);
+
+    await expect(pending).resolves.toMatchObject({
+      status: "unavailable",
+      diagnostic: {
+        code: "UPDATE_TIMEOUT",
+      },
+    });
   });
 });
 
@@ -663,5 +703,33 @@ describe("Dialer App 更新提示卡", () => {
 
     rejectInstall(new Error("stop test"));
     await expect(installing).resolves.toBe(false);
+  });
+
+  it("APK 长度错误显示专用安全文案和错误码", async () => {
+    const elements = updateElements();
+    const controller = createDialerUpdateController({
+      elements,
+      check: async () => ({
+        status: "update",
+        currentVersion: { versionCode: 3, versionName: "1.2" },
+        manifest: validateDialerUpdateManifest(VALID_MANIFEST),
+        diagnostic: null,
+      }),
+      installUpdate: async () => {
+        throw Object.assign(new Error("internal length detail"), {
+          code: "UPDATE_APK_LENGTH",
+        });
+      },
+    });
+    await controller.refresh();
+
+    await expect(controller.installUpdate()).resolves.toBe(false);
+    expect(elements.message.textContent).toContain(
+      "UPDATE_APK_LENGTH",
+    );
+    expect(elements.message.textContent).toContain("更新包大小");
+    expect(elements.message.textContent).not.toContain(
+      "internal length detail",
+    );
   });
 });

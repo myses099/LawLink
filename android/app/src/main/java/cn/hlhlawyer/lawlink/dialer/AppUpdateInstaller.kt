@@ -22,7 +22,7 @@ import java.util.Locale
 internal const val APP_UPDATE_APK_URL =
     "https://lawlink.hlhlawyer.cn/downloads/" +
         "lawlink-dialer-latest.apk"
-private const val APP_UPDATE_FILE_NAME = "lawlink-dialer-latest.apk"
+private const val APP_UPDATE_FILE_PREFIX = "lawlink-dialer-update-"
 private const val APP_UPDATE_DIRECTORY = "updates"
 private const val APP_UPDATE_MIME =
     "application/vnd.android.package-archive"
@@ -32,6 +32,8 @@ private const val CONNECT_TIMEOUT_MILLIS = 15_000
 private const val READ_TIMEOUT_MILLIS = 30_000
 private const val UPDATE_TOTAL_TIMEOUT_MILLIS = 5L * 60L * 1_000L
 private val APP_UPDATE_SHA256 = Regex("^[0-9a-f]{64}$")
+private val APP_UPDATE_CACHE_NAME =
+    Regex("^lawlink-dialer-update-\\d+\\.apk$")
 
 internal data class AppUpdateRequest(
     val uri: URI,
@@ -117,8 +119,11 @@ internal data class AppUpdateProgress(
 )
 
 internal data class PreparedAppUpdate(
+    val runToken: Long,
     val file: File,
     val contentUri: Uri,
+    val expectedLength: Long,
+    val expectedSha256: String,
 )
 
 internal data class AppUpdateLaunchResult(
@@ -181,37 +186,62 @@ private class HttpAppUpdateConnection(
 
 internal class AppUpdateInstallCoordinator {
     private val lock = Any()
-    private var running = false
-    private var cancelAction: (() -> Unit)? = null
+    private var nextRunToken = 0L
+    private var runningRunToken: Long? = null
+    private var cancelAction: ((Long) -> Unit)? = null
 
-    fun start(action: () -> Unit): Boolean {
+    fun start(action: (Long) -> Unit): Long? {
         synchronized(lock) {
-            if (running) return false
+            if (runningRunToken != null) return null
+            val runToken = ++nextRunToken
+            runningRunToken = runToken
             cancelAction = action
-            running = true
+            return runToken
+        }
+    }
+
+    fun finish(runToken: Long): Boolean {
+        synchronized(lock) {
+            if (runningRunToken != runToken) return false
+            cancelAction = null
+            runningRunToken = null
             return true
         }
     }
 
-    fun finish() {
-        synchronized(lock) {
+    fun cancelActive(): Long? {
+        val cancelled = synchronized(lock) {
+            val runToken = runningRunToken
+            val current = cancelAction
             cancelAction = null
-            running = false
+            runningRunToken = null
+            runToken to current
+        }
+        val runToken = cancelled.first
+        val action = cancelled.second
+        if (runToken != null) {
+            runCatching { action?.invoke(runToken) }
+        }
+        return runToken
+    }
+
+    fun isActive(runToken: Long): Boolean {
+        return synchronized(lock) {
+            runningRunToken == runToken
         }
     }
 
-    fun cancelActive() {
-        val action = synchronized(lock) {
-            val current = cancelAction
-            cancelAction = null
-            running = false
-            current
+    fun claimLaunch(
+        runToken: Long,
+        validate: () -> Boolean,
+    ): Boolean {
+        return synchronized(lock) {
+            runningRunToken == runToken && validate()
         }
-        runCatching { action?.invoke() }
     }
 
     val isRunning: Boolean
-        get() = synchronized(lock) { running }
+        get() = synchronized(lock) { runningRunToken != null }
 }
 
 internal class AppUpdateInstaller(
@@ -219,6 +249,8 @@ internal class AppUpdateInstaller(
     private val connectionFactory: (URI) -> AppUpdateConnection = {
         HttpAppUpdateConnection(it)
     },
+    private val fileProviderUriFactory: (Context, File) -> Uri =
+        ::defaultFileProviderUri,
     private val elapsedRealtime: () -> Long = {
         SystemClock.elapsedRealtime()
     },
@@ -236,6 +268,9 @@ internal class AppUpdateInstaller(
 
     @Volatile
     private var activeDestination: File? = null
+
+    @Volatile
+    private var activeRunToken: Long? = null
 
     fun requiresUnknownSourcesPermission(): Boolean {
         val canInstall =
@@ -262,20 +297,38 @@ internal class AppUpdateInstaller(
         activeDestination?.delete()
     }
 
+    fun cancelRun(runToken: Long) {
+        if (activeRunToken == runToken) {
+            cancelActiveDownload()
+        }
+        runCatching {
+            File(
+                updateDirectory(context),
+                updateFileName(runToken),
+            ).delete()
+        }
+    }
+
     fun cleanupTemporaryFile() {
         runCatching {
-            File(updateDirectory(context), APP_UPDATE_FILE_NAME).delete()
+            updateDirectory(context)
+                .listFiles()
+                .orEmpty()
+                .filter { APP_UPDATE_CACHE_NAME.matches(it.name) }
+                .forEach(File::delete)
         }
     }
 
     fun downloadAndVerify(
         request: AppUpdateRequest,
+        runToken: Long = 0L,
         onProgress: (AppUpdateProgress) -> Unit = {},
     ): PreparedAppUpdate {
         val directory = updateDirectory(context)
-        val destination = File(directory, APP_UPDATE_FILE_NAME)
+        val destination = File(directory, updateFileName(runToken))
         destination.delete()
         cancelled = false
+        activeRunToken = runToken
         activeDestination = destination
         val startedAtMillis = elapsedRealtime()
         var connection: AppUpdateConnection? = null
@@ -325,14 +378,14 @@ internal class AppUpdateInstaller(
             val contentLength = connection.contentLength()
             if (contentLength <= 0L) {
                 throw AppUpdateException(
-                    "UPDATE_LENGTH",
+                    "UPDATE_APK_LENGTH",
                     "更新包 Content-Length 无效",
                     retryable = true,
                 )
             }
             if (contentLength > MAX_APK_BYTES) {
                 throw AppUpdateException(
-                    "UPDATE_LENGTH",
+                    "UPDATE_APK_LENGTH",
                     "更新包超过允许大小",
                 )
             }
@@ -373,8 +426,14 @@ internal class AppUpdateInstaller(
                 expectedLength = contentLength,
             )
             val prepared = PreparedAppUpdate(
+                runToken = runToken,
                 file = destination,
-                contentUri = fileProviderUri(context, destination),
+                contentUri = fileProviderUriFactory(
+                    context,
+                    destination,
+                ),
+                expectedLength = contentLength,
+                expectedSha256 = request.sha256,
             )
             completed = true
             return prepared
@@ -398,13 +457,61 @@ internal class AppUpdateInstaller(
             activeConnection = null
             runCatching { connection?.disconnect() }
             activeDestination = null
+            activeRunToken = null
             if (!completed) destination.delete()
         }
     }
 
+    fun isPreparedUpdateValid(
+        prepared: PreparedAppUpdate,
+    ): Boolean {
+        return runCatching {
+            verifyDownloadedFile(
+                file = prepared.file,
+                expectedSha256 = prepared.expectedSha256,
+                expectedLength = prepared.expectedLength,
+            )
+            true
+        }.getOrDefault(false)
+    }
+
+    fun discardPrepared(prepared: PreparedAppUpdate) {
+        prepared.file.delete()
+    }
+
     fun launchInstaller(
         prepared: PreparedAppUpdate,
+        isRunActive: () -> Boolean = { true },
     ): AppUpdateLaunchResult {
+        if (!isRunActive() || cancelled) {
+            discardPrepared(prepared)
+            throw AppUpdateException(
+                "UPDATE_CANCELLED",
+                "更新任务已取消",
+                retryable = true,
+            )
+        }
+        if (!prepared.file.isFile) {
+            throw AppUpdateException(
+                "UPDATE_FILE_MISSING",
+                "更新包不存在",
+            )
+        }
+        if (prepared.file.length() != prepared.expectedLength) {
+            discardPrepared(prepared)
+            throw AppUpdateException(
+                "UPDATE_APK_LENGTH",
+                "更新包长度校验失败",
+            )
+        }
+        if (!isRunActive() || cancelled) {
+            discardPrepared(prepared)
+            throw AppUpdateException(
+                "UPDATE_CANCELLED",
+                "更新任务已取消",
+                retryable = true,
+            )
+        }
         if (requiresUnknownSourcesPermission()) {
             return openUnknownSourcesSettings()
         }
@@ -468,7 +575,7 @@ internal class AppUpdateInstaller(
             val canonical = file.canonicalFile
             if (
                 canonical.parentFile != updateDirectory ||
-                canonical.name != APP_UPDATE_FILE_NAME
+                !APP_UPDATE_CACHE_NAME.matches(canonical.name)
             ) {
                 throw AppUpdateException(
                     "INVALID_UPDATE_PATH",
@@ -495,7 +602,7 @@ internal class AppUpdateInstaller(
             ) {
                 destination.delete()
                 throw AppUpdateException(
-                    "UPDATE_LENGTH",
+                    "UPDATE_APK_LENGTH",
                     "更新包长度无效",
                 )
             }
@@ -513,7 +620,7 @@ internal class AppUpdateInstaller(
                         copied += read
                         if (copied > declaredLength) {
                             throw AppUpdateException(
-                                "UPDATE_LENGTH",
+                                "UPDATE_APK_LENGTH",
                                 "更新包实际长度超过声明值",
                             )
                         }
@@ -524,7 +631,7 @@ internal class AppUpdateInstaller(
                 }
                 if (copied != declaredLength) {
                     throw AppUpdateException(
-                        "UPDATE_LENGTH",
+                        "UPDATE_APK_LENGTH",
                         "更新包实际长度与 Content-Length 不一致",
                     )
                 }
@@ -562,7 +669,7 @@ internal class AppUpdateInstaller(
             ) {
                 file.delete()
                 throw AppUpdateException(
-                    "UPDATE_LENGTH",
+                    "UPDATE_APK_LENGTH",
                     "更新包长度校验失败",
                 )
             }
@@ -617,5 +724,16 @@ internal class AppUpdateInstaller(
             }
             return directory
         }
+
+        private fun updateFileName(runToken: Long): String {
+            return "$APP_UPDATE_FILE_PREFIX$runToken.apk"
+        }
     }
+}
+
+private fun defaultFileProviderUri(
+    context: Context,
+    file: File,
+): Uri {
+    return AppUpdateInstaller.fileProviderUri(context, file)
 }
