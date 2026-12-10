@@ -113,8 +113,12 @@ describe("AI 外呼接入管理页", () => {
 
     expect(await screen.findByText("•••• 6333")).toBeVisible();
     expect(screen.queryByText("17798336333")).not.toBeInTheDocument();
+    const syncButton = screen.getByRole("button", {
+      name: "同步到客户公海",
+    });
+    await waitFor(() => expect(syncButton).toBeEnabled());
     fireEvent.click(
-      screen.getByRole("button", { name: "同步到客户公海" }),
+      syncButton,
     );
 
     await waitFor(() =>
