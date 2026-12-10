@@ -733,7 +733,7 @@ describe("CRM 客户跟进自动到期提醒扫描", () => {
       scheduler.match(/runCrmFollowUpReminderScan,/g),
     ).toHaveLength(2);
     expect(scheduler).toMatch(
-      /const scheduledJobCount\s*=\s*10\s*\+/,
+      /const scheduledJobCount\s*=\s*11\s*\+/,
     );
   });
 });
