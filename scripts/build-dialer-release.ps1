@@ -1679,7 +1679,7 @@ function Restore-KeystoreBackup {
         }
         $freshApkBytes = [IO.File]::ReadAllBytes($verification.apkPath)
         $restoredApkCopyPath = Join-Path $restoreOutputRoot (
-            "lawlink-dialer-restored-v4.apk"
+            "lawlink-dialer-restored-v5.apk"
         )
         try {
             Write-AtomicBytes `

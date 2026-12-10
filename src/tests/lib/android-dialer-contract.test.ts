@@ -1116,6 +1116,9 @@ describe("Android 外呼终端工程契约", () => {
     const releaseBuild = read("scripts/build-dialer-release.ps1");
     expect(releaseBuild).toContain("node_modules\\.bin\\cap.cmd");
     expect(releaseBuild).toContain("sync android");
+    expect(releaseBuild).toContain(
+      "lawlink-dialer-restored-v5.apk",
+    );
 
     for (const filename of ["app.js", "styles.css"]) {
       expect(
