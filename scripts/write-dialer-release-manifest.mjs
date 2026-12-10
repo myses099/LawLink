@@ -30,15 +30,15 @@ const repoRoot = path.resolve(
 
 export const DIALER_RELEASE_PACKAGE_NAME =
   "cn.hlhlawyer.lawlink.dialer";
-export const DIALER_RELEASE_VERSION_CODE = 4;
-export const DIALER_RELEASE_VERSION_NAME = "1.3";
+export const DIALER_RELEASE_VERSION_CODE = 5;
+export const DIALER_RELEASE_VERSION_NAME = "1.4";
 export const DIALER_RELEASE_MIN_SUPPORTED_VERSION_CODE = 4;
 export const DIALER_RELEASE_APK_URL =
   "https://lawlink.hlhlawyer.cn/downloads/lawlink-dialer-latest.apk";
 export const APK_INPUT_FILENAME = "app-release.apk";
-export const APK_IMMUTABLE_FILENAME = "lawlink-dialer-v4.apk";
+export const APK_IMMUTABLE_FILENAME = "lawlink-dialer-v5.apk";
 export const MANIFEST_IMMUTABLE_FILENAME =
-  "lawlink-dialer-v4.json";
+  "lawlink-dialer-v5.json";
 export const APK_LATEST_FILENAME =
   "lawlink-dialer-latest.apk";
 export const MANIFEST_LATEST_FILENAME =
@@ -49,14 +49,14 @@ export const RELEASE_CERT_SHA256_PATH = path.join(
   "release-cert-sha256.txt",
 );
 export const DEFAULT_RELEASE_NOTES =
-  "重要：旧 1.2 调试签名版不能覆盖安装。请先卸载旧版，再安装 1.3 正式签名版并重新扫码绑定。本版包含在线更新与拨号稳定性修复。";
+  "重要：旧 1.2 调试签名版不能覆盖安装。请先卸载旧版，再安装 1.4 正式签名版并重新扫码绑定。1.3 用户可在线更新；本版修复扫码绑定时相机预览白屏。";
 
 const RELEASE_NOTES_REQUIRED_TERMS = [
   "1.2",
   "调试签名",
   "卸载",
   "安装",
-  "1.3",
+  DIALER_RELEASE_VERSION_NAME,
   "正式签名",
   "重新扫码",
 ];
@@ -266,7 +266,7 @@ export function validateReleaseNotes(value) {
   ) {
     invalid(
       "INVALID_RELEASE_NOTES",
-      "releaseNotes 必须说明旧 1.2 调试签名需要卸载、安装 1.3 并重新扫码",
+      `releaseNotes 必须说明旧 1.2 调试签名需要卸载、安装 ${DIALER_RELEASE_VERSION_NAME} 并重新扫码`,
     );
   }
   return normalized;
@@ -290,10 +290,16 @@ export function validateDialerReleaseManifest(raw) {
     );
   }
   if (raw.versionCode !== DIALER_RELEASE_VERSION_CODE) {
-    invalid("INVALID_VERSION_CODE", "versionCode 必须为 4");
+    invalid(
+      "INVALID_VERSION_CODE",
+      `versionCode 必须为 ${DIALER_RELEASE_VERSION_CODE}`,
+    );
   }
   if (raw.versionName !== DIALER_RELEASE_VERSION_NAME) {
-    invalid("INVALID_VERSION_NAME", "versionName 必须为 1.3");
+    invalid(
+      "INVALID_VERSION_NAME",
+      `versionName 必须为 ${DIALER_RELEASE_VERSION_NAME}`,
+    );
   }
   if (
     typeof raw.apkUrl !== "string" ||

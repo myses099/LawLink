@@ -1239,9 +1239,9 @@ function Test-SignedReleaseApk {
     $badgingText = $badging.StdOut + $badging.StdErr
     if (
         $badging.ExitCode -ne 0 -or
-        $badgingText -notmatch "package: name='cn\.hlhlawyer\.lawlink\.dialer' versionCode='4' versionName='1\.3'"
+        $badgingText -notmatch "package: name='cn\.hlhlawyer\.lawlink\.dialer' versionCode='5' versionName='1\.4'"
     ) {
-        throw "Release APK metadata does not match App 1.3."
+        throw "Release APK metadata does not match App 1.4."
     }
     if ($badgingText -match "(?m)^application-debuggable$") {
         throw "Release APK is debuggable."

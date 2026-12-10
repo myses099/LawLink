@@ -41,15 +41,15 @@ const RELEASE_CERT_SHA256 = readFileSync(
   "utf8",
 ).trim();
 const VALID_BADGING = [
-  `package: name='${PACKAGE_NAME}' versionCode='4' versionName='1.3' compileSdkVersion='35' compileSdkVersionCodename='15'`,
+  `package: name='${PACKAGE_NAME}' versionCode='5' versionName='1.4' compileSdkVersion='35' compileSdkVersionCodename='15'`,
   "sdkVersion:'23'",
   "targetSdkVersion:'35'",
   "application-label:'LawLink 外呼'",
 ].join("\n");
 const VALID_METADATA = {
   packageName: PACKAGE_NAME,
-  versionCode: 4,
-  versionName: "1.3",
+  versionCode: 5,
+  versionName: "1.4",
   debuggable: false,
 };
 const VALID_SIGNER_OUTPUT = [
@@ -66,8 +66,8 @@ const VALID_SIGNATURE = {
   signerCount: 1,
 };
 const VALID_MANIFEST = {
-  versionCode: 4,
-  versionName: "1.3",
+  versionCode: 5,
+  versionName: "1.4",
   apkUrl: DIALER_RELEASE_APK_URL,
   sha256: VALID_SHA256,
   minSupportedVersionCode: 4,
@@ -98,20 +98,20 @@ afterEach(async () => {
 });
 
 describe("Dialer release manifest", () => {
-  it("固定 1.3 发布常量、正式 APK 地址与证书文件", () => {
-    expect(DIALER_RELEASE_VERSION_CODE).toBe(4);
-    expect(DIALER_RELEASE_VERSION_NAME).toBe("1.3");
+  it("固定 1.4 发布常量、正式 APK 地址与证书文件", () => {
+    expect(DIALER_RELEASE_VERSION_CODE).toBe(5);
+    expect(DIALER_RELEASE_VERSION_NAME).toBe("1.4");
     expect(DIALER_RELEASE_MIN_SUPPORTED_VERSION_CODE).toBe(4);
     expect(DIALER_RELEASE_APK_URL).toBe(
       "https://lawlink.hlhlawyer.cn/downloads/lawlink-dialer-latest.apk",
     );
     expect(APK_INPUT_FILENAME).toBe("app-release.apk");
-    expect(APK_IMMUTABLE_FILENAME).toBe("lawlink-dialer-v4.apk");
+    expect(APK_IMMUTABLE_FILENAME).toBe("lawlink-dialer-v5.apk");
     expect(APK_LATEST_FILENAME).toBe(
       "lawlink-dialer-latest.apk",
     );
     expect(MANIFEST_IMMUTABLE_FILENAME).toBe(
-      "lawlink-dialer-v4.json",
+      "lawlink-dialer-v5.json",
     );
     expect(MANIFEST_LATEST_FILENAME).toBe(
       "lawlink-dialer-latest.json",
@@ -183,11 +183,11 @@ describe("Dialer release manifest", () => {
     ],
     [
       "非整数 versionCode",
-      VALID_BADGING.replace("versionCode='4'", "versionCode='4x'"),
+      VALID_BADGING.replace("versionCode='5'", "versionCode='5x'"),
     ],
     [
       "缺失 versionName",
-      VALID_BADGING.replace("versionName='1.3'", ""),
+      VALID_BADGING.replace("versionName='1.4'", ""),
     ],
   ])("拒绝 malformed aapt 元数据：%s", (_label, badging) => {
     expect(() => parseAaptBadging(badging)).toThrow();
@@ -222,14 +222,14 @@ describe("Dialer release manifest", () => {
       "错误 versionCode",
       {
         filename: APK_INPUT_FILENAME,
-        metadata: { ...VALID_METADATA, versionCode: 3 },
+        metadata: { ...VALID_METADATA, versionCode: 4 },
       },
     ],
     [
       "错误 versionName",
       {
         filename: APK_INPUT_FILENAME,
-        metadata: { ...VALID_METADATA, versionName: "1.2" },
+        metadata: { ...VALID_METADATA, versionName: "1.3" },
       },
     ],
   ])("refuse non-release APK：%s", (_label, candidate) => {
@@ -279,7 +279,7 @@ describe("Dialer release manifest", () => {
     const sha256Value = sha256(apkBytes);
     const immutableDirectory = path.join(
       stagingRoot,
-      "v4",
+      "v5",
       sha256Value,
     );
     const immutableApkPath = path.join(
@@ -301,8 +301,8 @@ describe("Dialer release manifest", () => {
       MANIFEST_LATEST_FILENAME,
     );
     const expectedManifest = {
-      versionCode: 4,
-      versionName: "1.3",
+      versionCode: 5,
+      versionName: "1.4",
       apkUrl: DIALER_RELEASE_APK_URL,
       sha256: sha256Value,
       minSupportedVersionCode: 4,
@@ -485,7 +485,7 @@ describe("Dialer release manifest", () => {
     );
   });
 
-  it("默认 releaseNotes 明确要求卸载 1.2、安装 1.3 并重新绑定", () => {
+  it("默认 releaseNotes 明确要求卸载 1.2、安装 1.4 并重新绑定", () => {
     expect(validateReleaseNotes(DEFAULT_RELEASE_NOTES)).toBe(
       DEFAULT_RELEASE_NOTES,
     );
@@ -494,7 +494,7 @@ describe("Dialer release manifest", () => {
       "调试签名",
       "卸载",
       "安装",
-      "1.3",
+      "1.4",
       "正式签名",
       "重新扫码",
     ]) {
@@ -504,7 +504,7 @@ describe("Dialer release manifest", () => {
       "1.2",
       "卸载",
       "安装",
-      "1.3",
+      "1.4",
       "正式签名",
       "重新扫码",
     ]) {
@@ -515,7 +515,7 @@ describe("Dialer release manifest", () => {
       ).toThrow(/releaseNotes/);
     }
     expect(() =>
-      validateReleaseNotes("请直接覆盖安装 1.3。"),
+      validateReleaseNotes("请直接覆盖安装 1.4。"),
     ).toThrow(/releaseNotes/);
   });
 
@@ -551,8 +551,8 @@ describe("Dialer release manifest", () => {
       { publishedAt: "2026-12-09T09:15:00" },
     ],
     ["无效发布时间", { publishedAt: "not-a-date" }],
-    ["错误 versionCode", { versionCode: 5 }],
-    ["错误 versionName", { versionName: "1.4" }],
+    ["错误 versionCode", { versionCode: 4 }],
+    ["错误 versionName", { versionName: "1.3" }],
     ["错误最小兼容版本", { minSupportedVersionCode: 3 }],
     ["缺少迁移说明", { releaseNotes: "仅修复稳定性。" }],
   ])("拒绝 malformed manifest 字段：%s", (_label, patch) => {
