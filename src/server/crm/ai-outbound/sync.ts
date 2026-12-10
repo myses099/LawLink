@@ -40,6 +40,7 @@ type SyncDeps = {
   loadCandidates?: (
     settings: ResolvedAiOutboundSettings,
     maxPages?: number,
+    maxLeads?: number,
   ) => Promise<CandidateBundle>;
   findImportedRecordIds?: (ids: string[]) => Promise<Set<string>>;
   importLead?: (input: {
@@ -79,10 +80,12 @@ function assertConfigured(settings: ResolvedAiOutboundSettings) {
 async function loadCandidatesFromMcp(
   settings: ResolvedAiOutboundSettings,
   maxPages = 5,
+  maxLeads = 500,
 ): Promise<CandidateBundle> {
   return withAiOutboundMcpSession(settings, (session) =>
     collectAiOutboundLeads(session, {
       maxPages,
+      maxLeads,
       mapRecord: (input: {
         externalTaskId: string;
         externalTaskName: string;
@@ -118,7 +121,7 @@ export async function previewAiOutboundLeads(
   assertConfigured(settings);
   const bundle = await (
     deps.loadCandidates ?? loadCandidatesFromMcp
-  )(settings, input.maxPages);
+  )(settings, input.maxPages, normalizeLimit(input.limit));
   const leads = dedupeLeads(bundle.leads).slice(
     0,
     normalizeLimit(input.limit),
@@ -166,7 +169,7 @@ export async function syncAiOutboundLeads(
   assertConfigured(settings);
   const bundle = await (
     deps.loadCandidates ?? loadCandidatesFromMcp
-  )(settings, input.maxPages);
+  )(settings, input.maxPages, normalizeLimit(input.limit));
   const leads = dedupeLeads(bundle.leads).slice(
     0,
     normalizeLimit(input.limit),

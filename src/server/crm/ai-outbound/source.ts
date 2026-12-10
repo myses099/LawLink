@@ -189,8 +189,13 @@ export async function collectAiOutboundLeads(
       message?: string;
     };
     maxPages?: number;
+    maxLeads?: number;
   },
 ) {
+  const maxLeads = Math.max(
+    1,
+    Math.min(500, options.maxLeads ?? 500),
+  );
   const tasks = await discoverAiOutboundTasks(session);
   const mapped: AiOutboundLeadCandidate[] = [];
   const rejected: Array<{
@@ -202,10 +207,12 @@ export async function collectAiOutboundLeads(
   }> = [];
 
   for (const task of tasks) {
+    if (mapped.length >= maxLeads) break;
     const records = await listAiOutboundRecords(session, task.taskId, {
       maxPages: options.maxPages,
     });
     for (const record of records) {
+      if (mapped.length >= maxLeads) break;
       const quality = await getAiOutboundQuality(
         session,
         task.taskId,
