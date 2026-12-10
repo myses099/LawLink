@@ -243,10 +243,21 @@ async function importInTransaction(
     },
     select: { id: true },
   });
+  const legacyLeadMatches = await tx.salesLead.findMany({
+    where: {
+      closedAt: null,
+      contactPhone: {
+        in: individualPhoneAliases(input.lead.phone),
+      },
+      client: { deletedAt: null },
+    },
+    select: { clientId: true },
+  });
   const clientIds = [
     ...new Set([
       ...inventoryMatches.map((row) => row.clientId),
       ...legacyMatches.map((row) => row.id),
+      ...legacyLeadMatches.map((row) => row.clientId),
     ]),
   ];
   const clientId = clientIds.length === 1 ? clientIds[0] : null;
@@ -420,6 +431,21 @@ async function importInTransaction(
     salesLeadId,
     activityId,
   };
+}
+
+export async function importAiOutboundLeadInTransaction(
+  tx: Prisma.TransactionClient,
+  input: {
+    actorId: string;
+    lead: AiOutboundLeadCandidate;
+    now?: Date;
+  },
+) {
+  return importInTransaction(tx, {
+    actorId: input.actorId,
+    lead: input.lead,
+    now: input.now ?? new Date(),
+  });
 }
 
 async function markFailed(input: {
