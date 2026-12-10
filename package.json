@@ -34,6 +34,7 @@
     "@capacitor/android": "^7.6.11",
     "@capacitor/core": "^7.6.11",
     "@hookform/resolvers": "^7.0.12",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@napi-rs/canvas": "^0.1.100",
     "@prisma/client": "^5.22.0",
     "@radix-ui/react-avatar": "^1.1.11",
