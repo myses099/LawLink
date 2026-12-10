@@ -872,6 +872,7 @@ model Client {
   activities        ClientActivity[]
   dialPhoneNumbers  CrmPhoneNumber[]
   dialCommands      CrmDialCommand[]
+  aiOutboundRecords AiOutboundLeadRecord[]
   matterLinks       MatterClient[]
   matters           Matter[]
   deletedAt         DateTime?
@@ -955,6 +956,7 @@ model SalesLead {
   followUps               ClientFollowUp[]
   ownershipEvents         SalesLeadOwnershipEvent[]
   dialCommands            CrmDialCommand[]
+  aiOutboundRecords       AiOutboundLeadRecord[]
   intake                  Intake?
   createdAt               DateTime                @default(now())
   updatedAt               DateTime                @updatedAt
@@ -986,6 +988,7 @@ model ClientActivity {
   operationId    String?
   createdById    String
   createdBy      User                       @relation("ClientActivityCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  aiOutboundRecords AiOutboundLeadRecord[]
   createdAt      DateTime                   @default(now())
 
   @@index([salesLeadId, occurredAt])
@@ -1072,6 +1075,47 @@ model CrmOperationReceipt {
 
   @@unique([actorId, operationId])
   @@index([expiresAt])
+}
+
+enum AiOutboundLeadStatus {
+  PENDING
+  IMPORTED
+  SKIPPED
+  FAILED
+}
+
+model AiOutboundLeadRecord {
+  id               String                @id @default(cuid())
+  provider         String                @default("telrobot")
+  externalTaskId   String
+  externalRecordId String
+  externalTaskName String
+  phoneKey         String                @db.VarChar(64)
+  phoneLast4       String                @db.VarChar(4)
+  intentLevel      LeadIntentLevel
+  intentionTag     String
+  summary          String?
+  tags             String[]
+  callStartedAt    DateTime
+  callAnsweredAt   DateTime?
+  durationMs       Int
+  status           AiOutboundLeadStatus @default(PENDING)
+  clientId         String?
+  client           Client?               @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  salesLeadId      String?
+  salesLead        SalesLead?            @relation(fields: [salesLeadId], references: [id], onDelete: SetNull)
+  activityId       String?               @unique
+  activity         ClientActivity?       @relation(fields: [activityId], references: [id], onDelete: SetNull)
+  failureCode      String?
+  failureMessage   String?
+  importedAt       DateTime?
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+
+  @@unique([provider, externalRecordId])
+  @@index([status, createdAt])
+  @@index([externalTaskId, callStartedAt])
+  @@index([phoneKey])
 }
 
 // ============================================================
