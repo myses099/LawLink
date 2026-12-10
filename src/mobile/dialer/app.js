@@ -746,6 +746,10 @@ pairingScannerController = new PairingScannerController({
       renderPairingScanAvailability(lastDeviceStatus);
     },
     onCameraVisible(visible) {
+      document.documentElement.classList.toggle(
+        "barcode-scanner-active",
+        visible,
+      );
       document.body.classList.toggle(
         "barcode-scanner-active",
         visible,

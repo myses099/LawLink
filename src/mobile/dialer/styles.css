@@ -29,8 +29,13 @@ body {
   color: var(--ink);
 }
 
+html.barcode-scanner-active {
+  background: transparent !important;
+}
+
 body.barcode-scanner-active {
   visibility: hidden;
+  background: transparent !important;
 }
 
 body.barcode-scanner-active .pairing-scan-overlay {

@@ -1097,6 +1097,21 @@ describe("Android 外呼终端工程契约", () => {
     expect(stateMachine).not.toContain("GmsBarcodeScanning");
   });
 
+  it("扫码期间让 WebView 文档画布透明以露出原生相机预览", () => {
+    const mobileApp = read("src/mobile/dialer/app.js");
+    const mobileStyles = read("src/mobile/dialer/styles.css");
+
+    expect(mobileApp).toMatch(
+      /document\.documentElement\.classList\.toggle\(\s*"barcode-scanner-active",\s*visible,?\s*\)/s,
+    );
+    expect(mobileStyles).toMatch(
+      /html\.barcode-scanner-active\s*\{[^}]*background:\s*transparent\s*!important;/s,
+    );
+    expect(mobileStyles).toMatch(
+      /body\.barcode-scanner-active\s*\{[^}]*visibility:\s*hidden;[^}]*background:\s*transparent\s*!important;/s,
+    );
+  });
+
   it("Android 清单声明相机与本地 ML Kit，运行路径不调用 GMS scan", () => {
     // The upstream plugin still declares the Play Services code scanner
     // dependency for its unused ready-to-use API. This is a runtime-path
