@@ -1159,6 +1159,26 @@ function Invoke-CapturedProcess {
     }
 }
 
+function Sync-CapacitorWebAssets {
+    $capacitorCommand = Join-Path (
+        $repoRoot
+    ) "node_modules\.bin\cap.cmd"
+    if (-not (Test-Path -LiteralPath $capacitorCommand -PathType Leaf)) {
+        throw "Capacitor CLI is missing from node_modules."
+    }
+    Write-Output "Synchronizing Capacitor web assets."
+    $sync = Invoke-CapturedProcess `
+        -FileName $capacitorCommand `
+        -Arguments "sync android"
+    $syncOutput = $sync.StdOut + $sync.StdErr
+    if ($syncOutput.Trim()) {
+        Write-Output $syncOutput.TrimEnd()
+    }
+    if ($sync.ExitCode -ne 0) {
+        throw "Capacitor web asset synchronization failed."
+    }
+}
+
 function Get-LatestBuildToolsDirectory {
     $buildToolsRoot = Join-Path $AndroidSdkRoot "build-tools"
     $directory = Get-ChildItem -LiteralPath $buildToolsRoot -Directory |
@@ -1717,6 +1737,7 @@ switch ($Action) {
         if ($VerificationGradleTasks -notcontains "clean") {
             throw "Verification build must include clean."
         }
+        Sync-CapacitorWebAssets
         $localVolumeRoot = Get-LocalFixedVolumeRoot `
             -PreferredRoot "D:\"
         $buildRoot = New-EmptyAsciiDirectory `

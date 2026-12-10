@@ -1112,6 +1112,18 @@ describe("Android 外呼终端工程契约", () => {
     );
   });
 
+  it("发布构建先同步 Capacitor 网页资源并打入当前扫码修复", () => {
+    const releaseBuild = read("scripts/build-dialer-release.ps1");
+    expect(releaseBuild).toContain("node_modules\\.bin\\cap.cmd");
+    expect(releaseBuild).toContain("sync android");
+
+    for (const filename of ["app.js", "styles.css"]) {
+      expect(
+        read(`android/app/src/main/assets/public/${filename}`),
+      ).toBe(read(`src/mobile/dialer/${filename}`));
+    }
+  });
+
   it("Android 清单声明相机与本地 ML Kit，运行路径不调用 GMS scan", () => {
     // The upstream plugin still declares the Play Services code scanner
     // dependency for its unused ready-to-use API. This is a runtime-path
