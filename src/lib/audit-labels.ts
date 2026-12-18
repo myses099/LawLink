@@ -79,6 +79,7 @@ const words: Record<string, string> = {
   WECHAT: "微信", START: "开始", PAUSE: "暂停", RESUME: "恢复",
   END: "结束", DEVICE: "设备", PAIR: "配对",
   EQUIPMENT: "设备资产", CATEGORY: "类别", METADATA: "资料", UPDATED: "已更新",
+  LOSS: "丢失", RESOLVED: "已处理",
   ISSUE: "领用", REQUESTED: "已发起", REGISTERED: "已建档",
   SEEN: "实物已核实", DIFFERENCE: "差异", OFFBOARDING: "人员停用", REQUIRED: "待处理",
   OUTBOUND: "外呼", ATTACH: "关联", BLOCKED: "受阻", DATA: "数据", ERROR: "错误",

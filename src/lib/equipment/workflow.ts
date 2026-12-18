@@ -65,6 +65,7 @@ export const EQUIPMENT_VIEWS = {
   pending: "待交接",
   exceptions: "待核实",
   overdue: "逾期未还",
+  loss: "丢失待处理",
   offboarding: "人员停用待处理",
 } as const;
 export type EquipmentView = keyof typeof EQUIPMENT_VIEWS;
@@ -233,7 +234,7 @@ export const equipmentLossDecisionInput = z.object({
 });
 
 export const equipmentListInput = z.object({
-  view: z.enum(["all", "pending", "exceptions", "overdue", "offboarding"]).default("all"),
+  view: z.enum(["all", "pending", "exceptions", "overdue", "loss", "offboarding"]).default("all"),
   query: z.string().trim().max(100).optional(),
   page: z.number().int().min(1).max(1_000_000).default(1),
 });

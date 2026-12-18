@@ -7,12 +7,13 @@ import { requireSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/prisma";
 import {
   canManageEquipment, equipmentHref, type equipmentCategorySaveInput, type equipmentMetadataUpdate,
-  type equipmentLoanDecisionInput, type equipmentLoanRequestInput, type equipmentRegistration,
+  type equipmentLoanDecisionInput, type equipmentLoanRequestInput, type equipmentLossDecisionInput, type equipmentRegistration,
   type equipmentRequestCancelInput, type handoverRequest, type handoverDecision, type equipmentCheck,
 } from "@/lib/equipment/workflow";
 import {
   beginHandover, cancelEquipmentRequest, decideEquipmentRequest, decideHandover,
-  recordEquipmentCheck, registerEquipment, requestEquipmentLoan, saveEquipmentCategory, updateEquipmentMetadata,
+  recordEquipmentCheck, registerEquipment, requestEquipmentLoan, resolveEquipmentLossCase, saveEquipmentCategory,
+  updateEquipmentMetadata,
 } from "./workflow";
 
 function refreshEquipment(tag?: string) {
@@ -67,6 +68,17 @@ export async function withdrawEquipmentLoanRequest(input: z.input<typeof equipme
   revalidatePath("/assets/requests");
   revalidatePath("/assets/available");
   return { state: request.state };
+}
+
+export async function resolveEquipmentLoss(input: z.input<typeof equipmentLossDecisionInput>) {
+  const { user } = await requireSession("personal");
+  const loss = await resolveEquipmentLossCase(prisma, user.id, input);
+  const asset = await prisma.equipmentAsset.findUniqueOrThrow({
+    where: { id: loss.assetId }, select: { tag: true },
+  });
+  refreshEquipment(asset.tag);
+  revalidatePath("/assets/requests");
+  return { id: loss.id, status: loss.status };
 }
 
 export async function requestEquipmentHandover(input: z.input<typeof handoverRequest>) {

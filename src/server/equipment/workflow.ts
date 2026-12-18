@@ -3,7 +3,8 @@ import type { z } from "zod";
 import { ActionError } from "@/lib/action-error";
 import {
   dateOnly, equipmentCategorySaveInput, equipmentCheck, equipmentMetadataUpdate,
-  equipmentLoanDecisionInput, equipmentLoanRequestInput, equipmentRegistration,
+  equipmentLoanDecisionInput, equipmentLoanRequestInput, equipmentLossDecisionInput,
+  equipmentReferenceValueCents, equipmentRegistration,
   equipmentRequestCancelInput, equipmentToday, HANDOVER_LABELS, handoverDecision, handoverRequest,
   normalizeEquipmentCategoryName,
 } from "@/lib/equipment/workflow";
@@ -488,6 +489,7 @@ export async function recordEquipmentCheck(database: Database, userId: string, i
     if (!actor.manager && asset.holderId !== actor.id) throw new ActionError("只能报告本人正在保管的设备");
     if (data.kind !== "SEEN" && !data.note) throw new ActionError("请填写异常说明");
     if (data.kind === "MISSING" && asset.state === "MISSING") throw new ActionError("该设备已经记录为待查找");
+    const now = new Date();
     if (data.kind !== "SEEN") {
       const pending = await db.equipmentHandover.findFirst({ where: { assetId: asset.id, state: "PENDING" } });
       if (pending) {
@@ -500,17 +502,95 @@ export async function recordEquipmentCheck(database: Database, userId: string, i
           } });
         }
       }
+      const pendingRequest = await db.equipmentRequest.findFirst({
+        where: { assetId: asset.id, state: { in: ["PENDING", "APPROVED"] } },
+      });
+      if (pendingRequest) {
+        await db.equipmentRequest.update({ where: { id: pendingRequest.id }, data: {
+          state: "CANCELLED", decidedAt: now, decidedById: actor.id,
+          decisionNote: "设备实物有异常，借用申请已取消",
+        } });
+        await notifyRequestApplicant(db, pendingRequest, actor.id, asset, "设备实物有异常，借用申请已取消");
+      }
     }
     const result = await db.equipmentAsset.update({ where: { id: asset.id }, data: {
       version: { increment: 1 },
       state: data.kind === "MISSING" ? "MISSING" : data.kind === "SEEN" ? (asset.holderId ? "IN_USE" : "IN_STOCK") : asset.state,
       issueNote: data.kind === "SEEN" ? null : data.note,
-      lastCheckedAt: new Date(),
+      lastCheckedAt: now,
     } });
     await appendEvent(db, actor.id, asset.id, `CHECK_${data.kind}`, { note: data.note });
     if (data.kind === "MISSING") {
+      if (!await db.equipmentLossCase.findFirst({
+        where: { assetId: asset.id, status: "OPEN" }, select: { id: true },
+      })) {
+        await db.equipmentLossCase.create({ data: {
+          assetId: asset.id, reporterId: actor.id, description: data.note ?? "设备丢失",
+          snapshotPurchasePriceCents: asset.purchasePriceCents,
+          snapshotPurchaseDate: asset.purchaseDate,
+          snapshotWarrantyExpiresOn: asset.warrantyExpiresOn,
+          snapshotUsefulLifeMonths: asset.usefulLifeMonths,
+          snapshotResidualRateBps: asset.residualRateBps,
+          snapshotReferenceValueCents: equipmentReferenceValueCents({
+            purchasePriceCents: asset.purchasePriceCents,
+            purchaseDate: asset.purchaseDate,
+            usefulLifeMonths: asset.usefulLifeMonths,
+            residualRateBps: asset.residualRateBps,
+            asOf: now,
+          }),
+        } });
+      }
       await notifyEquipment(db, (await equipmentManagers(db)).map(user => user.id), actor.id, result, "有设备待查找");
+    } else if (data.kind === "SEEN") {
+      await db.equipmentLossCase.updateMany({
+        where: { assetId: asset.id, status: "OPEN" },
+        data: {
+          status: "CLOSED", resolution: "FOUND", resolutionNote: data.note || "设备已核对找回",
+          approvedById: actor.id, approvedAt: now, closedAt: now,
+        },
+      });
     }
     return result;
+  });
+}
+
+export async function resolveEquipmentLossCase(
+  database: Database, userId: string, input: z.input<typeof equipmentLossDecisionInput>,
+) {
+  const data = equipmentLossDecisionInput.parse(input);
+  return database.$transaction(async db => {
+    const actor = await equipmentActor(db, userId, true);
+    requireEquipmentManager(actor);
+    const reference = await db.equipmentLossCase.findUnique({
+      where: { id: data.caseId }, select: { assetId: true },
+    });
+    if (!reference) throw new ActionError("找不到这笔丢失事件");
+    const asset = await lockAsset(db, reference.assetId);
+    await db.$queryRaw`SELECT "id" FROM "EquipmentLossCase" WHERE "id" = ${data.caseId} FOR UPDATE`;
+    const loss = await db.equipmentLossCase.findUniqueOrThrow({ where: { id: data.caseId } });
+    if (loss.status !== "OPEN") throw new ActionError("这笔丢失事件已经处理");
+    if (asset.state !== "MISSING") throw new ActionError("设备当前不在待查找状态");
+    const now = new Date();
+    const updated = await db.equipmentLossCase.update({ where: { id: loss.id }, data: {
+      lossType: data.lossType,
+      lastSeenLocation: data.lastSeenLocation !== undefined ? (data.lastSeenLocation || null) : loss.lastSeenLocation,
+      resolution: data.resolution,
+      resolutionNote: data.resolutionNote,
+      compensationAmountCents: data.compensationAmountCents ?? null,
+      bookNetValueCents: data.bookNetValueCents ?? loss.bookNetValueCents,
+      status: "CLOSED", approvedById: actor.id, approvedAt: now, closedAt: now,
+    } });
+    await auditTx(db, {
+      userId: actor.id, action: "EQUIPMENT_LOSS_RESOLVED", targetType: "EquipmentAsset",
+      targetId: asset.id, detail: {
+        caseId: loss.id, resolution: data.resolution,
+        compensationAmountCents: data.compensationAmountCents ?? null,
+        bookNetValueCents: data.bookNetValueCents ?? loss.bookNetValueCents,
+      },
+    });
+    await notifyEquipment(
+      db, [loss.reporterId, asset.holderId], actor.id, asset, "设备丢失处理已结案",
+    );
+    return updated;
   });
 }

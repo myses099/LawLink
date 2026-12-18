@@ -10,11 +10,13 @@ import {
   recordEquipmentCheck,
   registerEquipment,
   requestEquipmentLoan,
+  resolveEquipmentLossCase,
   saveEquipmentCategory,
   updateEquipmentMetadata,
 } from "@/server/equipment/workflow";
 import { getEquipment, listEquipment } from "@/server/equipment/queries";
 import { recordEquipmentOffboardingRisk } from "@/server/equipment/offboarding";
+import { equipmentReferenceValueCents } from "@/lib/equipment/workflow";
 
 const databaseUrl = process.env.EQUIPMENT_TEST_DATABASE_URL;
 if (databaseUrl) {
@@ -325,6 +327,125 @@ describe.skipIf(!databaseUrl)("资产保管 · PostgreSQL", () => {
     await expect(beginHandover(db, manager, {
       assetId: fixed.id, version: fixed.version, kind: "ISSUE", recipientId: alice, dueOn: futureDate(),
     })).rejects.toThrow(/固定在用/);
+  });
+
+  it("报失自动保存采购快照，管理员处理决定后结案并写审计", async () => {
+    const asset = await registerEquipment(db, manager, {
+      ...registration(),
+      name: "项目手机",
+      purchaseDate: "2026-01-15",
+      purchasePriceCents: 300_000,
+      warrantyExpiresOn: "2027-01-15",
+      usefulLifeMonths: 24,
+      residualRateBps: 500,
+    });
+    const order = await beginHandover(db, manager, {
+      assetId: asset.id, version: asset.version, kind: "ISSUE", recipientId: alice,
+    });
+    await decideHandover(db, alice, { handoverId: order.id, outcome: "CONFIRMED", checked: true });
+    const held = await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } });
+    await recordEquipmentCheck(db, alice, {
+      assetId: asset.id, version: held.version, kind: "MISSING", note: "离开现场后发现遗失",
+    });
+    const loss = await db.equipmentLossCase.findFirstOrThrow({
+      where: { assetId: asset.id, status: "OPEN" },
+    });
+    expect(loss).toMatchObject({
+      snapshotPurchasePriceCents: 300_000,
+      snapshotUsefulLifeMonths: 24,
+      snapshotResidualRateBps: 500,
+    });
+    expect(loss.snapshotReferenceValueCents).toBe(equipmentReferenceValueCents({
+      purchasePriceCents: 300_000,
+      purchaseDate: "2026-01-15",
+      usefulLifeMonths: 24,
+      residualRateBps: 500,
+      asOf: new Date(),
+    }));
+    await expect(resolveEquipmentLossCase(db, alice, {
+      caseId: loss.id, lossType: "LOST", resolution: "WRITE_OFF",
+      resolutionNote: "员工不能处理",
+    })).rejects.toThrow(/资产管理权限/);
+    const resolved = await resolveEquipmentLossCase(db, manager, {
+      caseId: loss.id,
+      lossType: "LOST",
+      resolution: "COMPENSATION",
+      resolutionNote: "经核对设备无法找回，员工确认按协商金额处理",
+      compensationAmountCents: 50_000,
+      bookNetValueCents: 120_000,
+    });
+    expect(resolved).toMatchObject({
+      status: "CLOSED", resolution: "COMPENSATION",
+      compensationAmountCents: 50_000, bookNetValueCents: 120_000, approvedById: manager,
+    });
+    expect(resolved.closedAt).toBeTruthy();
+    expect(resolved.approvedAt).toBeTruthy();
+    expect(await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } })).toMatchObject({
+      state: "MISSING", holderId: alice,
+    });
+    expect(await db.auditLog.count({
+      where: { targetType: "EquipmentAsset", targetId: asset.id, action: "EQUIPMENT_LOSS_RESOLVED" },
+    })).toBe(1);
+  });
+
+  it("设备找回自动以 FOUND 结案，重复报失被拒绝且历史保留", async () => {
+    const asset = await registerEquipment(db, manager, {
+      ...registration(),
+      name: "找回测试手机",
+      purchaseDate: "2026-01-15",
+      purchasePriceCents: 200_000,
+    });
+    const order = await beginHandover(db, manager, {
+      assetId: asset.id, version: asset.version, kind: "ISSUE", recipientId: alice,
+    });
+    await decideHandover(db, alice, { handoverId: order.id, outcome: "CONFIRMED", checked: true });
+    const held = await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } });
+    await recordEquipmentCheck(db, alice, {
+      assetId: asset.id, version: held.version, kind: "MISSING", note: "暂时找不到",
+    });
+    const missing = await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } });
+    await expect(recordEquipmentCheck(db, alice, {
+      assetId: asset.id, version: missing.version, kind: "MISSING", note: "重复报失",
+    })).rejects.toThrow(/已经/);
+    await recordEquipmentCheck(db, manager, {
+      assetId: asset.id, version: missing.version, kind: "SEEN", note: "同事交回前台",
+    });
+    expect(await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } })).toMatchObject({
+      state: "IN_USE", holderId: alice, issueNote: null,
+    });
+    const cases = await db.equipmentLossCase.findMany({ where: { assetId: asset.id } });
+    expect(cases).toHaveLength(1);
+    expect(cases[0]).toMatchObject({
+      status: "CLOSED", resolution: "FOUND", approvedById: manager,
+    });
+    expect(cases[0].snapshotPurchasePriceCents).toBe(200_000);
+  });
+
+  it("固定设备位置对员工开放，序列号和采购信息只对管理员返回", async () => {
+    const fixed = await registerEquipment(db, manager, {
+      ...registration(),
+      name: "公共冰箱",
+      categoryId: "eqcat_fridge",
+      custodyMode: "FIXED",
+      responsibleUserId: manager,
+      department: "行政部",
+      serial: "FRIDGE-SECRET-001",
+      purchasePriceCents: 450_000,
+    });
+    const employeeView = await getEquipment(db, alice, fixed.tag);
+    expect(employeeView).toMatchObject({
+      name: "公共冰箱", custodyMode: "FIXED", location: "设备柜",
+      category: { id: "eqcat_fridge", name: "冰箱" },
+      responsibleUser: { id: manager },
+    });
+    expect(employeeView && "serial" in employeeView).toBe(false);
+    expect(employeeView && "purchasePriceCents" in employeeView).toBe(false);
+    const managerView = await getEquipment(db, manager, fixed.tag);
+    expect(managerView).toMatchObject({
+      serial: "FRIDGE-SECRET-001", purchasePriceCents: 450_000,
+    });
+    const privateAsset = await issued(bob);
+    expect(await getEquipment(db, alice, privateAsset.tag)).toBeNull();
   });
 
   it("待接收不改保管人，只有接收人核对后能签收且不得重复落账", async () => {
