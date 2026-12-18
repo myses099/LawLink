@@ -113,6 +113,15 @@ export const equipmentCategoryInput = z.object({
   sortOrder: z.number().int().min(0).max(9999).default(0),
 });
 
+export const equipmentCategorySaveInput = equipmentCategoryInput.extend({
+  id: id.optional(),
+  version: z.number().int().positive("类别版本无效").optional(),
+}).superRefine((data, ctx) => {
+  if (Boolean(data.id) !== Boolean(data.version)) {
+    ctx.addIssue({ code: "custom", path: ["version"], message: "修改类别时必须提供版本" });
+  }
+});
+
 export const equipmentRegistration = z.object({
   tag: equipmentTag,
   name: z.string().trim().min(1, "请填写设备名称").max(80, "设备名称最多八十字"),
@@ -140,6 +149,30 @@ export const equipmentRegistration = z.object({
   if (data.purchaseDate && data.warrantyExpiresOn && data.warrantyExpiresOn < data.purchaseDate) {
     ctx.addIssue({ code: "custom", path: ["warrantyExpiresOn"], message: "保修截止日期不能早于购置日期" });
   }
+});
+
+const nullableOptionalField = z.string().trim().max(100, "字段最多一百字").nullable().optional();
+const nullableCalendarDate = z.string().trim().refine(isCalendarDate, "日期无效").nullable().optional();
+
+export const equipmentMetadataUpdate = z.object({
+  ...versionedAsset,
+  name: z.string().trim().min(1, "请填写设备名称").max(80, "设备名称最多八十字").optional(),
+  categoryId: id.optional(),
+  custodyMode: equipmentCustodyModeSchema.optional(),
+  responsibleUserId: id.nullable().optional(),
+  department: nullableOptionalField,
+  model: nullableOptionalField,
+  serial: nullableOptionalField,
+  location: z.string().trim().min(1, "请填写设备的归还库位").max(100, "库位最多一百字").optional(),
+  accessories: z.array(z.string().trim().min(1).max(60, "每项配件最多六十字"))
+    .max(20, "最多登记二十项配件").optional(),
+  purchaseDate: nullableCalendarDate,
+  purchasePriceCents: optionalMoneyCents.nullable(),
+  supplier: nullableOptionalField,
+  purchaseReference: nullableOptionalField,
+  warrantyExpiresOn: nullableCalendarDate,
+  usefulLifeMonths: optionalUsefulLifeMonths.nullable(),
+  residualRateBps: optionalResidualRateBps.nullable(),
 });
 
 export const handoverRequest = z.discriminatedUnion("kind", [

@@ -15,6 +15,7 @@ CREATE TABLE "EquipmentCategoryOption" (
   "defaultCustodyMode" "EquipmentCustodyMode" NOT NULL,
   "active" BOOLEAN NOT NULL DEFAULT true,
   "sortOrder" INTEGER NOT NULL DEFAULT 0,
+  "version" INTEGER NOT NULL DEFAULT 1,
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updatedAt" TIMESTAMP(3) NOT NULL,
   CONSTRAINT "EquipmentCategoryOption_pkey" PRIMARY KEY ("id")

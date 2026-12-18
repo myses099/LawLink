@@ -7,6 +7,8 @@ import {
   decideHandover,
   recordEquipmentCheck,
   registerEquipment,
+  saveEquipmentCategory,
+  updateEquipmentMetadata,
 } from "@/server/equipment/workflow";
 import { getEquipment, listEquipment } from "@/server/equipment/queries";
 import { recordEquipmentOffboardingRisk } from "@/server/equipment/offboarding";
@@ -58,7 +60,7 @@ describe.skipIf(!databaseUrl)("资产保管 · PostgreSQL", () => {
 
   function registration() {
     return {
-      tag: `IT-${run}-${++seq}`, name: "工作手机", category: "PHONE" as const,
+      tag: `IT-${run}-${++seq}`, name: "工作手机", categoryId: "eqcat_phone", custodyMode: "ASSIGNED" as const,
       model: "测试型号", serial: "TEST-001", location: "设备柜",
       accessories: ["充电器", "数据线"], verified: true,
     };
@@ -80,6 +82,102 @@ describe.skipIf(!databaseUrl)("资产保管 · PostgreSQL", () => {
     expect(asset.state).toBe("IN_STOCK");
     await expect(registerEquipment(db, manager, { ...registration(), tag: asset.tag.toLowerCase() }))
       .rejects.toThrow(/已存在/);
+  });
+
+  it("登记设备保存保管方式、责任人和采购资料", async () => {
+    const fixed = await registerEquipment(db, manager, {
+      ...registration(),
+      name: "休息区咖啡机",
+      categoryId: "eqcat_coffee_machine",
+      custodyMode: "FIXED",
+      responsibleUserId: alice,
+      department: "行政部",
+      purchaseDate: "2026-01-15",
+      purchasePriceCents: 300_000,
+      supplier: "办公设备供应商",
+      purchaseReference: "PO-2026-001",
+      warrantyExpiresOn: "2027-01-15",
+      usefulLifeMonths: 24,
+      residualRateBps: 500,
+    });
+    expect(fixed).toMatchObject({
+      categoryId: "eqcat_coffee_machine",
+      custodyMode: "FIXED",
+      responsibleUserId: alice,
+      department: "行政部",
+      purchasePriceCents: 300_000,
+      residualRateBps: 500,
+    });
+    await expect(registerEquipment(db, manager, {
+      ...registration(),
+      custodyMode: "FIXED",
+    })).rejects.toMatchObject({ name: "ZodError" });
+  });
+
+  it("管理员维护类别，停用类别不能用于新登记", async () => {
+    const category = await saveEquipmentCategory(db, manager, {
+      groupName: `测试类别-${run}`,
+      name: `测试路由器-${run}`,
+      defaultCustodyMode: "LOAN",
+    });
+    expect(category.normalizedName).toBe(`测试路由器-${run}`.toLowerCase());
+    await expect(saveEquipmentCategory(db, outsider, {
+      groupName: "未授权", name: "未授权类别", defaultCustodyMode: "LOAN",
+    })).rejects.toThrow(/资产管理权限/);
+    await expect(saveEquipmentCategory(db, manager, {
+      groupName: "重复", name: `测试路由器-${run}`, defaultCustodyMode: "LOAN",
+    })).rejects.toThrow(/已存在/);
+    const disabled = await saveEquipmentCategory(db, manager, {
+      id: category.id,
+      version: category.version,
+      groupName: category.groupName,
+      name: category.name,
+      defaultCustodyMode: "FIXED",
+      active: false,
+      sortOrder: 50,
+    });
+    expect(disabled).toMatchObject({ active: false, defaultCustodyMode: "FIXED" });
+    await expect(registerEquipment(db, manager, {
+      ...registration(), categoryId: disabled.id, custodyMode: "FIXED", responsibleUserId: alice,
+    })).rejects.toThrow(/类别/);
+  });
+
+  it("管理员编辑设备资料和采购信息并记录审计，普通员工不能修改", async () => {
+    const asset = await registerEquipment(db, manager, registration());
+    const updated = await updateEquipmentMetadata(db, manager, {
+      assetId: asset.id,
+      version: asset.version,
+      location: "新设备柜",
+      purchaseDate: "2026-02-01",
+      purchasePriceCents: 199_900,
+      supplier: "通信供应商",
+      warrantyExpiresOn: "2027-02-01",
+      usefulLifeMonths: 24,
+      residualRateBps: 500,
+    });
+    expect(updated).toMatchObject({
+      location: "新设备柜",
+      purchasePriceCents: 199_900,
+      supplier: "通信供应商",
+      version: asset.version + 1,
+    });
+    expect(await db.auditLog.count({
+      where: { targetType: "EquipmentAsset", targetId: asset.id, action: "EQUIPMENT_METADATA_UPDATED" },
+    })).toBe(1);
+    await expect(updateEquipmentMetadata(db, alice, {
+      assetId: asset.id,
+      version: updated.version,
+      location: "越权修改",
+    })).rejects.toThrow(/资产管理权限/);
+  });
+
+  it("设备在用、待交接或有活动申请时不能直接修改保管方式", async () => {
+    const asset = await issued();
+    await expect(updateEquipmentMetadata(db, manager, {
+      assetId: asset.id,
+      version: asset.version,
+      custodyMode: "LOAN",
+    })).rejects.toThrow(/使用|交接|申请/);
   });
 
   it("待接收不改保管人，只有接收人核对后能签收且不得重复落账", async () => {

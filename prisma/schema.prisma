@@ -803,6 +803,7 @@ model EquipmentCategoryOption {
   defaultCustodyMode EquipmentCustodyMode
   active             Boolean               @default(true)
   sortOrder          Int                   @default(0)
+  version            Int                   @default(1)
   assets             EquipmentAsset[]
   createdAt          DateTime              @default(now())
   updatedAt          DateTime              @updatedAt

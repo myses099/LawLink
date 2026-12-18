@@ -2,8 +2,9 @@ import { Prisma, type EquipmentAsset, type EquipmentEventKind, type EquipmentHan
 import type { z } from "zod";
 import { ActionError } from "@/lib/action-error";
 import {
-  dateOnly, equipmentCheck, equipmentRegistration, equipmentToday,
-  HANDOVER_LABELS, handoverDecision, handoverRequest,
+  dateOnly, equipmentCategorySaveInput, equipmentCheck, equipmentMetadataUpdate,
+  equipmentRegistration, equipmentToday, HANDOVER_LABELS, handoverDecision, handoverRequest,
+  normalizeEquipmentCategoryName,
 } from "@/lib/equipment/workflow";
 import { auditTx } from "@/server/audit";
 import { equipmentActor, equipmentPerson, lockEquipmentRecipient, requireEquipmentManager, usableEquipmentAccount } from "./access";
@@ -40,9 +41,24 @@ export async function registerEquipment(database: Database, userId: string, inpu
     return await database.$transaction(async db => {
       const actor = await equipmentActor(db, userId, true);
       requireEquipmentManager(actor);
+      const category = await db.equipmentCategoryOption.findUnique({
+        where: { id: data.categoryId }, select: { active: true },
+      });
+      if (!category?.active) throw new ActionError("设备类别不存在或已停用，请重新选择");
+      const responsibleUserId = data.custodyMode === "FIXED" ? data.responsibleUserId! : null;
+      if (responsibleUserId) await lockEquipmentRecipient(db, responsibleUserId);
+      if (data.purchaseDate && dateOnly(data.purchaseDate) > equipmentToday()) {
+        throw new ActionError("购置日期不能晚于今天");
+      }
       const asset = await db.equipmentAsset.create({ data: {
-        tag: data.tag, name: data.name, category: data.category, location: data.location,
+        tag: data.tag, name: data.name, categoryId: data.categoryId, custodyMode: data.custodyMode,
+        responsibleUserId, department: data.department || null, location: data.location,
         model: data.model || null, serial: data.serial || null, accessories: data.accessories,
+        purchaseDate: data.purchaseDate ? dateOnly(data.purchaseDate) : null,
+        purchasePriceCents: data.purchasePriceCents ?? null, supplier: data.supplier || null,
+        purchaseReference: data.purchaseReference || null,
+        warrantyExpiresOn: data.warrantyExpiresOn ? dateOnly(data.warrantyExpiresOn) : null,
+        usefulLifeMonths: data.usefulLifeMonths ?? null, residualRateBps: data.residualRateBps ?? null,
         state: data.verified ? "IN_STOCK" : "UNVERIFIED",
         lastCheckedAt: data.verified ? new Date() : null,
       } });
@@ -56,6 +72,150 @@ export async function registerEquipment(database: Database, userId: string, inpu
     }
     throw error;
   }
+}
+
+export async function saveEquipmentCategory(
+  database: Database, userId: string, input: z.input<typeof equipmentCategorySaveInput>,
+) {
+  const data = equipmentCategorySaveInput.parse(input);
+  const normalizedName = normalizeEquipmentCategoryName(data.name);
+  if (!normalizedName) throw new ActionError("设备类别名称不能为空");
+  try {
+    return await database.$transaction(async db => {
+      const actor = await equipmentActor(db, userId, true);
+      requireEquipmentManager(actor);
+      const values = {
+        groupName: data.groupName, name: data.name, normalizedName,
+        defaultCustodyMode: data.defaultCustodyMode, active: data.active, sortOrder: data.sortOrder,
+      };
+      if (!data.id) {
+        const created = await db.equipmentCategoryOption.create({ data: values });
+        await auditTx(db, {
+          userId: actor.id, action: "EQUIPMENT_CATEGORY_SAVED", targetType: "EquipmentCategoryOption",
+          targetId: created.id, detail: { before: null, after: values },
+        });
+        return created;
+      }
+      const locked = await db.$queryRaw<{ id: string; version: number }[]>`
+        SELECT "id", "version" FROM "EquipmentCategoryOption"
+        WHERE "id" = ${data.id} FOR UPDATE`;
+      if (!locked.length) throw new ActionError("找不到这个设备类别");
+      if (locked[0].version !== data.version) throw new ActionError("设备类别已变化，请刷新后重试");
+      const before = await db.equipmentCategoryOption.findUniqueOrThrow({ where: { id: data.id } });
+      const updated = await db.equipmentCategoryOption.update({
+        where: { id: data.id }, data: { ...values, version: { increment: 1 } },
+      });
+      await auditTx(db, {
+        userId: actor.id, action: "EQUIPMENT_CATEGORY_SAVED", targetType: "EquipmentCategoryOption",
+        targetId: updated.id, detail: {
+          before: {
+            groupName: before.groupName, name: before.name,
+            defaultCustodyMode: before.defaultCustodyMode, active: before.active, sortOrder: before.sortOrder,
+          },
+          after: values,
+        },
+      });
+      return updated;
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      throw new ActionError("设备类别名称已存在，请换一个名称");
+    }
+    throw error;
+  }
+}
+
+export async function updateEquipmentMetadata(
+  database: Database, userId: string, input: z.input<typeof equipmentMetadataUpdate>,
+) {
+  const data = equipmentMetadataUpdate.parse(input);
+  return database.$transaction(async db => {
+    const actor = await equipmentActor(db, userId, true);
+    requireEquipmentManager(actor);
+    const asset = await lockAsset(db, data.assetId, data.version);
+
+    if (data.categoryId && data.categoryId !== asset.categoryId) {
+      const category = await db.equipmentCategoryOption.findUnique({
+        where: { id: data.categoryId }, select: { active: true },
+      });
+      if (!category?.active) throw new ActionError("设备类别不存在或已停用，请重新选择");
+    }
+
+    const nextMode = data.custodyMode ?? asset.custodyMode;
+    if (nextMode !== asset.custodyMode) {
+      if (asset.state !== "IN_STOCK" && asset.state !== "UNVERIFIED") {
+        throw new ActionError("设备正在使用或待查找，不能调整保管方式");
+      }
+      const [pendingHandover, activeRequest] = await Promise.all([
+        db.equipmentHandover.findFirst({ where: { assetId: asset.id, state: "PENDING" }, select: { id: true } }),
+        db.equipmentRequest.findFirst({
+          where: { assetId: asset.id, state: { in: ["PENDING", "APPROVED"] } }, select: { id: true },
+        }),
+      ]);
+      if (pendingHandover || activeRequest) {
+        throw new ActionError("设备有待交接或借用申请，暂不能调整保管方式");
+      }
+    }
+
+    const nextResponsibleUserId = nextMode === "FIXED"
+      ? (data.responsibleUserId !== undefined ? data.responsibleUserId : asset.responsibleUserId)
+      : null;
+    if (nextMode === "FIXED" && !nextResponsibleUserId) {
+      throw new ActionError("固定在用设备必须选择责任管理员");
+    }
+    if (nextMode === "FIXED" && nextResponsibleUserId) {
+      await lockEquipmentRecipient(db, nextResponsibleUserId);
+    }
+
+    const nextPurchaseDate = data.purchaseDate !== undefined
+      ? (data.purchaseDate ? dateOnly(data.purchaseDate) : null)
+      : asset.purchaseDate;
+    const nextWarranty = data.warrantyExpiresOn !== undefined
+      ? (data.warrantyExpiresOn ? dateOnly(data.warrantyExpiresOn) : null)
+      : asset.warrantyExpiresOn;
+    if (nextPurchaseDate && nextPurchaseDate > equipmentToday()) {
+      throw new ActionError("购置日期不能晚于今天");
+    }
+    if (nextPurchaseDate && nextWarranty && nextWarranty < nextPurchaseDate) {
+      throw new ActionError("保修截止日期不能早于购置日期");
+    }
+
+    const update: Prisma.EquipmentAssetUncheckedUpdateInput = {
+      categoryId: data.categoryId ?? asset.categoryId,
+      custodyMode: nextMode,
+      responsibleUserId: nextResponsibleUserId,
+      version: { increment: 1 },
+    };
+    if (data.name !== undefined) update.name = data.name;
+    if (data.model !== undefined) update.model = data.model || null;
+    if (data.serial !== undefined) update.serial = data.serial || null;
+    if (data.location !== undefined) update.location = data.location;
+    if (data.accessories !== undefined) update.accessories = data.accessories;
+    if (data.department !== undefined) update.department = data.department || null;
+    if (data.purchaseDate !== undefined) update.purchaseDate = nextPurchaseDate;
+    if (data.purchasePriceCents !== undefined) update.purchasePriceCents = data.purchasePriceCents;
+    if (data.supplier !== undefined) update.supplier = data.supplier || null;
+    if (data.purchaseReference !== undefined) update.purchaseReference = data.purchaseReference || null;
+    if (data.warrantyExpiresOn !== undefined) update.warrantyExpiresOn = nextWarranty;
+    if (data.usefulLifeMonths !== undefined) update.usefulLifeMonths = data.usefulLifeMonths;
+    if (data.residualRateBps !== undefined) update.residualRateBps = data.residualRateBps;
+
+    const updated = await db.equipmentAsset.update({ where: { id: asset.id }, data: update });
+    const snapshot = (row: EquipmentAsset) => ({
+      name: row.name, categoryId: row.categoryId, custodyMode: row.custodyMode,
+      model: row.model, serial: row.serial, location: row.location,
+      accessories: row.accessories, department: row.department, responsibleUserId: row.responsibleUserId,
+      purchaseDate: row.purchaseDate, purchasePriceCents: row.purchasePriceCents,
+      supplier: row.supplier, purchaseReference: row.purchaseReference,
+      warrantyExpiresOn: row.warrantyExpiresOn, usefulLifeMonths: row.usefulLifeMonths,
+      residualRateBps: row.residualRateBps,
+    });
+    await auditTx(db, {
+      userId: actor.id, action: "EQUIPMENT_METADATA_UPDATED", targetType: "EquipmentAsset",
+      targetId: asset.id, detail: { before: snapshot(asset), after: snapshot(updated) },
+    });
+    return updated;
+  });
 }
 
 export async function beginHandover(database: Database, userId: string, input: z.input<typeof handoverRequest>) {
