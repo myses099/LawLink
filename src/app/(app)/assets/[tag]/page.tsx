@@ -10,7 +10,8 @@ import {
   equipmentStateBadge, formatEquipmentMoney, formatEquipmentPercentFromBps,
 } from "@/lib/equipment/display";
 import {
-  EQUIPMENT_CUSTODY_MODES, EQUIPMENT_REQUEST_STATES, EVENT_LABELS, HANDOVER_LABELS, equipmentHref,
+  EQUIPMENT_CUSTODY_MODES, EQUIPMENT_LOSS_RESOLUTIONS, EQUIPMENT_LOSS_TYPES,
+  EQUIPMENT_REQUEST_STATES, EVENT_LABELS, HANDOVER_LABELS, equipmentHref,
   equipmentReferenceValueCents, equipmentToday,
 } from "@/lib/equipment/workflow";
 import { prisma } from "@/lib/prisma";
@@ -69,6 +70,7 @@ export default async function EquipmentDetailPage({
       id: category.id, groupName: category.groupName, name: category.name,
       defaultCustodyMode: category.defaultCustodyMode,
     }));
+  const latestClosedLoss = asset.lossHistory[0] ?? null;
 
   const fixed = asset.custodyMode === "FIXED";
   const holderSelf = asset.holderId === actor.id;
@@ -153,7 +155,7 @@ export default async function EquipmentDetailPage({
     </Panel>}
 
     {asset.openLossCase && <Panel title="丢失处理" icon={ClipboardCheck}
-      extra={<Tag tone="red">{asset.openLossCase.status === "OPEN" ? "待处理" : "已结案"}</Tag>}>
+      extra={<Tag tone="red">待处理</Tag>}>
       <div className="space-y-4">
         <dl className="grid grid-cols-2 gap-4">
           <Fact label="报失人">{asset.openLossCase.reporter.name}</Fact>
@@ -169,6 +171,25 @@ export default async function EquipmentDetailPage({
         </p>
         <LossResolutionForm caseId={asset.openLossCase.id} />
       </div>
+    </Panel>}
+
+    {!asset.openLossCase && latestClosedLoss && <Panel title="最近丢失处理记录" icon={ClipboardCheck}
+      extra={<Tag tone="teal">已结案</Tag>}>
+      <dl className="grid grid-cols-2 gap-4">
+        <Fact label="丢失类型">{EQUIPMENT_LOSS_TYPES[latestClosedLoss.lossType]}</Fact>
+        <Fact label="处理决定">{latestClosedLoss.resolution
+          ? EQUIPMENT_LOSS_RESOLUTIONS[latestClosedLoss.resolution] : "未记录"}</Fact>
+        <Fact label="最后确认地点">{latestClosedLoss.lastSeenLocation || "未登记"}</Fact>
+        <Fact label="处理人">{latestClosedLoss.approvedBy?.name ?? "未记录"}</Fact>
+        <Fact label="结案时间">{latestClosedLoss.closedAt
+          ? formatDateTime(latestClosedLoss.closedAt) : "未记录"}</Fact>
+        <Fact label="协商处理金额">{formatEquipmentMoney(latestClosedLoss.compensationAmountCents)}</Fact>
+        <Fact label="财务账面净值">{formatEquipmentMoney(latestClosedLoss.bookNetValueCents)}</Fact>
+        <Fact label="报失时参考价值">{formatEquipmentMoney(latestClosedLoss.snapshotReferenceValueCents)}</Fact>
+      </dl>
+      <p className="mt-4 whitespace-pre-wrap break-words text-sm">
+        {latestClosedLoss.resolutionNote || "未填写调查与处理说明"}
+      </p>
     </Panel>}
 
     {hasActiveRequest && <Panel title="借用申请" icon={ClipboardCheck}>

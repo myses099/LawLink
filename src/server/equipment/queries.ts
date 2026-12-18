@@ -39,12 +39,24 @@ function byViewer(actor: { id: string; manager: boolean }): Prisma.EquipmentAsse
   ] };
 }
 
+function availableLoanScope(): Prisma.EquipmentAssetWhereInput {
+  return {
+    custodyMode: "LOAN", state: "IN_STOCK", issueNote: null,
+    handovers: { none: { state: "PENDING" } },
+    requests: { none: { state: { in: ["PENDING", "APPROVED"] } } },
+  };
+}
+
 function readableByViewer(actor: { id: string; manager: boolean }): Prisma.EquipmentAssetWhereInput {
   if (actor.manager) return {};
   return { OR: [
     { holderId: actor.id },
     { handovers: { some: { state: "PENDING", toUserId: actor.id } } },
     { custodyMode: "FIXED" },
+    availableLoanScope(),
+    { requests: { some: {
+      requesterId: actor.id, state: { in: ["PENDING", "APPROVED"] },
+    } } },
   ] };
 }
 
@@ -118,7 +130,7 @@ export async function getEquipment(db: Prisma.TransactionClient, id: string, val
         orderBy: { createdAt: "desc" }, select: activeRequestSelection,
       },
       lossCases: {
-        where: { status: "OPEN" }, orderBy: { createdAt: "desc" }, take: 1, select: lossCaseSelect,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 10, select: lossCaseSelect,
       },
       events: {
         where: actor.manager ? undefined : { OR: [
@@ -142,6 +154,7 @@ export async function getEquipment(db: Prisma.TransactionClient, id: string, val
   } = asset;
   const pending = handovers[0] ?? null;
   const visibleRequests = actor.manager ? requests : requests.filter(request => request.requesterId === actor.id);
+  const openLossCase = lossCases.find(loss => loss.status === "OPEN") ?? null;
   const canPickRecipient = !pending && !requests.length && !asset.issueNote && asset.custodyMode !== "FIXED" &&
     ((actor.manager && asset.state === "IN_STOCK") || (asset.holderId === actor.id && asset.state === "IN_USE"));
   const recipients = canPickRecipient ? await db.user.findMany({
@@ -159,19 +172,18 @@ export async function getEquipment(db: Prisma.TransactionClient, id: string, val
   if (actor.manager) {
     return {
       ...shared, serial, purchaseDate, purchasePriceCents, supplier, purchaseReference,
-      warrantyExpiresOn, usefulLifeMonths, residualRateBps, openLossCase: lossCases[0] ?? null,
+      warrantyExpiresOn, usefulLifeMonths, residualRateBps, openLossCase,
+      lossHistory: lossCases.filter(loss => loss.status === "CLOSED"),
     };
   }
-  return { ...shared, openLossCase: null };
+  return { ...shared, openLossCase: null, lossHistory: [] };
 }
 
 export async function listAvailableEquipment(db: Prisma.TransactionClient, id: string, query = "") {
   const actor = await equipmentActor(db, id);
   const q = query.trim().slice(0, 100);
   const where: Prisma.EquipmentAssetWhereInput = {
-    custodyMode: "LOAN", state: "IN_STOCK", issueNote: null,
-    handovers: { none: { state: "PENDING" } },
-    requests: { none: { state: { in: ["PENDING", "APPROVED"] } } },
+    ...availableLoanScope(),
     ...(q ? { OR: [
       { tag: { contains: q, mode: "insensitive" } },
       { name: { contains: q, mode: "insensitive" } },

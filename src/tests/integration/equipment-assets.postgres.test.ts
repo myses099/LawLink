@@ -14,7 +14,7 @@ import {
   saveEquipmentCategory,
   updateEquipmentMetadata,
 } from "@/server/equipment/workflow";
-import { getEquipment, listEquipment } from "@/server/equipment/queries";
+import { getEquipment, listAvailableEquipment, listEquipment } from "@/server/equipment/queries";
 import { recordEquipmentOffboardingRisk } from "@/server/equipment/offboarding";
 import { equipmentReferenceValueCents } from "@/lib/equipment/workflow";
 
@@ -200,10 +200,15 @@ describe.skipIf(!databaseUrl)("资产保管 · PostgreSQL", () => {
 
   it("员工借用申请经批准并由本人签收后才变更保管人，归还后释放设备", async () => {
     const asset = await loanAsset();
+    expect((await listAvailableEquipment(db, alice)).items.map(item => item.id)).toContain(asset.id);
+    expect(await getEquipment(db, alice, asset.tag)).not.toBeNull();
+    expect(await getEquipment(db, bob, asset.tag)).not.toBeNull();
     const request = await requestEquipmentLoan(db, alice, {
       assetId: asset.id, version: asset.version, purpose: "外出演示网络", dueOn: futureDate(),
     });
     expect(request.state).toBe("PENDING");
+    expect((await getEquipment(db, alice, asset.tag))?.activeRequest?.id).toBe(request.id);
+    expect(await getEquipment(db, bob, asset.tag)).toBeNull();
     expect(await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } })).toMatchObject({
       state: "IN_STOCK", holderId: null,
     });
@@ -226,6 +231,7 @@ describe.skipIf(!databaseUrl)("资产保管 · PostgreSQL", () => {
     expect(await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } })).toMatchObject({
       state: "IN_USE", holderId: alice,
     });
+    expect(await getEquipment(db, bob, asset.tag)).toBeNull();
     expect(await db.equipmentRequest.findUniqueOrThrow({ where: { id: request.id } })).toMatchObject({
       state: "COMPLETED", handoverId: pending.id,
     });
@@ -239,6 +245,7 @@ describe.skipIf(!databaseUrl)("资产保管 · PostgreSQL", () => {
     expect(await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } })).toMatchObject({
       state: "IN_STOCK", holderId: null, dueOn: null,
     });
+    expect((await getEquipment(db, bob, asset.tag))?.id).toBe(asset.id);
   });
 
   it("同一临时设备只能有一笔活动借用申请，已有待交接时也不能申请", async () => {
@@ -386,6 +393,11 @@ describe.skipIf(!databaseUrl)("资产保管 · PostgreSQL", () => {
     expect(await db.auditLog.count({
       where: { targetType: "EquipmentAsset", targetId: asset.id, action: "EQUIPMENT_LOSS_RESOLVED" },
     })).toBe(1);
+    expect((await getEquipment(db, manager, asset.tag))?.lossHistory[0]).toMatchObject({
+      id: loss.id, status: "CLOSED", resolution: "COMPENSATION",
+      compensationAmountCents: 50_000, bookNetValueCents: 120_000,
+    });
+    expect((await getEquipment(db, alice, asset.tag))?.lossHistory).toEqual([]);
   });
 
   it("设备找回自动以 FOUND 结案，重复报失被拒绝且历史保留", async () => {
