@@ -1,11 +1,15 @@
 "use client";
 
 import { useState, useTransition, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { userFacingActionErrorMessage } from "@/lib/action-error";
-import { checkEquipment, handleEquipmentHandover, requestEquipmentHandover } from "@/server/equipment/actions";
+import { EQUIPMENT_LOSS_RESOLUTIONS, EQUIPMENT_LOSS_TYPES } from "@/lib/equipment/workflow";
+import {
+  checkEquipment, handleEquipmentHandover, requestEquipmentHandover, resolveEquipmentLoss,
+} from "@/server/equipment/actions";
 import { EquipmentFeedback, EquipmentField, equipmentSelectClass } from "../_components/fields";
 
 function useEquipmentSubmit(fallback: string) {
@@ -28,9 +32,9 @@ function useEquipmentSubmit(fallback: string) {
 type Versioned = { assetId: string; version: number };
 
 export function RequestHandoverForm({
-  assetId, version, issue, transfer, returnDevice, recovery, recipients, today,
+  assetId, version, issue, transfer, returnDevice, recovery, recipients, today, loan,
 }: Versioned & {
-  issue: boolean; transfer: boolean; returnDevice: boolean; recovery: boolean;
+  issue: boolean; transfer: boolean; returnDevice: boolean; recovery: boolean; loan: boolean;
   recipients: { id: string; name: string }[]; today: string;
 }) {
   const [kind, setKind] = useState<"ISSUE" | "TRANSFER" | "RETURN">(issue ? "ISSUE" : returnDevice ? "RETURN" : "TRANSFER");
@@ -63,13 +67,15 @@ export function RequestHandoverForm({
             {recipients.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
           </select>
         </EquipmentField>
-        <EquipmentField id="equipment-due" label="预计归还（选填）">
-          <Input id="equipment-due" name="due" type="date" min={today} className="h-11" />
+        <EquipmentField id="equipment-due" label={kind === "ISSUE" && loan ? "预计归还（临时借用必填）" : "预计归还（选填）"}>
+          <Input id="equipment-due" name="due" type="date" min={today} required={kind === "ISSUE" && loan}
+            className="h-11" />
         </EquipmentField>
       </div>
     )}
     <p className="text-sm text-muted-foreground">
       {kind === "RETURN" ? "请将设备和整套配件交到归还库位，行政验收通过后才解除原保管关系。" :
+        kind === "ISSUE" && loan ? "临时借用须约定归还日期。申请人核对设备和配件后自行签收。" :
         `接收人核对设备和配件后自行签收。${kind === "TRANSFER" ? "不填归还日期会沿用原日期。" : ""}`}
     </p>
     <EquipmentFeedback error={error} />
@@ -155,5 +161,70 @@ export function EquipmentCheckForm({
     </>}
     <EquipmentFeedback error={error} />
     <Button type="submit" variant="outline" disabled={pending} className="min-h-11">{pending ? "正在提交…" : label}</Button>
+  </form>;
+}
+
+export function LossResolutionForm({ caseId }: { caseId: string }) {
+  const router = useRouter();
+  const [resolution, setResolution] = useState("");
+  const { run, error, pending } = useEquipmentSubmit("丢失处理保存失败，请刷新后重试。");
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    const text = (key: string) => String(values.get(key) ?? "").trim();
+    const money = (key: string) => {
+      const value = text(key);
+      return value ? Math.round(Number(value) * 100) : undefined;
+    };
+    run(async () => {
+      await resolveEquipmentLoss({
+        caseId, lossType: text("lossType") as "LOST" | "STOLEN" | "OTHER",
+        lastSeenLocation: text("lastSeenLocation") || undefined,
+        resolution: text("resolution") as Exclude<keyof typeof EQUIPMENT_LOSS_RESOLUTIONS, "FOUND">,
+        resolutionNote: text("resolutionNote"),
+        compensationAmountCents: money("compensationAmount"),
+        bookNetValueCents: money("bookNetValue"),
+      });
+      router.refresh();
+    });
+  }
+
+  return <form onSubmit={submit} className="space-y-4">
+    <div className="grid gap-4 sm:grid-cols-2">
+      <EquipmentField id="loss-type" label="丢失类型">
+        <select id="loss-type" name="lossType" className={equipmentSelectClass}>
+          {Object.entries(EQUIPMENT_LOSS_TYPES).map(([key, label]) =>
+            <option key={key} value={key}>{label}</option>)}
+        </select>
+      </EquipmentField>
+      <EquipmentField id="loss-last-seen" label="最后确认地点（选填）">
+        <Input id="loss-last-seen" name="lastSeenLocation" maxLength={100} className="h-11" />
+      </EquipmentField>
+      <EquipmentField id="loss-resolution" label="处理决定">
+        <select id="loss-resolution" name="resolution" required value={resolution}
+          onChange={event => setResolution(event.target.value)} className={equipmentSelectClass}>
+          <option value="" disabled>请选择处理决定</option>
+          {Object.entries(EQUIPMENT_LOSS_RESOLUTIONS).filter(([key]) => key !== "FOUND").map(([key, label]) =>
+            <option key={key} value={key}>{label}</option>)}
+        </select>
+      </EquipmentField>
+      <EquipmentField id="loss-book-net" label="财务账面净值（元，选填）">
+        <Input id="loss-book-net" name="bookNetValue" type="number" min="0" step="0.01"
+          inputMode="decimal" className="h-11" />
+      </EquipmentField>
+      {resolution === "COMPENSATION" && <EquipmentField id="loss-compensation" label="协商处理金额（元）">
+        <Input id="loss-compensation" name="compensationAmount" type="number" min="0" step="0.01"
+          inputMode="decimal" required className="h-11" />
+      </EquipmentField>}
+    </div>
+    <EquipmentField id="loss-note" label="调查与处理说明">
+      <Textarea id="loss-note" name="resolutionNote" required maxLength={1000} rows={3}
+        placeholder="说明核对、保修、保险、责任认定或协商经过。系统不会自动从工资扣款。" />
+    </EquipmentField>
+    <EquipmentFeedback error={error} />
+    <Button type="submit" disabled={pending} className="min-h-11">
+      {pending ? "正在保存…" : "保存处理决定并结案"}
+    </Button>
   </form>;
 }

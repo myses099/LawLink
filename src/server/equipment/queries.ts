@@ -25,7 +25,7 @@ const lossCaseSelect = {
   reporter: { select: person }, approvedBy: { select: { id: true, name: true } },
 } satisfies Prisma.EquipmentLossCaseSelect;
 const assetSummary = {
-  id: true, tag: true, name: true, category: { select: category }, custodyMode: true,
+  id: true, tag: true, name: true, categoryId: true, category: { select: category }, custodyMode: true,
   state: true, holderId: true, holder: { select: person }, dueOn: true, issueNote: true,
   location: true, lastCheckedAt: true, department: true,
   responsibleUserId: true, responsibleUser: { select: person },
