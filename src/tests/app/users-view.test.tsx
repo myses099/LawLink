@@ -72,6 +72,7 @@ import {
   updateUserRole,
 } from "@/server/users/actions";
 import { UsersView } from "@/app/(admin)/admin/users/_components/users-view";
+import { ADMINISTRATIVE_ROLE_ID } from "@/lib/roles/catalog";
 
 type Users = React.ComponentProps<typeof UsersView>["users"];
 
@@ -245,5 +246,38 @@ describe("用户管理岗位分配", () => {
     expect(
       Array.from(roleSelect!.options).map((option) => option.textContent),
     ).toContain("谈案助理");
+  });
+
+  it("内置行政岗位在用户新增和调整时都可以选择", async () => {
+    render(
+      <UsersView
+        users={users}
+        currentUserId="admin"
+        customRoles={[]}
+        builtinNames={{ [ADMINISTRATIVE_ROLE_ID]: "行政" }}
+      />,
+    );
+
+    const lawyerRow = screen.getByText("律师乙").closest("tr");
+    expect(lawyerRow).not.toBeNull();
+    const rowSelect = within(lawyerRow!).getByRole("combobox");
+    expect(
+      Array.from(rowSelect.querySelectorAll("option")).some(
+        (option) =>
+          option.value === ADMINISTRATIVE_ROLE_ID &&
+          option.textContent === "行政",
+      ),
+    ).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "新增用户" }));
+    const sheet = await screen.findByRole("dialog");
+    const createRoleSelect = within(sheet)
+      .getAllByRole("combobox")
+      .find((select) =>
+        Array.from((select as HTMLSelectElement).options).some(
+          (option) => option.value === ADMINISTRATIVE_ROLE_ID,
+        ),
+      );
+    expect(createRoleSelect).toBeDefined();
   });
 });

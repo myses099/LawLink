@@ -59,6 +59,7 @@ describe("自定义角色的默认拒绝与权限范围", () => {
   });
   it("行政开放日常事务，不隐式开放财务、下载、审批或系统权限", () => {
     expect(hasCustomPermission(admin, "announcements.manage")).toBe(true);
+    expect(hasCustomPermission(admin, "equipment.manage")).toBe(true);
     expect(hasCustomPermission(admin, "firm-files.manage")).toBe(true);
     expect(hasCustomPermission(admin, "finance.write")).toBe(false);
     expect(hasCustomPermission(admin, "documents.download")).toBe(false);
@@ -192,6 +193,10 @@ describe("角色配置输入与显示", () => {
     expect(copyBuiltinGrants(ADMINISTRATIVE_ROLE_ID)).toEqual(
       ADMINISTRATIVE_GRANTS,
     );
+    expect(ADMINISTRATIVE_GRANTS).toContainEqual({
+      permissionKey: "equipment.manage",
+      scope: "ALL",
+    });
   });
   it("显示真实自定义名称", () => expect(roleDisplayName(admin)).toBe("行政"));
 });

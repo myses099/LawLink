@@ -50,6 +50,7 @@ import { IdentityDocumentFields, type IdentityDocumentDraft } from "@/components
 import { identityDocumentInputSchema } from "@/lib/identity-documents";
 import { userRoleLabel } from "@/lib/enums";
 import {
+  ADMINISTRATIVE_ROLE_ID,
   roleChangeClearsManagerAuthorization,
   supportsManagerAuthorization,
 } from "@/lib/roles/catalog";
@@ -62,6 +63,10 @@ type CustomRoleOption = { id: string; name: string; active: boolean };
 type AssignableUserRole = Exclude<UserRole, "CUSTOM">;
 const assignment = (value: string) => ROLES.includes(value as AssignableUserRole) ? { role: value as AssignableUserRole, roleDefinitionId: null } : { role: "CUSTOM" as const, roleDefinitionId: value };
 const ROLES: AssignableUserRole[] = ["PRINCIPAL_LAWYER", "INDEPENDENT_LAWYER", "LAWYER", "ASSISTANT", "FINANCE", "CLIENT_ADVISOR", "CASE_CONSULTANT"];
+const ASSIGNABLE_ROLE_IDS = [...ROLES, ADMINISTRATIVE_ROLE_ID] as const;
+function assignableRoleLabel(value: string, builtinNames: Record<string, string>) {
+  return builtinNames[value] ?? (value === ADMINISTRATIVE_ROLE_ID ? "行政" : userRoleLabel[value as UserRole]);
+}
 
 const createSchema = z.object({
   name: z.string().min(1).max(40),
@@ -202,7 +207,7 @@ function UserRow({
       roleAssignment.role,
       user.managerAuthorized === true,
     );
-    const target = customRoles.find(r => r.id === value)?.name ?? builtinNames[value] ?? userRoleLabel[value as UserRole];
+    const target = customRoles.find(r => r.id === value)?.name ?? assignableRoleLabel(value, builtinNames);
     if (!(await confirmDialog({ title: `调整 ${user.name} 的岗位？`, description: `将从「${user.roleName ?? userRoleLabel[user.role]}」改为「${target}」。${clearsManagerAuthorization ? "本次调整将同时清除业务管理权。" : ""}该账号需重新登录。`, confirmText: "调整" }))) return;
     startTransition(async () => {
       try {
@@ -338,12 +343,12 @@ function UserRow({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {ROLES.map((r) => (
+              {ASSIGNABLE_ROLE_IDS.map((r) => (
                 <SelectItem key={r} value={r}>
-                  {builtinNames[r] ?? userRoleLabel[r]}
+                  {assignableRoleLabel(r, builtinNames)}
                 </SelectItem>
               ))}
-              {customRoles.filter(r => r.active || r.id === user.roleDefinitionId).map(r => <SelectItem key={r.id} value={r.id} disabled={!r.active}>{r.name}{!r.active ? "（已停用）" : ""}</SelectItem>)}
+              {customRoles.filter(r => r.id !== ADMINISTRATIVE_ROLE_ID && (r.active || r.id === user.roleDefinitionId)).map(r => <SelectItem key={r.id} value={r.id} disabled={!r.active}>{r.name}{!r.active ? "（已停用）" : ""}</SelectItem>)}
             </SelectContent>
           </Select>
         )}
@@ -564,12 +569,12 @@ function CreateUserSheet({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {ROLES.map((r) => (
+                  {ASSIGNABLE_ROLE_IDS.map((r) => (
                     <SelectItem key={r} value={r}>
-                      {builtinNames[r] ?? userRoleLabel[r]}
+                      {assignableRoleLabel(r, builtinNames)}
                     </SelectItem>
                   ))}
-                  {customRoles.filter(r => r.active).map(r => <SelectItem key={r.id} value={r.id}>{r.name}</SelectItem>)}
+                  {customRoles.filter(r => r.id !== ADMINISTRATIVE_ROLE_ID && r.active).map(r => <SelectItem key={r.id} value={r.id}>{r.name}</SelectItem>)}
                 </SelectContent>
               </Select>
             </SheetField>

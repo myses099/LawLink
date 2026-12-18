@@ -119,6 +119,7 @@ export type BuiltinRolePresentation = { id: string; name: string; description: s
 export const isBuiltinRole = (id: string) => BUILTIN_ROLES.some(role => role.id === id);
 export const ADMINISTRATIVE_GRANTS: RoleGrant[] = [
   { permissionKey: "announcements.manage", scope: "ALL" }, { permissionKey: "firm-files.manage", scope: "ALL" },
+  { permissionKey: "equipment.manage", scope: "ALL" },
   { permissionKey: "express.manage", scope: "OWN" }, { permissionKey: "contacts.manage", scope: "OWN" },
   { permissionKey: "seals.request", scope: "OWN" },
 ];
