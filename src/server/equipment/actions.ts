@@ -7,11 +7,12 @@ import { requireSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/prisma";
 import {
   canManageEquipment, equipmentHref, type equipmentCategorySaveInput, type equipmentMetadataUpdate,
-  type equipmentRegistration, type handoverRequest, type handoverDecision, type equipmentCheck,
+  type equipmentLoanDecisionInput, type equipmentLoanRequestInput, type equipmentRegistration,
+  type equipmentRequestCancelInput, type handoverRequest, type handoverDecision, type equipmentCheck,
 } from "@/lib/equipment/workflow";
 import {
-  beginHandover, decideHandover, recordEquipmentCheck, registerEquipment, saveEquipmentCategory,
-  updateEquipmentMetadata,
+  beginHandover, cancelEquipmentRequest, decideEquipmentRequest, decideHandover,
+  recordEquipmentCheck, registerEquipment, requestEquipmentLoan, saveEquipmentCategory, updateEquipmentMetadata,
 } from "./workflow";
 
 function refreshEquipment(tag?: string) {
@@ -39,6 +40,33 @@ export async function saveEquipmentCategoryOption(input: z.input<typeof equipmen
   refreshEquipment();
   revalidatePath("/assets/categories");
   return { id: category.id };
+}
+
+export async function submitEquipmentLoanRequest(input: z.input<typeof equipmentLoanRequestInput>) {
+  const { user } = await requireSession("personal");
+  const request = await requestEquipmentLoan(prisma, user.id, input);
+  refreshEquipment();
+  revalidatePath("/assets/available");
+  revalidatePath("/assets/requests");
+  return { id: request.id };
+}
+
+export async function handleEquipmentLoanRequest(input: z.input<typeof equipmentLoanDecisionInput>) {
+  const { user } = await requireSession("personal");
+  const request = await decideEquipmentRequest(prisma, user.id, input);
+  refreshEquipment();
+  revalidatePath("/assets/requests");
+  revalidatePath("/assets/available");
+  return { state: request.state };
+}
+
+export async function withdrawEquipmentLoanRequest(input: z.input<typeof equipmentRequestCancelInput>) {
+  const { user } = await requireSession("personal");
+  const request = await cancelEquipmentRequest(prisma, user.id, input);
+  refreshEquipment();
+  revalidatePath("/assets/requests");
+  revalidatePath("/assets/available");
+  return { state: request.state };
 }
 
 export async function requestEquipmentHandover(input: z.input<typeof handoverRequest>) {

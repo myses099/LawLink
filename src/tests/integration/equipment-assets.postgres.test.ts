@@ -4,9 +4,12 @@ import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   beginHandover,
+  cancelEquipmentRequest,
   decideHandover,
+  decideEquipmentRequest,
   recordEquipmentCheck,
   registerEquipment,
+  requestEquipmentLoan,
   saveEquipmentCategory,
   updateEquipmentMetadata,
 } from "@/server/equipment/workflow";
@@ -73,6 +76,19 @@ describe.skipIf(!databaseUrl)("资产保管 · PostgreSQL", () => {
     });
     await decideHandover(db, receiver, { handoverId: order.id, outcome: "CONFIRMED", checked: true });
     return db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } });
+  }
+
+  function futureDate(days = 7) {
+    return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+  }
+
+  async function loanAsset() {
+    return registerEquipment(db, manager, {
+      ...registration(),
+      name: "临时路由器",
+      categoryId: "eqcat_router",
+      custodyMode: "LOAN" as const,
+    });
   }
 
   it("系统管理员和显式资产授权都可以建档", async () => {
@@ -178,6 +194,137 @@ describe.skipIf(!databaseUrl)("资产保管 · PostgreSQL", () => {
       version: asset.version,
       custodyMode: "LOAN",
     })).rejects.toThrow(/使用|交接|申请/);
+  });
+
+  it("员工借用申请经批准并由本人签收后才变更保管人，归还后释放设备", async () => {
+    const asset = await loanAsset();
+    const request = await requestEquipmentLoan(db, alice, {
+      assetId: asset.id, version: asset.version, purpose: "外出演示网络", dueOn: futureDate(),
+    });
+    expect(request.state).toBe("PENDING");
+    expect(await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } })).toMatchObject({
+      state: "IN_STOCK", holderId: null,
+    });
+    await expect(decideEquipmentRequest(db, alice, {
+      requestId: request.id, outcome: "APPROVED",
+    })).rejects.toThrow(/资产管理权限/);
+
+    const approved = await decideEquipmentRequest(db, manager, {
+      requestId: request.id, outcome: "APPROVED",
+    });
+    expect(approved).toMatchObject({ state: "APPROVED" });
+    const pending = await db.equipmentHandover.findFirstOrThrow({
+      where: { assetId: asset.id, state: "PENDING" },
+    });
+    expect(pending).toMatchObject({ kind: "ISSUE", toUserId: alice });
+    expect(await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } })).toMatchObject({
+      state: "IN_STOCK", holderId: null,
+    });
+    await decideHandover(db, alice, { handoverId: pending.id, outcome: "CONFIRMED", checked: true });
+    expect(await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } })).toMatchObject({
+      state: "IN_USE", holderId: alice,
+    });
+    expect(await db.equipmentRequest.findUniqueOrThrow({ where: { id: request.id } })).toMatchObject({
+      state: "COMPLETED", handoverId: pending.id,
+    });
+
+    const returning = await beginHandover(db, alice, {
+      assetId: asset.id,
+      version: (await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } })).version,
+      kind: "RETURN",
+    });
+    await decideHandover(db, manager, { handoverId: returning.id, outcome: "CONFIRMED", checked: true });
+    expect(await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } })).toMatchObject({
+      state: "IN_STOCK", holderId: null, dueOn: null,
+    });
+  });
+
+  it("同一临时设备只能有一笔活动借用申请，已有待交接时也不能申请", async () => {
+    const asset = await loanAsset();
+    const first = await requestEquipmentLoan(db, alice, {
+      assetId: asset.id, version: asset.version, purpose: "外出演示", dueOn: futureDate(),
+    });
+    const current = await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } });
+    await expect(requestEquipmentLoan(db, bob, {
+      assetId: asset.id, version: current.version, purpose: "并行申请", dueOn: futureDate(),
+    })).rejects.toThrow(/申请/);
+    await expect(requestEquipmentLoan(db, bob, {
+      assetId: asset.id, version: asset.version, purpose: "旧版本申请", dueOn: futureDate(),
+    })).rejects.toThrow(/变化/);
+    expect(await db.equipmentRequest.count({
+      where: { assetId: asset.id, state: { in: ["PENDING", "APPROVED"] } },
+    })).toBe(1);
+    expect(first.state).toBe("PENDING");
+  });
+
+  it("拒绝或取消待审批申请会释放设备且不改变保管人", async () => {
+    const asset = await loanAsset();
+    const rejected = await requestEquipmentLoan(db, alice, {
+      assetId: asset.id, version: asset.version, purpose: "外出演示", dueOn: futureDate(),
+    });
+    await expect(decideEquipmentRequest(db, manager, {
+      requestId: rejected.id, outcome: "REJECTED", note: "",
+    })).rejects.toBeTruthy();
+    await decideEquipmentRequest(db, manager, {
+      requestId: rejected.id, outcome: "REJECTED", note: "设备已有其他安排",
+    });
+    expect(await db.equipmentRequest.findUniqueOrThrow({ where: { id: rejected.id } })).toMatchObject({
+      state: "REJECTED",
+    });
+    expect(await db.equipmentHandover.count({ where: { assetId: asset.id } })).toBe(0);
+
+    const current = await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } });
+    const cancelled = await requestEquipmentLoan(db, alice, {
+      assetId: asset.id, version: current.version, purpose: "外出演示", dueOn: futureDate(),
+    });
+    await cancelEquipmentRequest(db, alice, { requestId: cancelled.id });
+    expect(await db.equipmentRequest.findUniqueOrThrow({ where: { id: cancelled.id } })).toMatchObject({
+      state: "CANCELLED",
+    });
+    expect(await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } })).toMatchObject({
+      state: "IN_STOCK", holderId: null,
+    });
+  });
+
+  it("借用被退回或取消时申请结束，设备可以重新申请", async () => {
+    const asset = await loanAsset();
+    const request = await requestEquipmentLoan(db, alice, {
+      assetId: asset.id, version: asset.version, purpose: "上门服务", dueOn: futureDate(),
+    });
+    await decideEquipmentRequest(db, manager, { requestId: request.id, outcome: "APPROVED" });
+    const handover = await db.equipmentHandover.findFirstOrThrow({
+      where: { assetId: asset.id, state: "PENDING" },
+    });
+    await decideHandover(db, alice, {
+      handoverId: handover.id, outcome: "REJECTED", note: "临时行程取消",
+    });
+    expect(await db.equipmentRequest.findUniqueOrThrow({ where: { id: request.id } })).toMatchObject({
+      state: "CANCELLED",
+    });
+    const current = await db.equipmentAsset.findUniqueOrThrow({ where: { id: asset.id } });
+    await expect(requestEquipmentLoan(db, bob, {
+      assetId: asset.id, version: current.version, purpose: "重新借用", dueOn: futureDate(),
+    })).resolves.toMatchObject({ state: "PENDING" });
+  });
+
+  it("临时借用必须约定归还日期，固定在用设备不能个人领用或申请借用", async () => {
+    const loan = await loanAsset();
+    await expect(beginHandover(db, manager, {
+      assetId: loan.id, version: loan.version, kind: "ISSUE", recipientId: alice,
+    })).rejects.toThrow(/归还日期/);
+    const fixed = await registerEquipment(db, manager, {
+      ...registration(),
+      name: "大厅饮水机",
+      categoryId: "eqcat_water_heater",
+      custodyMode: "FIXED",
+      responsibleUserId: manager,
+    });
+    await expect(requestEquipmentLoan(db, alice, {
+      assetId: fixed.id, version: fixed.version, purpose: "尝试借用", dueOn: futureDate(),
+    })).rejects.toThrow(/临时借用|固定/);
+    await expect(beginHandover(db, manager, {
+      assetId: fixed.id, version: fixed.version, kind: "ISSUE", recipientId: alice, dueOn: futureDate(),
+    })).rejects.toThrow(/固定在用/);
   });
 
   it("待接收不改保管人，只有接收人核对后能签收且不得重复落账", async () => {

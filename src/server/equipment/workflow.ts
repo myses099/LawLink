@@ -3,7 +3,8 @@ import type { z } from "zod";
 import { ActionError } from "@/lib/action-error";
 import {
   dateOnly, equipmentCategorySaveInput, equipmentCheck, equipmentMetadataUpdate,
-  equipmentRegistration, equipmentToday, HANDOVER_LABELS, handoverDecision, handoverRequest,
+  equipmentLoanDecisionInput, equipmentLoanRequestInput, equipmentRegistration,
+  equipmentRequestCancelInput, equipmentToday, HANDOVER_LABELS, handoverDecision, handoverRequest,
   normalizeEquipmentCategoryName,
 } from "@/lib/equipment/workflow";
 import { auditTx } from "@/server/audit";
@@ -33,6 +34,21 @@ async function appendEvent(
     userId: actorId, action, targetType: "EquipmentAsset", targetId: assetId,
     detail: order ? { handoverId: order.id, fromUserId: order.fromUserId, toUserId: order.toUserId } : undefined,
   });
+}
+
+async function notifyRequestApplicant(
+  db: Tx, request: { requesterId: string; id: string }, actorId: string, asset: EquipmentAsset, title: string,
+) {
+  if (request.requesterId === actorId) return;
+  const active = await db.user.findFirst({
+    where: { id: request.requesterId, active: true }, select: { id: true },
+  });
+  if (!active) return;
+  await db.notification.create({ data: {
+    userId: request.requesterId, type: "SYSTEM", title,
+    content: `${asset.tag} · ${asset.name}`,
+    href: "/assets/requests", refType: "EquipmentRequest", refId: request.id,
+  } });
 }
 
 export async function registerEquipment(database: Database, userId: string, input: z.input<typeof equipmentRegistration>) {
@@ -224,6 +240,16 @@ export async function beginHandover(database: Database, userId: string, input: z
     const actor = await equipmentActor(db, userId, true);
     if (data.kind === "ISSUE") requireEquipmentManager(actor);
     const asset = await lockAsset(db, data.assetId, data.version);
+    if (asset.custodyMode === "FIXED") {
+      throw new ActionError("固定在用设备不办理个人领用或转交，请按公共设备管理");
+    }
+    if (data.kind === "ISSUE") {
+      if (asset.custodyMode === "LOAN" && !data.dueOn) throw new ActionError("临时借用必须填写归还日期");
+      const activeRequest = await db.equipmentRequest.findFirst({
+        where: { assetId: asset.id, state: { in: ["PENDING", "APPROVED"] } }, select: { id: true },
+      });
+      if (activeRequest) throw new ActionError("该设备有借用申请待处理，请先处理申请");
+    }
     if (data.kind !== "ISSUE" && asset.holderId !== actor.id && (!actor.manager || data.kind !== "RETURN")) {
       throw new ActionError("只有该设备的保管人可以发起此操作");
     }
@@ -258,6 +284,131 @@ export async function beginHandover(database: Database, userId: string, input: z
   });
 }
 
+export async function requestEquipmentLoan(
+  database: Database, userId: string, input: z.input<typeof equipmentLoanRequestInput>,
+) {
+  const data = equipmentLoanRequestInput.parse(input);
+  return database.$transaction(async db => {
+    const actor = await equipmentActor(db, userId, true);
+    const asset = await lockAsset(db, data.assetId, data.version);
+    if (asset.custodyMode !== "LOAN") throw new ActionError("只有临时借用设备可以申请借用");
+    if (asset.state !== "IN_STOCK" || asset.issueNote) {
+      throw new ActionError("设备当前不在可借用状态");
+    }
+    const [pending, activeRequest] = await Promise.all([
+      db.equipmentHandover.findFirst({ where: { assetId: asset.id, state: "PENDING" }, select: { id: true } }),
+      db.equipmentRequest.findFirst({
+        where: { assetId: asset.id, state: { in: ["PENDING", "APPROVED"] } }, select: { id: true },
+      }),
+    ]);
+    if (pending) throw new ActionError("设备有待处理的交接，暂不能申请借用");
+    if (activeRequest) throw new ActionError("该设备已有待处理的借用申请");
+    const request = await db.equipmentRequest.create({ data: {
+      assetId: asset.id, requesterId: actor.id, purpose: data.purpose, dueOn: dateOnly(data.dueOn),
+    } });
+    await db.equipmentAsset.update({ where: { id: asset.id }, data: { version: { increment: 1 } } });
+    await auditTx(db, {
+      userId: actor.id, action: "EQUIPMENT_REQUEST_CREATE", targetType: "EquipmentAsset",
+      targetId: asset.id, detail: { requestId: request.id, dueOn: data.dueOn, purpose: data.purpose },
+    });
+    await notifyEquipment(
+      db, (await equipmentManagers(db)).map(user => user.id), actor.id, asset, "有设备借用申请待审批",
+    );
+    return request;
+  });
+}
+
+export async function decideEquipmentRequest(
+  database: Database, userId: string, input: z.input<typeof equipmentLoanDecisionInput>,
+) {
+  const data = equipmentLoanDecisionInput.parse(input);
+  return database.$transaction(async db => {
+    const actor = await equipmentActor(db, userId, true);
+    requireEquipmentManager(actor);
+    const reference = await db.equipmentRequest.findUnique({
+      where: { id: data.requestId }, select: { assetId: true },
+    });
+    if (!reference) throw new ActionError("找不到这笔借用申请");
+    const asset = await lockAsset(db, reference.assetId);
+    await db.$queryRaw`SELECT "id" FROM "EquipmentRequest" WHERE "id" = ${data.requestId} FOR UPDATE`;
+    const request = await db.equipmentRequest.findUniqueOrThrow({ where: { id: data.requestId } });
+    if (request.state !== "PENDING" || request.handoverId) {
+      throw new ActionError("这笔借用申请已处理，请刷新查看结果");
+    }
+    const decidedAt = new Date();
+    if (data.outcome === "REJECTED") {
+      if (!data.note) throw new ActionError("请填写不批准原因");
+      const rejected = await db.equipmentRequest.update({ where: { id: request.id }, data: {
+        state: "REJECTED", decidedAt, decidedById: actor.id, decisionNote: data.note,
+      } });
+      await auditTx(db, {
+        userId: actor.id, action: "EQUIPMENT_REQUEST_REJECTED", targetType: "EquipmentAsset",
+        targetId: asset.id, detail: { requestId: request.id, note: data.note },
+      });
+      await notifyRequestApplicant(db, request, actor.id, asset, "设备借用申请未批准");
+      return rejected;
+    }
+    if (asset.custodyMode !== "LOAN" || asset.state !== "IN_STOCK" || asset.issueNote) {
+      throw new ActionError("设备已不满足借用条件，请刷新后处理");
+    }
+    if (request.dueOn < equipmentToday()) {
+      throw new ActionError("申请的归还日期已过，请申请人重新提交");
+    }
+    if (await db.equipmentHandover.findFirst({ where: { assetId: asset.id, state: "PENDING" }, select: { id: true } })) {
+      throw new ActionError("设备已有待处理交接");
+    }
+    await lockEquipmentRecipient(db, request.requesterId);
+    const order = await db.equipmentHandover.create({ data: {
+      assetId: asset.id, kind: "ISSUE", initiatedById: actor.id,
+      toUserId: request.requesterId, accessories: asset.accessories, dueOn: request.dueOn,
+    } });
+    const approved = await db.equipmentRequest.update({ where: { id: request.id }, data: {
+      state: "APPROVED", decidedAt, decidedById: actor.id,
+      decisionNote: data.note || null, handoverId: order.id,
+    } });
+    await db.equipmentAsset.update({ where: { id: asset.id }, data: { version: { increment: 1 } } });
+    await appendEvent(db, actor.id, asset.id, "HANDOVER_REQUESTED", { order, result: "REQUESTED" });
+    await auditTx(db, {
+      userId: actor.id, action: "EQUIPMENT_REQUEST_APPROVED", targetType: "EquipmentAsset",
+      targetId: asset.id, detail: { requestId: request.id, handoverId: order.id },
+    });
+    await notifyEquipment(db, [request.requesterId], actor.id, asset, "借用申请已通过，请核对并签收设备");
+    return approved;
+  });
+}
+
+export async function cancelEquipmentRequest(
+  database: Database, userId: string, input: z.input<typeof equipmentRequestCancelInput>,
+) {
+  const data = equipmentRequestCancelInput.parse(input);
+  return database.$transaction(async db => {
+    const actor = await equipmentActor(db, userId, true);
+    const reference = await db.equipmentRequest.findUnique({
+      where: { id: data.requestId }, select: { assetId: true },
+    });
+    if (!reference) throw new ActionError("找不到这笔借用申请");
+    const asset = await lockAsset(db, reference.assetId);
+    await db.$queryRaw`SELECT "id" FROM "EquipmentRequest" WHERE "id" = ${data.requestId} FOR UPDATE`;
+    const request = await db.equipmentRequest.findUniqueOrThrow({ where: { id: data.requestId } });
+    if (request.state !== "PENDING" || request.handoverId) {
+      throw new ActionError("只有待审批的申请可以取消");
+    }
+    if (actor.id !== request.requesterId && !actor.manager) {
+      throw new ActionError("只有申请人或资产管理员可以取消申请");
+    }
+    const cancelled = await db.equipmentRequest.update({ where: { id: request.id }, data: {
+      state: "CANCELLED", decidedAt: new Date(), decidedById: actor.id,
+      decisionNote: actor.id === request.requesterId ? "申请人取消" : "资产管理员取消",
+    } });
+    await auditTx(db, {
+      userId: actor.id, action: "EQUIPMENT_REQUEST_CANCELLED", targetType: "EquipmentAsset",
+      targetId: asset.id, detail: { requestId: request.id },
+    });
+    await notifyRequestApplicant(db, request, actor.id, asset, "设备借用申请已取消");
+    return cancelled;
+  });
+}
+
 async function finishHandover(
   db: Tx, actor: { id: string }, order: EquipmentHandover, asset: EquipmentAsset,
   outcome: "CONFIRMED" | "REJECTED" | "CANCELLED", note?: string,
@@ -277,6 +428,19 @@ async function finishHandover(
     ...(returned && outcome === "REJECTED" ? { issueNote: note } : {}),
   } });
   await appendEvent(db, actor.id, asset.id, `HANDOVER_${outcome}`, { order, note, result: outcome });
+  const request = await db.equipmentRequest.findUnique({ where: { handoverId: order.id } });
+  if (request) {
+    if (outcome === "CONFIRMED") {
+      await db.equipmentRequest.update({ where: { id: request.id }, data: {
+        state: "COMPLETED", completedAt: decidedAt,
+      } });
+    } else if (request.state === "APPROVED") {
+      await db.equipmentRequest.update({ where: { id: request.id }, data: {
+        state: "CANCELLED", decisionNote: note || request.decisionNote,
+      } });
+      await notifyRequestApplicant(db, request, actor.id, result, "设备借用已取消，可重新提交申请");
+    }
+  }
   const resultLabel = { CONFIRMED: "已确认", REJECTED: "已退回", CANCELLED: "已取消" }[outcome];
   const resultParticipants = new Set([order.initiatedById, order.fromUserId, order.toUserId]);
   // An incoming employee loses visibility after rejection/cancellation; never send a dead link.

@@ -214,6 +214,8 @@ export const equipmentLoanDecisionInput = z.object({
   }
 });
 
+export const equipmentRequestCancelInput = z.object({ requestId: id });
+
 export const equipmentLossDecisionInput = z.object({
   caseId: id,
   lossType: z.enum(["LOST", "STOLEN", "OTHER"]),
