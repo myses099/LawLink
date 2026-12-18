@@ -676,6 +676,11 @@ model User {
   equipmentHandoversReceived EquipmentHandover[]           @relation("EquipmentHandoverTo")
   equipmentHandoversDecided  EquipmentHandover[]           @relation("EquipmentHandoverDecider")
   equipmentEvents            EquipmentEvent[]              @relation("EquipmentEventActor")
+  fixedEquipmentManaged      EquipmentAsset[]              @relation("EquipmentFixedResponsible")
+  equipmentRequests          EquipmentRequest[]            @relation("EquipmentRequestRequester")
+  equipmentRequestsDecided   EquipmentRequest[]            @relation("EquipmentRequestDecider")
+  equipmentLossReported      EquipmentLossCase[]           @relation("EquipmentLossReporter")
+  equipmentLossApproved      EquipmentLossCase[]           @relation("EquipmentLossApprover")
   createdAt                 DateTime                      @default(now())
   updatedAt                 DateTime                      @updatedAt
 
@@ -683,10 +688,38 @@ model User {
   @@index([roleDefinitionId])
 }
 
-enum EquipmentCategory {
-  PHONE
-  HEADSET
+enum EquipmentCustodyMode {
+  ASSIGNED
+  LOAN
+  FIXED
+}
+
+enum EquipmentRequestState {
+  PENDING
+  APPROVED
+  COMPLETED
+  REJECTED
+  CANCELLED
+}
+
+enum EquipmentLossStatus {
+  OPEN
+  CLOSED
+}
+
+enum EquipmentLossType {
+  LOST
+  STOLEN
   OTHER
+}
+
+enum EquipmentLossResolution {
+  FOUND
+  NO_LIABILITY
+  REPAIR_OR_REPLACE
+  WARRANTY_OR_INSURANCE
+  COMPENSATION
+  WRITE_OFF
 }
 
 enum EquipmentState {
@@ -724,11 +757,23 @@ model EquipmentAsset {
   id            String              @id @default(cuid())
   tag           String              @unique
   name          String
-  category      EquipmentCategory
+  categoryId    String
+  category      EquipmentCategoryOption @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  custodyMode   EquipmentCustodyMode
   model         String?
   serial        String?
   location      String
+  department    String?
+  responsibleUserId String?
+  responsibleUser User?              @relation("EquipmentFixedResponsible", fields: [responsibleUserId], references: [id], onDelete: Restrict)
   accessories   String[]            @default([])
+  purchaseDate  DateTime?           @db.Date
+  purchasePriceCents Int?
+  supplier      String?
+  purchaseReference String?
+  warrantyExpiresOn DateTime?       @db.Date
+  usefulLifeMonths Int?
+  residualRateBps Int?
   state         EquipmentState      @default(IN_STOCK)
   holderId      String?
   holder        User?               @relation("EquipmentHolder", fields: [holderId], references: [id], onDelete: Restrict)
@@ -740,9 +785,29 @@ model EquipmentAsset {
   updatedAt     DateTime            @updatedAt
   handovers     EquipmentHandover[]
   events        EquipmentEvent[]
+  requests      EquipmentRequest[]
+  lossCases     EquipmentLossCase[]
 
   @@index([holderId, state])
   @@index([state, dueOn])
+  @@index([categoryId])
+  @@index([custodyMode, state])
+  @@index([responsibleUserId])
+}
+
+model EquipmentCategoryOption {
+  id                 String                @id @default(cuid())
+  groupName          String                @db.VarChar(30)
+  name               String                @db.VarChar(40)
+  normalizedName     String                @unique @db.VarChar(40)
+  defaultCustodyMode EquipmentCustodyMode
+  active             Boolean               @default(true)
+  sortOrder          Int                   @default(0)
+  assets             EquipmentAsset[]
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+
+  @@index([active, sortOrder])
 }
 
 model EquipmentHandover {
@@ -765,6 +830,7 @@ model EquipmentHandover {
   decidedBy     User?                  @relation("EquipmentHandoverDecider", fields: [decidedById], references: [id], onDelete: Restrict)
   decisionNote  String?
   events        EquipmentEvent[]
+  request       EquipmentRequest?
 
   @@index([assetId, createdAt])
   @@index([fromUserId, state])
@@ -786,6 +852,60 @@ model EquipmentEvent {
 
   @@index([assetId, createdAt])
   @@index([handoverId])
+}
+
+model EquipmentRequest {
+  id            String                 @id @default(cuid())
+  assetId       String
+  asset         EquipmentAsset         @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  requesterId   String
+  requester     User                   @relation("EquipmentRequestRequester", fields: [requesterId], references: [id], onDelete: Restrict)
+  purpose       String
+  dueOn         DateTime               @db.Date
+  state         EquipmentRequestState  @default(PENDING)
+  createdAt     DateTime               @default(now())
+  decidedAt     DateTime?
+  decidedById   String?
+  decidedBy     User?                  @relation("EquipmentRequestDecider", fields: [decidedById], references: [id], onDelete: Restrict)
+  decisionNote  String?
+  handoverId    String?                @unique
+  handover      EquipmentHandover?     @relation(fields: [handoverId], references: [id], onDelete: Restrict)
+  completedAt   DateTime?
+
+  @@index([assetId, state])
+  @@index([requesterId, state])
+  @@index([state, createdAt])
+}
+
+model EquipmentLossCase {
+  id                         String                   @id @default(cuid())
+  assetId                    String
+  asset                      EquipmentAsset           @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  reporterId                 String
+  reporter                   User                     @relation("EquipmentLossReporter", fields: [reporterId], references: [id], onDelete: Restrict)
+  status                     EquipmentLossStatus      @default(OPEN)
+  lossType                   EquipmentLossType        @default(LOST)
+  description                String
+  lastSeenLocation           String?
+  resolution                 EquipmentLossResolution?
+  resolutionNote             String?
+  compensationAmountCents    Int?
+  bookNetValueCents          Int?
+  snapshotPurchasePriceCents Int?
+  snapshotPurchaseDate       DateTime?                @db.Date
+  snapshotWarrantyExpiresOn  DateTime?                @db.Date
+  snapshotUsefulLifeMonths   Int?
+  snapshotResidualRateBps    Int?
+  snapshotReferenceValueCents Int?
+  approvedById               String?
+  approvedBy                 User?                    @relation("EquipmentLossApprover", fields: [approvedById], references: [id], onDelete: Restrict)
+  approvedAt                 DateTime?
+  closedAt                   DateTime?
+  createdAt                  DateTime                 @default(now())
+  updatedAt                  DateTime                 @updatedAt
+
+  @@index([assetId, status])
+  @@index([status, createdAt])
 }
 
 model UserIdentityDocument {
