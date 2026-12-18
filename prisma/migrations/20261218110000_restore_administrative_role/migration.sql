@@ -31,4 +31,9 @@ SET "scope" = 'ALL'
 WHERE "roleId" = 'cmrolesadministrative00001'
   AND "permissionKey" = 'equipment.manage';
 
+UPDATE "RoleDefinition"
+SET "description" = '公告、律所公共资料、快递、设备资产及外部联系人维护；审批另按事项授权。'
+WHERE "id" = 'cmrolesadministrative00001'
+  AND "description" = '公告、律所公共资料、快递及外部联系人维护；审批另按事项授权。';
+
 COMMIT;

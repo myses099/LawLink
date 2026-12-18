@@ -113,7 +113,7 @@ export const BUILTIN_ROLES = [
   { id: "FINANCE", name: "财务", description: "全所财务，含实收到账确认；案件正文及材料仍按个人经办关系授权。" },
   { id: "CLIENT_ADVISOR", name: "客户顾问", description: "维护本人销售机会、通话与跟进，不可访问案件、材料、财务及审批。" },
   { id: "CASE_CONSULTANT", name: "谈案助理", description: "继承客户顾问 CRM 与企业权限，可维护本人收案及收案材料；不可访问正式案件、所内财务及审批。" },
-  { id: ADMINISTRATIVE_ROLE_ID, name: "行政", description: "公告、律所公共资料、快递及外部联系人维护；审批另按事项授权。" },
+  { id: ADMINISTRATIVE_ROLE_ID, name: "行政", description: "公告、律所公共资料、快递、设备资产及外部联系人维护；审批另按事项授权。" },
 ] as const;
 export type BuiltinRolePresentation = { id: string; name: string; description: string; version: number };
 export const isBuiltinRole = (id: string) => BUILTIN_ROLES.some(role => role.id === id);
